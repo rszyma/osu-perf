@@ -3034,7 +3034,14 @@ mod tests {
             assert!(!cells[mark..].contains(&'░') && !cells[..mark].contains(&'x'));
             // Which way the sound goes, at both ends of the bars.
             let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
-            assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
+            let flow: String = flow[from..].iter().collect();
+            let source = ["osu! ", "sound server "];
+            assert!(
+                source.iter().any(|source| flow.starts_with(source)),
+                "{flow}"
+            );
+            assert!(flow.ends_with("> sound card"), "{flow}");
+            assert_eq!(flow.chars().count(), cells.len());
             let deadline = &lines[at.unwrap() + 1];
             let arrow = |text: &str| {
                 let at = deadline.find(text).unwrap();

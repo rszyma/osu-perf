@@ -1961,28 +1961,29 @@ impl View<'_> {
             names.append(legend.clone());
             names.push("   ", DIM);
         }
-        names.push(format!("buffer: {size:.2} ms"), DIM);
         // The sound server does not go by periods.
-        if !buffer.shared && buffer.buffer.is_multiple_of(period) {
-            names.push(
-                format!(" = {}", plural(buffer.buffer / period, "period")),
-                DIM,
-            );
-        }
-        let adds = if buffer.shared {
-            "sound server adds →".to_owned()
+        let whole = !buffer.shared && buffer.buffer.is_multiple_of(period);
+        let period_ms = buffer.ms(period.into());
+        let length = if whole {
+            format!("buffer: {} × {period_ms:.2} ms", buffer.buffer / period)
         } else {
-            format!("osu! adds {:.2} ms →", buffer.ms(period.into()))
+            format!("buffer: {size:.2} ms")
         };
-        let takes = ["card takes small bits →", "card →"];
-        let room = columns.saturating_sub(adds.chars().count() + 2);
-        let takes = takes.into_iter().find(|text| text.chars().count() <= room);
+        names.push(length, DIM);
+        let source = if buffer.shared {
+            "sound server "
+        } else {
+            "osu! "
+        };
+        let card = " sound card";
+        let room = columns.saturating_sub(source.len() + card.len());
+        // Counted from the end, so that the last one is always next to the card.
+        let flow = (0..room)
+            .rev()
+            .map(|at| if at % 4 == 0 { '>' } else { ' ' });
+        let flow: String = flow.collect();
         names.pad_to(WATERFALL_LEFT);
-        names.push(adds, DIM);
-        if let Some(takes) = takes {
-            names.pad_to(WATERFALL_LEFT + columns - takes.chars().count());
-            names.push(takes, DIM);
-        }
+        names.push(format!("{source}{flow}{card}"), PLAIN);
         let mut lines = vec![title, names];
 
         // The same rows for the whole session. Old recordings only have the lowest level of each second.
