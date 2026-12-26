@@ -594,13 +594,16 @@ class Period(CardSize):
     what, file, env = "period size", "period", "ALSAFORCE_PERIOD"
     about = "smaller plays hit sounds sooner; too small can crackle"
     help = """
-        The game writes audio once per period. Shorter periods give it less time to write the next one.
-        The latency comes from the buffer (the row below), a whole number of periods.
+        The game writes audio once per period, behind the rest of the buffer (the row below), which is a whole number of periods.
+        So a hit sound waits for the next write, up to one period, and then for the other periods in the buffer:
+        64 frames and 3 periods are 2.9 to 4.35 ms at 44100 Hz.
+        With the same buffer, shorter periods crackle less and make this wait more even, but not shorter. For a shorter wait, make the buffer shorter too.
+        Shorter periods wake osu more often, which takes some CPU time.
         At the osu default, osu keeps its own period and a buffer of 20 ms, and the buffer row does not apply.
     """
     # For a picked card, in frames at osu's sample rate. With osu's own, the buffer stays at 20 ms, and
     # exclusive ALSA gains little.
-    default = "128"
+    default = "64"
     limits, unit = (8, 8192), "frames"
     usual = ("8", "16", "32", "64", "128", "256", "512", "1024")
     own = True  # depends on the sample rate
@@ -637,13 +640,14 @@ class Periods(CardSize):
     what, file = "buffer size in periods", "periods"
     about = "fewer plays hit sounds sooner; too few can crackle"
     help = """
-        The buffer, in periods of the period size above. osu keeps it nearly full, so hit sounds wait about its length.
+        The buffer, in periods of the period size above. A hit sound waits for its whole length at most, and for one period less at least.
+        That least wait is also how late osu can be before the sound cuts out. So if it crackles, add a period here first.
         Crackles can come only under CPU load, and as rarely as once a minute or two: play a few full maps before you keep a setting. Almost all cards need at least 2: with 1 there is nothing to play while
         the game writes.
     """
-    default = "2"  # most cards need at least 2
+    default = "3"  # osu can be as late as with 2 periods of twice the size, and hit sounds come sooner
     limits, unit = (2, 16), "periods"
-    usual = ("2", "3", "4")
+    usual = ("2", "3", "4", "5", "6")
     needs = (PERIOD_USED, PERIOD_SET)
 
     def label(self, value, picks):
@@ -992,7 +996,8 @@ def summary(page, picks):
         fixed = os.environ.get("ALSAFORCE_BUFFER")
         if picks.applies("periods"):
             frames = int(fixed or int(picks["period"]) * int(picks["periods"]))
-            add("period", text=f"{milliseconds(frames, picks.rate)} buffer")
+            changed = "periods" if picks["period"] == picks.default["period"] else "period"
+            add(changed, text=f"{milliseconds(frames, picks.rate)} buffer")
         elif picks.applies("period") and not fixed:
             parts.append(Part(f"{2 * DEFAULT_PERIOD_MS} ms buffer"))
     elif page == "input":

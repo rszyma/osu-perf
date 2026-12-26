@@ -81,9 +81,12 @@ class Estimates:
         outputs, options = build_args(picks)
         if only_osu:
             outputs = [output for output in outputs if output.startswith("osu-")]
-        if not outputs:
+        if outputs:
+            self.check(key, outputs, options)
+        else:
             self.results[key] = "nothing to build"
-            return
+
+    def check(self, key, outputs, options=()):
         log = tempfile.TemporaryFile()
         command = ["nix", "build", "--dry-run", *installables(outputs), *options]
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
@@ -112,10 +115,20 @@ class Estimates:
         key = self.key(picks, only_osu)
         if key in self.running:
             return "checking…"
-        text = self.results.get(key, "")
+        return self.with_sign(self.results.get(key, ""))
+
+    @staticmethod
+    def with_sign(text):
         if text in ("built already", "nothing to build"):
             return f"{GREEN}✔{RESET} ready"
         return f"{YELLOW}↓{RESET} {text}" if text.startswith("download") else text
+
+    def for_live_view(self):
+        """What the live view has to do first, or "" if nothing. The doctor builds it with the locked nixpkgs."""
+        if "live" not in self.results and "live" not in self.running and shutil.which("nix"):
+            self.check("live", ["live"])
+        text = self.results.get("live", "")
+        return "" if text == "built already" else self.with_sign(text)
 
     def for_launch(self, picks):
         """What Launch has to do first."""
@@ -138,6 +151,8 @@ def parse_estimate(log):
             names.append("Mesa (5-20 min)")
         elif re.fullmatch("osu-lazer-.*-source", name):
             names.append("osu (1-2 min)")
+        elif name.startswith("osu-perf-live-"):
+            names.append("the live view (about 1 min)")
         else:
             others = True  # wrappers and the like: seconds
     fetch = re.search(r"^th(?:is|ese \d+) paths? will be fetched \((.*?) download", log, re.MULTILINE)
@@ -195,6 +210,14 @@ def build(picks):
     if patches_mesa(picks) and not os.access(f"{mesa}/{MESA_FILE}", os.R_OK):
         die(f"the patched Mesa has no {mesa}/{MESA_FILE}")
     return Build(osu, mesa if patches_mesa(picks) else "", mesa if needs_driver(picks) else "")
+
+
+def build_live_view():
+    """The path of the live view, or "" if it cannot be built: osu also runs without it."""
+    info("getting the live view: the first time, this downloads the Rust compiler and takes some minutes")
+    command = ["nix", "build", "--print-out-paths", "--no-link", *installables(["live"])]
+    done = subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 
 def run_build(command):

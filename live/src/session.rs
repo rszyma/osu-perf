@@ -454,6 +454,11 @@ impl WallClock {
     }
 }
 
+/// Before the number of times the sound cut out: when it does all the time, some are missed.
+pub fn at_least(cuts: u32) -> &'static str {
+    if cuts < 10 { "" } else { "at least " }
+}
+
 /// The sound buffer in all samples.
 #[derive(Debug, Clone, Default)]
 pub struct SoundSummary {
@@ -461,8 +466,44 @@ pub struct SoundSummary {
     pub buffer: SoundBuffer,
     /// The least that was left, in milliseconds.
     pub left: f32,
-    /// In how many samples it had run out. They are a second apart, so more often within one counts once.
+    /// How often it ran out, at least.
     pub ran_out: u32,
+    /// How many samples there are, about one per second, and in how many of them it ran out. Many cuts in
+    /// a second are heard as one crackle.
+    pub seconds: u32,
+    pub crackles: u32,
+}
+
+impl SoundSummary {
+    pub fn crackles_text(&self) -> String {
+        let length = match self.seconds {
+            seconds @ ..90 => format!("{seconds} s"),
+            seconds @ ..5400 => format!("{} min", (seconds + 30) / 60),
+            seconds => format!("{} h", (seconds + 1800) / 3600),
+        };
+        if self.crackles * 2 > self.seconds {
+            format!("crackled all the time, in {length}")
+        } else {
+            format!("{} in {length}", plural(self.crackles, "crackle"))
+        }
+    }
+}
+
+/// How the sound of a play was, for the launcher.
+#[derive(Debug, serde::Serialize)]
+pub struct SoundReport {
+    pub device: u32,
+    pub rate: u32,
+    pub period: u32,
+    pub buffer: u32,
+    pub seconds: u32,
+    pub crackles: u32,
+    /// None if the game did not tell what is a map.
+    pub in_maps: Option<u32>,
+    /// The period and the number of periods to try.
+    pub next: Option<(u32, u32)>,
+    /// The warnings of the doctor which can be the reason, with the first line of their text.
+    pub fix_first: Vec<(String, String)>,
 }
 
 /// The output which showed the newest frame of the game.
@@ -505,6 +546,18 @@ const LESS_TIME: f32 = 0.2;
 
 /// Their warnings have nothing to do with frames.
 const SOUND_CHECKS: [&str; 4] = ["Audio", "USB audio", "Sound", "Hit sounds"];
+
+/// What can keep a thread of the game from running in time.
+const LATE_SOUND_CHECKS: [&str; 8] = [
+    "Wi-Fi",
+    "Preemption",
+    "CPU clocks",
+    "Power",
+    "Temperatures",
+    "Gamemode",
+    "Game threads",
+    "CPU cores",
+];
 
 const HIT_SOUNDS: [&str; 4] = ["hitnormal", "hitclap", "hitwhistle", "hitfinish"];
 /// In milliseconds. The ones of osu! are silent for up to 1.7 ms, and its hitnormals loud after 1.6 ms.
@@ -552,6 +605,7 @@ pub struct Session {
     gpu_sleep: VecDeque<bool>,
     /// Whether the computer ran from its battery while the game had the focus.
     pub on_battery: bool,
+    sound: Option<SoundSummary>,
 
     pub frames: VecDeque<Frame>,
     /// The seconds with frames in maps. They have only these frames.
@@ -564,6 +618,7 @@ pub struct Session {
     pub typical: Typical,
     pub ready_typical: Typical,
     full_frames: u32,
+    outside_full_frames: u32,
     /// How many of the frames in maps each refresh rate showed, by the refresh in microseconds.
     pub rates: BTreeMap<u32, u32>,
     /// Without the frames right after a break or a start.
@@ -614,7 +669,11 @@ impl Session {
 
     /// Whether the latency starts at the osu! update, instead of when the frame was ready.
     pub fn full(&self) -> bool {
-        self.full_frames * 2 > self.summary.frames
+        // Before the first map, the frames of the menus tell it.
+        match self.summary.frames {
+            0 => self.outside_full_frames * 2 > self.outside.frames,
+            frames => self.full_frames * 2 > frames,
+        }
     }
 
     pub fn typical_steps(&self) -> Option<[f32; STEPS]> {
@@ -753,26 +812,66 @@ impl Session {
         Some(check)
     }
 
-    /// How the sound card played in maps, or outside of them if there was none.
-    pub fn sound(&self) -> Option<SoundSummary> {
-        let of = |seconds: &[Second]| {
-            let samples = seconds
-                .iter()
-                .filter_map(|s| s.clocks.as_ref()?.sound.as_ref());
-            let mut summary: Option<SoundSummary> = None;
-            for sound in samples {
-                let left = sound.ms(sound.left).max(0.);
-                let summary = summary.get_or_insert_with(|| SoundSummary {
-                    left,
-                    ..SoundSummary::default()
-                });
-                summary.left = summary.left.min(left);
-                summary.ran_out += u32::from(sound.ran_out());
-                summary.buffer = sound.clone();
-            }
-            summary
-        };
-        of(&self.seconds).or_else(|| of(&self.outside_seconds))
+    /// Whether the game showed any, in a map or outside of them.
+    pub fn has_frames(&self) -> bool {
+        self.summary.frames + self.outside.frames > 0
+    }
+
+    /// How the sound card played, in maps and outside of them.
+    pub fn sound(&self) -> Option<&SoundSummary> {
+        self.sound.as_ref()
+    }
+
+    fn add_sound(&mut self, sound: &SoundBuffer) {
+        let left = sound.ms(sound.left).max(0.);
+        let summary = self.sound.get_or_insert_with(|| SoundSummary {
+            left,
+            ..SoundSummary::default()
+        });
+        summary.left = summary.left.min(left);
+        summary.ran_out += sound.cut_outs();
+        summary.seconds += 1;
+        summary.crackles += u32::from(sound.ran_out());
+        summary.buffer = sound.clone();
+    }
+
+    /// The warnings about what can keep the game from writing its sound in time.
+    pub fn delays_sound(&self) -> Vec<(String, String)> {
+        let warnings = self
+            .checks
+            .iter()
+            .filter(|check| check.status == "warn" && LATE_SOUND_CHECKS.contains(&&check.name[..]));
+        let mut causes: Vec<(String, String)> = warnings
+            .map(|check| {
+                let detail = check.detail.lines().next().unwrap_or_default();
+                (check.name.clone(), detail.to_owned())
+            })
+            .collect();
+        if self.on_battery && !causes.iter().any(|(name, _)| name == "Power") {
+            causes.push(("Power".to_owned(), "the computer ran on battery".to_owned()));
+        }
+        causes
+    }
+
+    /// None if the game did not have the card for itself.
+    pub fn sound_report(&self) -> Option<SoundReport> {
+        let sound = self.sound().filter(|sound| !sound.buffer.shared)?;
+        let in_maps = self.seconds.iter().filter(|second| {
+            let clocks = second.clocks.as_ref();
+            let sound = clocks.and_then(|clocks| clocks.sound.as_ref());
+            sound.is_some_and(|sound| sound.ran_out())
+        });
+        Some(SoundReport {
+            device: sound.buffer.device,
+            rate: sound.buffer.rate,
+            period: sound.buffer.period,
+            buffer: sound.buffer.buffer,
+            seconds: sound.seconds,
+            crackles: sound.crackles,
+            in_maps: (self.outside.frames > 0).then(|| in_maps.count() as u32),
+            next: sound.buffer.next_step(),
+            fix_first: self.delays_sound(),
+        })
     }
 
     fn check_sound(&self) -> Option<Check> {
@@ -783,20 +882,46 @@ impl Session {
             "the buffer"
         };
         let size = sound.buffer.ms(sound.buffer.buffer.into());
-        let in_maps = self.outside.frames > 0 && self.summary.frames > 0;
-        let place = if in_maps { " during gameplay" } else { "" };
         let detail = match sound.ran_out {
             0 => format!(
                 "it never ran out, at least {:.2} ms were left in {whose} of {size:.2} ms",
                 sound.left
             ),
             n => format!(
-                "the sound cut out {}{place}, which can crackle: {whose} of {size:.2} ms ran empty",
+                "the sound cut out {}{}, which can crackle: {whose} of {size:.2} ms ran empty",
+                at_least(n),
                 plural(n, "time")
             ),
         };
-        let hint = "pick a larger ALSA buffer or ALSA period size in the launcher; if that does not help, run osu-perf doctor --watch-sound while you play, it says why";
-        Some(result("Sound", sound.ran_out > 0, detail, hint))
+        let buffer = &sound.buffer;
+        if buffer.too_tight() {
+            let detail = format!(
+                "it can crackle all the time: the card reads {:.2} ms ahead, and only {:.2} ms are left in {whose} after each period\n{detail}",
+                buffer.ms(buffer.reads_ahead.into()),
+                buffer.ms(buffer.room())
+            );
+            return Some(result("Sound", true, detail, &buffer.next_step_text()));
+        }
+        let causes: Vec<String> = self
+            .delays_sound()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let hint = if !causes.is_empty() {
+            format!(
+                "this can come from the other warnings, so fix them first: {}",
+                causes.join(", ")
+            )
+        } else if buffer.shared {
+            "pick your sound card as ALSA device in the launcher, so that osu! has it for itself"
+                .to_owned()
+        } else {
+            let step = buffer.next_step_text();
+            format!(
+                "{step}; if that does not help, run osu-perf doctor --watch-sound while you play, it says why"
+            )
+        };
+        Some(result("Sound", sound.ran_out > 0, detail, &hint))
     }
 
     fn check_hit_sounds(&self) -> Option<Check> {
@@ -849,6 +974,9 @@ impl Session {
             }
             Input::Osu(line) => self.add_osu(line),
             Input::Clocks(clocks) => {
+                if let Some(sound) = &clocks.sound {
+                    self.add_sound(sound);
+                }
                 if self.focused {
                     if let Some(asleep) = clocks.gpu_asleep {
                         self.gpu_sleep.push_back(asleep);
@@ -986,7 +1114,7 @@ impl Session {
             }
             return;
         }
-        if self.summary.frames + self.outside.frames > 0 || !self.waiting.is_empty() {
+        if self.has_frames() || !self.waiting.is_empty() {
             self.finish_seconds(true);
             let mut old = std::mem::take(self);
             // The new game may not tell what it does.
@@ -1267,6 +1395,7 @@ impl Session {
             frames.into_iter().partition(|frame| frame.in_map);
         if !outside.is_empty() {
             for frame in &outside {
+                self.outside_full_frames += u32::from(frame.full);
                 self.outside.add(frame);
             }
             let second = self.second_of(time, &outside, usual);
@@ -1762,12 +1891,17 @@ mod tests {
         let composited = recording.replace("\"direct_scanout\":true", "\"direct_scanout\":false");
         assert_eq!(results(&composited)[0].1, "warn");
 
-        let sound = play(&recording).sound().unwrap();
+        let session = play(&recording);
+        let sound = session.sound().unwrap();
         assert_eq!(((sound.left * 100.).round(), sound.ran_out), (85., 0));
         // It ran out two times.
         let crackles = recording.replacen("\"restarted\":false", "\"restarted\":true", 3);
         let crackles = crackles.replacen("\"restarted\":true", "\"restarted\":false", 1);
         assert_eq!(play(&crackles).sound().unwrap().ran_out, 2);
+        let crackles = recording.replace("\"restarted\":false", "\"cuts\":15");
+        let (_, status, detail) = &results(&crackles)[1];
+        assert_eq!(status, "warn");
+        assert!(detail.contains("cut out at least "), "{detail}");
         assert_eq!(results(&crackles)[1].1, "warn");
 
         // osu! does not measure them without its log.
@@ -1814,6 +1948,177 @@ mod tests {
         assert!(sample(Some(true), 3));
         // After the user turned it off.
         assert!(!sample(Some(false), 30));
+    }
+
+    #[test]
+    fn counts_the_cuts_of_the_sound_everywhere() {
+        // Also in samples without frames, for example while a map loads.
+        let mut session = play(&Simulation::default().run(&story("menus")));
+        let before = session.sound().map_or(0, |sound| sound.ran_out);
+        for cuts in [3, 0, 28] {
+            let sound = SoundBuffer {
+                rate: 44_100,
+                buffer: 64,
+                left: 5,
+                cuts,
+                ..SoundBuffer::default()
+            };
+            session.add(Input::Clocks(Clocks {
+                sound: Some(sound),
+                ..Clocks::default()
+            }));
+        }
+        assert_eq!(session.sound().unwrap().ran_out, before + 31);
+    }
+
+    #[test]
+    fn shows_what_was_left_in_the_sound_buffer() {
+        let recording = Simulation::default().run(&story("menus"));
+        let mut samples = 0;
+        let lines = recording.lines().map(|line| {
+            samples += u32::from(line.starts_with("{\"clocks\""));
+            match samples {
+                // In a menu.
+                2 => line.replace("\"restarted\":false", "\"cuts\":28"),
+                10 => line.replace("\"left\":41", "\"left\":8"),
+                _ => line.replace("\"left\":41", "\"left\":63"),
+            }
+        });
+        let session = play(&lines.collect::<Vec<_>>().join("\n"));
+        let view = view::View {
+            session: &session,
+            selection: None,
+            zoomed: false,
+            help: false,
+            doctor: None,
+            interactive: false,
+            last_latency: None,
+            width: 200,
+            height: 100,
+        };
+        let lines = view.draw().into_iter().map(|line| line.render(200, false));
+        let row = lines
+            .into_iter()
+            .find(|line| line.contains("buffer left │"));
+        let row = row.unwrap();
+        let (_, cells) = row.split_once('│').unwrap();
+        assert!(cells.starts_with("█x███████▁████"), "{cells}");
+        assert!(cells.contains("of 1.33 ms"), "{cells}");
+    }
+
+    #[test]
+    fn reports_the_sound_to_the_launcher() {
+        let recording = Simulation::default().run(&story("menus"));
+        let session = play(&recording);
+        let report = session.sound_report().unwrap();
+        assert_eq!((report.period, report.buffer), (64, 128));
+        assert_eq!((report.crackles, report.in_maps), (0, Some(0)));
+        let session = play(&recording.replace("\"restarted\":false", "\"cuts\":28"));
+        let report = session.sound_report().unwrap();
+        assert!(report.crackles == report.seconds && report.seconds > 20);
+        assert!((1..report.crackles).contains(&report.in_maps.unwrap()));
+        assert_eq!(report.next, Some((32, 4)));
+        // Only what can delay the sound.
+        let mut session = session;
+        let check = |name, detail: &str| result(name, true, detail.to_owned(), "");
+        session.checks = vec![
+            check("USB input", "x"),
+            check("Preemption", "voluntary\nmore"),
+        ];
+        let causes = session.sound_report().unwrap().fix_first;
+        assert_eq!(causes, [("Preemption".to_owned(), "voluntary".to_owned())]);
+        assert!(session.check_sound().unwrap().hint.contains("Preemption"));
+        let shared = recording.replace("\"shared\":false", "\"shared\":true");
+        assert!(play(&shared).sound_report().is_none());
+    }
+
+    #[test]
+    fn recommends_the_next_buffer() {
+        let step = |period, periods, reads_ahead| {
+            let sound = SoundBuffer {
+                period,
+                buffer: period * periods,
+                reads_ahead,
+                ..SoundBuffer::default()
+            };
+            sound.next_step()
+        };
+        assert_eq!(step(16, 4, 32), Some((16, 5)));
+        assert_eq!(step(32, 2, 32), Some((16, 4)));
+        assert_eq!(step(64, 3, 0), Some((64, 4)));
+        assert_eq!(step(128, 2, 0), Some((64, 4)));
+        assert_eq!(step(1024, 6, 0), None);
+        // It always gives more time, and never lands on a buffer which is too tight.
+        for period in [8, 16, 32, 45, 64, 128, 256] {
+            for (periods, reads_ahead) in (2..=6).flat_map(|n| [(n, 0), (n, 32)]) {
+                let (next, count) = step(period, periods, reads_ahead).unwrap();
+                let room = next * (count - 1);
+                assert!(room > period * (periods - 1) && room > reads_ahead);
+            }
+        }
+    }
+
+    #[test]
+    fn tells_that_the_card_reads_ahead_of_the_game() {
+        let mut session = Session::default();
+        let mut check = |period, buffer, reads_ahead| {
+            session.sound = None;
+            session.add_sound(&SoundBuffer {
+                rate: 44_100,
+                period,
+                buffer,
+                reads_ahead,
+                left: 30,
+                ..SoundBuffer::default()
+            });
+            session.check_sound().unwrap()
+        };
+        let tight = check(32, 64, 32);
+        assert!(tight.status == "warn" && tight.detail.contains("0.73 ms ahead"));
+        assert!(tight.hint.contains("16 frames and Buffer to 4 periods"));
+        assert_eq!(check(16, 48, 32).status, "warn");
+        for (period, buffer, reads_ahead) in [(16, 64, 32), (32, 96, 32), (32, 64, 0)] {
+            assert_eq!(check(period, buffer, reads_ahead).status, "ok");
+        }
+    }
+
+    #[test]
+    fn shows_the_menus_before_the_first_map() {
+        let session = play(&Simulation::default().run(&[Story::Menu; 6]));
+        assert_eq!(session.summary.frames, 0);
+        assert!(session.has_frames() && session.full());
+        let draw = |selection, zoomed| {
+            let view = view::View {
+                session: &session,
+                selection,
+                zoomed,
+                help: false,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width: 200,
+                height: 100,
+            };
+            let lines = view.draw();
+            let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+            lines.join("\n")
+        };
+        let whole = draw(None, false);
+        for text in [
+            "Waiting for a map",
+            "buffer left │",
+            "Settings",
+            "pick a column",
+        ] {
+            assert!(whole.contains(text), "{text}:\n{whole}");
+        }
+        assert!(!whole.contains("SMOOTH"), "{whole}");
+        let candles = view::Candles::new(&session, 100);
+        let frame = candles.frames(&session, 2, None)[0];
+        let second = candles.list[2].first;
+        let selection = Some(view::Selection { second, frame });
+        assert!(draw(selection, false).contains("outside of maps: not counted"));
+        assert!(draw(selection, true).contains("Esc back to the column"));
     }
 
     #[test]

@@ -32,7 +32,9 @@ import re
 import resource
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 from collections import Counter
@@ -96,6 +98,40 @@ def find(pattern, text):
 def stat_fields(path):
     """The fields after "(comm)", which can hold spaces: the first one is the state, field 3."""
     return read(path).rpartition(") ")[2].split()
+
+
+def netlink(connection, family, command, attribute, value, wanted):
+    """Asks the kernel over generic netlink, and gives the bytes of the wanted attribute, or None."""
+    data = struct.pack("=BBxxHH", command, 1, 4 + len(value), attribute) + value
+    data += bytes(-len(data) % 4)
+    connection.send(struct.pack("=IHHII", 16 + len(data), family, 1, 0, 0) + data)  # 1: NLM_F_REQUEST
+    reply = connection.recv(65536)
+    if struct.unpack_from("=H", reply, 4)[0] != family:
+        return None  # an error
+    at = 20
+    while at + 4 <= len(reply):
+        length, kind = struct.unpack_from("=HH", reply, at)
+        if length < 4:
+            break
+        if kind == wanted:
+            return reply[at + 4 : at + length]
+        at += (length + 3) & ~3
+    return None
+
+
+def wifi_power_saving(index):
+    """Whether it is on for the network interface with this number, or None. Like `iw dev NAME get power_save`."""
+    try:
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16) as connection:  # 16: NETLINK_GENERIC
+            connection.settimeout(1)
+            family = netlink(connection, 16, 3, 2, b"nl80211\0", 1)  # CTRL_CMD_GETFAMILY
+            if not family:
+                return None
+            # NL80211_CMD_GET_POWER_SAVE with NL80211_ATTR_IFINDEX gives NL80211_ATTR_PS_STATE.
+            state = netlink(connection, int.from_bytes(family, sys.byteorder), 62, 3, struct.pack("=I", index), 93)
+    except (OSError, struct.error):
+        return None
+    return int.from_bytes(state, sys.byteorder) == 1 if state else None
 
 
 def count_of(count, one, many):
@@ -699,6 +735,32 @@ def priority_limits(facts):
     )
 
 
+# To wake a sleeping card, rtw88 waits for it in a loop, with a lock that keeps other threads off the CPU
+# (rtw_power_mode_change). Measured on one laptop: 3.3 ms, at most 0.2 ms without power saving.
+@check("system", "Wi-Fi")
+def wifi(facts):
+    for path in paths("/sys/class/net/*/device/driver"):
+        driver = os.path.basename(real_path(path))
+        # The PCI cards whose driver has the deep sleep.
+        if not re.fullmatch(r"rtw88?_88(14a|21c|22b|22c)e", driver):
+            continue
+        name = path.split("/")[4]
+        saving = wifi_power_saving(int(read(f"/sys/class/net/{name}/ifindex") or 0))
+        if saving is None:
+            continue
+        if not saving or read("/sys/module/rtw88_core/parameters/disable_lps_deep") == "Y":
+            return ok(f"{name} ({driver}) does not go into deep sleep")
+        return warn(
+            f"{name} sleeps to save power, and its driver ({driver}) blocks a CPU for about 3 ms to wake it.\n"
+            "Threads of osu and the compositor have to wait for that, so the sound can crackle and frames come late",
+            f"turn it off, until the next reboot or reconnect: sudo iw dev {name} set power_save off\n"
+            "to keep it off on NixOS with NetworkManager: networking.networkmanager.wifi.powersave = false;\n"
+            "elsewhere with NetworkManager: wifi.powersave=2 below [connection] in a file in /etc/NetworkManager/conf.d\n"
+            "It uses more battery",
+        )
+    return None
+
+
 # Tools which tint the screen in the evening. Reported to stop direct scanout on some systems. niri
 # tints in the display hardware, which should not stop it. Nix wraps some as .NAME-wrapped.
 @check("system", "Night light")
@@ -979,6 +1041,13 @@ def audio(facts):
     )
 
 
+def reads_ahead(card):
+    """How many frames the card reads before it plays them, or 0 if that is unknown. The controllers with
+    AZX_DCAPS_PRESET_AMD_SB in the kernel (sound/hda/controllers/intel.c, AMD_FIFO_SIZE)."""
+    vendor, device = (read(f"/sys/class/sound/card{card}/device/{name}").strip() for name in ("vendor", "device"))
+    return 32 if vendor == "0x1022" and device in ("0x1457", "0x1487", "0x15e3") else 0
+
+
 def audio_device(facts, card, device):
     name = f"card {card}, device {device}"
     params = read(f"/proc/asound/card{card}/pcm{device}p/sub0/hw_params")
@@ -1019,6 +1088,13 @@ def audio_device(facts, card, device):
             "plug it into another port, without the hub or dock (lsusb -t should show it at 480M). "
             "If it stays at 12M, the card itself supports only USB 1 speed",
         )
+    ahead = reads_ahead(card)
+    if ahead and int(buffer) - int(period) <= ahead:
+        lines.append(
+            f"this card reads {ahead} frames ahead, and only {int(buffer) - int(period)} are left after each period: "
+            "it can play old sound, which crackles"
+        )
+        return warn("\n".join(lines), "in the launcher, set Period size to 16 frames and Buffer to 4 periods")
     if differs:
         return warn("\n".join(lines), "the driver rounded the values to ones it supports: pick those in the launcher")
     return ok("\n".join(lines))
@@ -1103,11 +1179,15 @@ def build(attribute, name):
 def live(args):
     if not HAS_LIVE:
         fail("osu-perf-doctor: no live view here, as the patched osu! is only built for x86_64")
-    print(
-        "getting the live view: the first time, this downloads the Rust compiler and takes some minutes",
-        file=sys.stderr,
-    )
-    program = f"{build('live', 'the live view')}/bin/osu-perf-live"
+    # The launcher builds it before it takes the sound card.
+    path = os.environ.pop("OSU_PERF_LIVE", "")
+    if not path:
+        print(
+            "getting the live view: the first time, this downloads the Rust compiler and takes some minutes",
+            file=sys.stderr,
+        )
+        path = build("live", "the live view")
+    program = f"{path}/bin/osu-perf-live"
     os.execv(program, [program, *args])
 
 

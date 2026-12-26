@@ -4,10 +4,11 @@ one at a time, and so do the choices of a setting."""
 import os
 import re
 
+import crackles
 import system
 from build import Estimates
 from common import (
-    DIM, DOCTOR, DOT, GRAY, HOME, RESET, STATE, YELLOW, capitalized, output_of, read_line, tilde, write_line,
+    DIM, DOCTOR, DOT, GRAY, HOME, RESET, STATE, YELLOW, capitalized, output_of, read_line, tilde, warn, write_line,
 )  # fmt: skip
 from menu import Row
 from settings import DEFAULT_PERIOD_MS, PAGES, SETTINGS, about_text, page_settings, summary_line, summary_of_changes
@@ -87,16 +88,25 @@ class Screen:
         elif self.open:
             hint = f"↑↓ move • enter pick{' • 0-9 type a number' if typing else ''} • esc close"
         elif self.page:
-            hint = "↑↓ move • ←→ change • enter open • esc close"
+            tip = " • t try it" if self.to_try() else ""
+            hint = f"↑↓ move • ←→ change • enter open{tip} • esc close"
         else:
             hint = "↑↓ move • enter open"
         return f"{hint}{' • u undo' if self.picks.changed() else ''} • ctrl+q quit"
 
+    def to_try(self):
+        """The period and the number of periods which t sets, or None."""
+        advice = crackles.advice(self.picks) if self.page == "sound" else None
+        return advice and advice.next
+
     def rows(self):
+        live_about = "Starts osu, and shows here what makes it stutter."
+        if self.estimates.for_live_view():
+            live_about += " The first time, it needs the Rust compiler."
         # Launch comes first, so that an open group does not move it.
         rows = [
             Row(f"{'Launch':<25} {self.estimates.for_launch(self.picks)}", "launch", "Starts osu."),
-            Row("Launch with live view", "launch_live", "Starts osu, and shows here what makes it stutter."),
+            Row(f"{'Launch with live view':<25} {self.estimates.for_live_view()}".rstrip(), "launch_live", live_about),
             Row("Doctor", "doctor", "Checks the settings of the system and a running osu."),
             Row(""),
         ]
@@ -134,6 +144,10 @@ class Screen:
         line, about = title + summary_line(page, self.picks), "Enter shows the settings."
         for setting in settings:
             problem = self.warning(setting)
+            advice = crackles.advice(self.picks) if setting.id == "periods" else None
+            if advice:
+                line += f"  {warn(advice.short)}"
+                break
             # Only what is wrong: the open group also tells what works.
             if "⚠" not in problem:
                 continue
@@ -188,6 +202,13 @@ class Screen:
         elif "⚠" in problem:
             label += f"  {YELLOW}⚠{RESET}"
         about = f"{text}\n{problem}" if problem else text
+        advice = crackles.advice(picks) if id in ("period", "periods") else None
+        if advice and id == "periods":
+            label += f"  {warn(advice.text)}"
+            about += f"\n\n{advice.details}"
+        elif advice and advice.next and advice.next[0] != int(picks["period"]):
+            label += f"  {warn(f'try {advice.next[0]} frames')}"
+            about += f"\n\n{advice.details}"
         if picks.lock(id):
             about += f"\n\nfixed: {picks.lock(id)}"
         return Row(label, id, f"{about}\n\n{GRAY}{setting.explain(picks)}")
@@ -270,6 +291,8 @@ class Screen:
             self.type(self.typed[: 39 if self.naming else 5] + action)
         elif action == "undo":
             self.undo()
+        elif action == "try":
+            self.try_advice()
         elif at.startswith("launch"):
             return action == "enter" and self.launch()
         elif at == "doctor":
@@ -317,13 +340,15 @@ class Screen:
         return not problems
 
     def close(self):
-        """Closes the innermost thing which is open."""
+        """Closes the innermost thing which is open. With nothing open, goes to Launch."""
         if self.naming:
             self.at, self.naming = choice(self.naming), ""
         elif self.open:
             self.at, self.open = self.open, ""
         elif self.page:
             self.at, self.page = f"page:{self.page}", ""
+        elif self.at != "launch":
+            self.at = "launch"
         else:
             # Esc is easy to press once too often on the way back from a list.
             self.status = "Ctrl+Q quits"
@@ -331,6 +356,16 @@ class Screen:
     def type(self, text):
         self.typed = text
         self.at = choice(self.naming or TYPED)
+
+    def try_advice(self):
+        """Sets the period and the buffer which the warning about crackles names."""
+        if self.to_try() and not self.naming and self.open != PROFILE:
+            period, periods = self.to_try()
+            self.picks.set("period", str(period))
+            self.picks.set("periods", str(periods))
+            self.status = f"set the period to {period} frames and the buffer to {periods} periods"
+            if self.open:
+                self.at, self.open = self.open, ""
 
     def undo(self):
         """Sets what the row stands for back to the values of the last launch: a setting, a group, or all."""

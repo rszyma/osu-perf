@@ -1,9 +1,9 @@
 //! Draws the panel.
 
-use crate::input::{Check, Clocks};
+use crate::input::{Check, Clocks, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Histogram, LateReason, NIRI, RENDERS, STEPS, Second,
-    Session, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN,
+    Session, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -78,8 +78,13 @@ pub struct Candle {
     latency: Histogram,
     frames: u32,
     composited: u32,
-    /// Seconds in which the sound buffer ran out.
-    no_sound: u32,
+    /// The least that was left in the sound buffer: the milliseconds, and the share of what is left when
+    /// osu! writes in time.
+    buffer_left: Option<(f32, f32)>,
+    /// Whether less was left than the card reads ahead.
+    read_ahead: bool,
+    /// How often the sound cut out.
+    cut_outs: u32,
     stutters: u32,
     longest_stay: u16,
     only_after_break: bool,
@@ -129,6 +134,19 @@ impl Candles {
                 candle.add(second, full);
             }
         }
+        // Cuts are heard everywhere, so they do not go by the frames of the candle. A second with frames
+        // of a map and others is in both lists.
+        let in_maps = &session.seconds;
+        let only_outside = session.outside_seconds.iter().filter(|second| {
+            let same = in_maps.binary_search_by_key(&second.time, |second| second.time);
+            same.is_err()
+        });
+        for second in in_maps.iter().chain(only_outside) {
+            let clocks = second.clocks.as_ref();
+            if let Some(sound) = clocks.and_then(|clocks| clocks.sound.as_ref()) {
+                list[((second.time - first) / seconds) as usize].add_sound(sound);
+            }
+        }
         Self { list, seconds }
     }
 
@@ -162,6 +180,16 @@ impl Candles {
 }
 
 impl Candle {
+    fn add_sound(&mut self, sound: &SoundBuffer) {
+        self.cut_outs += sound.cut_outs();
+        let left = sound.left.max(0);
+        self.read_ahead |= sound.reads_ahead > 0 && left <= sound.reads_ahead.into();
+        let share = left as f32 / sound.room().max(1) as f32;
+        if self.buffer_left.is_none_or(|(_, least)| share < least) {
+            self.buffer_left = Some((sound.ms(left), share));
+        }
+    }
+
     fn add(&mut self, second: &Second, full: bool) {
         let latency = if full {
             &second.latency
@@ -171,11 +199,6 @@ impl Candle {
         self.latency.merge(latency);
         self.frames += second.ready_latency.count();
         self.composited += second.composited;
-        let sound = second
-            .clocks
-            .as_ref()
-            .and_then(|clocks| clocks.sound.as_ref());
-        self.no_sound += u32::from(sound.is_some_and(|sound| sound.ran_out()));
         self.stutters += second.stutters;
         self.longest_stay = self.longest_stay.max(second.longest_stay);
         self.only_after_break &= second.only_after_break;
@@ -227,8 +250,15 @@ impl View<'_> {
             lines,
         };
         let mut parts = vec![part(9, self.header())];
-        if session.summary.frames == 0 {
+        let in_map = session.summary.frames > 0;
+        if !in_map && self.selection.is_none() {
             parts.push(part(9, self.waiting()));
+            // What the menus tell already.
+            if session.outside.frames > 0 && !session.niri_too_old {
+                let candles = Candles::new(session, candle_columns(self.width));
+                parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
+                parts.push(part(3, self.settings()));
+            }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
             parts.push(part(7, self.steps(&selection)));
@@ -530,7 +560,7 @@ impl View<'_> {
         }
         if self.session.outside.frames > 0 {
             let text = if self.interactive {
-                "Waiting for a map. Play one, then come back to this window."
+                "Waiting for a map, for the latency and the stutter. This is from the menus so far."
             } else {
                 "No map was played."
             };
@@ -669,8 +699,9 @@ impl View<'_> {
                 } else {
                     cell(candle)
                 };
-                let style = if candle.outside { DIM } else { style };
-                line.push(cell, style);
+                // The sound matters as much outside of maps.
+                let dim = candle.outside && name != "buffer left";
+                line.push(cell, if dim { DIM } else { style });
             }
             if LEFT + candles.list.len() + LABELS <= self.width {
                 line.push(format!("  {label}"), DIM);
@@ -715,13 +746,27 @@ impl View<'_> {
                 ),
             },
         ));
-        if candles.list.iter().any(|candle| candle.no_sound > 0) {
+        if let Some(sound) = self.session.sound() {
+            let full = sound.buffer.ms(sound.buffer.room());
+            let mut label = format!("least per second, of {full:.2} ms, x: it ran out");
+            if candles.list.iter().any(|candle| candle.read_ahead) {
+                let ahead = sound.buffer.ms(sound.buffer.reads_ahead.into());
+                label += &format!(", yellow: the card needs {ahead:.2}");
+            }
             lines.push(strip(
-                "no sound",
-                "x: the sound card ran out of sound",
-                &|candle| match candle.no_sound {
-                    0 => ('·', DIM),
-                    _ => ('x', color(Color::Worst)),
+                "buffer left",
+                &label,
+                &|candle| match candle.buffer_left {
+                    _ if candle.cut_outs > 0 => ('x', color(Color::Worst)),
+                    Some((_, share)) => {
+                        let style = if candle.read_ahead {
+                            color(Color::Warn)
+                        } else {
+                            PLAIN
+                        };
+                        (bar(((share * 8.).round() as usize).max(1) - 1), style)
+                    }
+                    None => (' ', PLAIN),
                 },
             ));
         }
@@ -789,6 +834,13 @@ impl View<'_> {
             let mut line = Line::styled("  This column", BOLD).with(format!("   {text}"), PLAIN);
             if candle.outside {
                 line.push(", outside of maps: not counted", DIM);
+            }
+            if candle.cut_outs > 0 {
+                let cuts = plural(candle.cut_outs, "time");
+                let text = format!(", the sound cut out {}{cuts}", at_least(candle.cut_outs));
+                line.push(text, color(Color::Worst));
+            } else if let Some((left, _)) = candle.buffer_left {
+                line.push(format!(", at least {left:.2} ms of sound left"), PLAIN);
             }
             lines.push(line);
             &of_candle
@@ -1576,7 +1628,11 @@ impl View<'_> {
             Some(us) => format!("starts {:.2} ms before the VBlank", us as f32 / 1000.),
             None => "starts right after the VBlank".to_owned(),
         };
-        let scanout = match session.summary.composited {
+        let summary = match session.summary.frames {
+            0 => &session.outside,
+            _ => &session.summary,
+        };
+        let scanout = match summary.composited {
             0 => "all frames direct scanout".to_owned(),
             drawn => format!("{} composited", plural(drawn, "frame")),
         };
@@ -1618,9 +1674,30 @@ impl View<'_> {
             }
             text += &match sound.ran_out {
                 0 => format!("at least {:.2} ms left", sound.left),
-                n => format!("cut out {}, which can crackle", plural(n, "time")),
+                n => format!(
+                    "{}, cut out {}{}",
+                    sound.crackles_text(),
+                    at_least(n),
+                    plural(n, "time")
+                ),
             };
-            items.push(("sound", text, sound.ran_out > 0));
+            if buffer.too_tight() {
+                let ahead = buffer.ms(buffer.reads_ahead.into());
+                text +=
+                    &format!("\nit can crackle all the time: the card reads {ahead:.2} ms ahead");
+            }
+            let bad = sound.ran_out > 0 || buffer.too_tight();
+            let causes = session.delays_sound();
+            if bad && !buffer.too_tight() && !causes.is_empty() {
+                let names: Vec<_> = causes.iter().map(|(name, _)| &name[..]).collect();
+                text += &format!(
+                    "\nfix these warnings of the doctor first: {}",
+                    names.join(", ")
+                );
+            } else if bad && !buffer.shared {
+                text += &format!("\n{}", buffer.next_step_text());
+            }
+            items.push(("sound", text, bad));
         }
         if session.on_battery {
             let text = "on battery, so the CPU and the GPU can be slower";
@@ -1697,7 +1774,7 @@ impl View<'_> {
     }
 
     fn keys(&self) -> Line {
-        let text = if self.session.summary.frames == 0 {
+        let text = if !self.session.has_frames() {
             "  d doctor   Ctrl+Q quit"
         } else if self.zoomed {
             "  ←→ frame   n next stutter   Esc back to the column   d doctor   ? all keys   Ctrl+Q quit"

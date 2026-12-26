@@ -38,7 +38,7 @@ import tempfile
 import time
 import traceback
 
-from build import MESA_FILE, build, mesa_fixes
+from build import MESA_FILE, build, build_live_view, mesa_fixes
 from common import (
     ALSAFORCE, BASH_PROGRAM, CACHE, DOCTOR, FRAME_LOG, LAST_SESSION, die, have_terminal, info, read_file, tilde,
 )  # fmt: skip
@@ -172,7 +172,7 @@ def osu_command(picks, osu, args):
     return command
 
 
-def start_live_view():
+def start_live_view(program):
     """Starts the live view in this terminal, and waits until it is ready. Returns None if it is not."""
     record = []
     try:
@@ -182,7 +182,8 @@ def start_live_view():
     except OSError:
         pass
     with tempfile.NamedTemporaryFile() as ready:
-        live = subprocess.Popen([DOCTOR, "--live", *record, "--ready", ready.name])
+        command = [DOCTOR, "--live", *record, "--ready", ready.name]
+        live = subprocess.Popen(command, env={**os.environ, "OSU_PERF_LIVE": program})
         while live.poll() is None and os.path.getsize(ready.name) == 0:
             time.sleep(0.1)
         if os.path.getsize(ready.name) > 0:
@@ -194,7 +195,7 @@ def start_live_view():
 def run_osu(command, env, card, live_view):
     # The live view takes over this terminal, so osu's output goes to a file. It starts before osu, which would hide
     # the prompt for sudo's password.
-    live = start_live_view() if live_view else None
+    live = start_live_view(live_view) if live_view else None
     log, output = f"{CACHE}/osu-output.log", {}
     if live:
         file = open(log, "wb")
@@ -243,6 +244,11 @@ def launch(profile, args, terminal, card):
     profiles.remember()
 
     built = build(picks)
+    # Before the card is taken: the desktop keeps its sound during all builds.
+    if live_view:
+        live_view = build_live_view()
+        if not live_view:
+            info("cannot get the live view, so osu starts without it")
     env = osu_environment(picks, built, live_view)
     prepare_sound(picks, env, card)
     tell_settings(env)

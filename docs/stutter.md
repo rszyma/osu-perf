@@ -14,7 +14,7 @@ The doctor (`osu-perf doctor`) has more than 20 checks, and suggests a fix for m
 
 | Where | Checks | Examples |
 |---|---|---|
-| System | 17 | CPU and GPU clocks, power, heat, timers, kernel preemption, gamemode, night light, USB hubs |
+| System | 18 | CPU and GPU clocks, power, heat, timers, kernel preemption, gamemode, Wi-Fi power saving, night light, USB hubs |
 | Running osu! | 4 | thread priorities, CPU cores, audio buffer, environment variables |
 | Measured while you play | 4 | direct scanout (the display reads the frames of osu! without an extra copy), timing of the patched compositor, sound that cuts out, silence at the start of hit sounds |
 

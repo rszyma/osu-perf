@@ -162,9 +162,14 @@ pub struct SoundBuffer {
     pub rate: u32,
     pub period: u32,
     pub buffer: u32,
+    /// How much the card reads before it plays it, or 0 if that is unknown.
+    pub reads_ahead: u32,
     /// The least that was left in it since the sample before.
     pub left: i64,
-    /// Whether the sound stopped since then, normally because nothing was left.
+    /// How often the sound started again since then, normally because nothing was left. It can be more
+    /// often, as this is only looked up some times per second.
+    pub cuts: u32,
+    /// Whether it did, in recordings from before they were counted.
     pub restarted: bool,
 }
 
@@ -173,8 +178,52 @@ impl SoundBuffer {
         samples as f32 * 1000. / self.rate.max(1) as f32
     }
 
+    /// What is left when osu! writes in time: it does after each period.
+    pub fn room(&self) -> i64 {
+        i64::from(self.buffer.saturating_sub(self.period))
+    }
+
+    /// Whether the card can read further than osu! wrote, also when osu! writes in time. It then plays
+    /// old sound, and the driver does not notice.
+    pub fn too_tight(&self) -> bool {
+        self.reads_ahead > 0 && self.room() <= self.reads_ahead.into()
+    }
+
+    /// The settings of the launcher with the least delay, of those which give osu! at least a third more
+    /// time than now: the period, and how many of them. None if there are none.
+    pub fn next_step(&self) -> Option<(u32, u32)> {
+        let least = (self.room() * 4 / 3).max(i64::from(self.reads_ahead) * 3 / 2);
+        let steps = (4..=10).flat_map(|power| (2..=6).map(move |periods| (1 << power, periods)));
+        steps
+            // Much shorter periods can bring problems of their own.
+            .filter(|(period, periods)| {
+                period * 2 >= self.period && i64::from(period * (periods - 1)) >= least
+            })
+            // A sound waits for half a period on average, and then for the rest of the buffer.
+            .min_by_key(|(period, periods)| (period * (2 * periods - 1), u32::MAX - period))
+    }
+
+    /// The tip for it, in the launcher.
+    pub fn next_step_text(&self) -> String {
+        match self.next_step() {
+            Some((period, periods)) => {
+                let least = self.ms((period * (periods - 1)).into());
+                format!(
+                    "in the launcher, set Period size to {period} frames and Buffer to {periods} periods: osu! can then be {least:.2} ms late, now {:.2} ms",
+                    self.ms(self.room())
+                )
+            }
+            None => "the buffer is already large, so more of it hardly helps".to_owned(),
+        }
+    }
+
     pub fn ran_out(&self) -> bool {
-        self.restarted || self.left <= 0
+        self.cut_outs() > 0
+    }
+
+    /// How often the sound cut out, at least.
+    pub fn cut_outs(&self) -> u32 {
+        self.cuts.max(u32::from(self.restarted || self.left <= 0))
     }
 }
 

@@ -75,6 +75,15 @@ class Card:
         return self.index is not None and read_line(f"/sys/class/sound/card{self.index}/device/../speed") == "12"
 
     @cached_property
+    def reads_ahead(self):
+        """How many frames the card reads before it plays them, or 0 if that is unknown. What osu writes
+        later than that is not heard, and the driver does not notice. The controllers with
+        AZX_DCAPS_PRESET_AMD_SB in the kernel (sound/hda/controllers/intel.c, AMD_FIFO_SIZE)."""
+        path = f"/sys/class/sound/card{self.index}/device"
+        amd = read_line(f"{path}/vendor") == "0x1022"
+        return 32 if amd and read_line(f"{path}/device") in ("0x1457", "0x1487", "0x15e3") else 0
+
+    @cached_property
     def rates(self):
         """The sample rates it plays: a list of all, a range, or None if that is unknown. USB cards list
         theirs in /proc (also while PipeWire uses the card); others tell them when opened, which fails

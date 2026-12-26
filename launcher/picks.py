@@ -52,10 +52,10 @@ class Picks:
             die(f"ALSAFORCE_BUFFER={fixed} is not a buffer size in frames")
         if self.origins["period"] == "default":
             period, rate = int(self["period"]), self.rate
-            # About as long at a higher sample rate, as 128 frames at 192000 Hz are only 0.67 ms.
+            # About as long at a higher sample rate, as 64 frames at 192000 Hz are only 0.33 ms.
             while rate * 2 > DEFAULT_RATE * 3:
                 period, rate = period * 2, rate // 2
-            # If only the buffer was asked for, it can be shorter than two of the default periods.
+            # If only the buffer was asked for, it can be shorter than the default periods.
             self.values["period"] = self.default["period"] = "unset" if fixed else str(period)
         # Earlier versions kept a buffer size in frames: it becomes whole periods.
         buffer = read_line(f"{self.directory}/buffer")
@@ -66,14 +66,22 @@ class Picks:
         ):
             self.values["periods"] = str(min(max(int(buffer) // int(self["period"]), 2), 16))
             self.origins["periods"] = "remembered"
+        # They also kept only the period when the buffer had its default, which was 2 periods.
+        elif (
+            self.origins["periods"] == "default"
+            and self.origins["period"] == "remembered"
+            and self["period"] != "unset"
+        ):
+            self.values["periods"], self.origins["periods"] = "2", "remembered"
 
     def remember(self):
         """Writes the picks which differ from the remembered ones. Untouched defaults stay unwritten, except
-        the device, which a launch without a terminal needs."""
+        the device, which a launch without a terminal needs, and the buffer of a picked period."""
+        kept = {"device"} | ({"periods"} if self.origins["period"] == "remembered" else set())
         for id, setting in SETTINGS.items():
             if not self[id] or not self.applies(id) or self.lock(id):
                 continue
-            if self.origins[id] == "default" and id != "device":
+            if self.origins[id] == "default" and id not in kept:
                 continue
             path, text = f"{self.directory}/{setting.file}", setting.to_file(self[id])
             if text != read_line(path):

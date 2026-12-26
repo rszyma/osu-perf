@@ -46,11 +46,11 @@ The launcher allows selecting exclusive ALSA, where osu! plays straight to your 
 It works with the official osu! too, and needs no compiling.
 To apply, open "Sound" in the menu, and pick your sound card as "ALSA device".
 
-The launcher picks a 5.8 ms buffer by default, instead of the 20 ms of osu!.
+The launcher picks a 4.4 ms buffer by default, instead of the 20 ms of osu!.
 This should work on almost all computers, as long as the system is set up well. To check your system for issues, open "Doctor" in the menu.
 
-- **If the sound crackles,** osu! needs more time to deliver it: set "Buffer" one step higher, to 8.7 ms. `osu-perf doctor --watch-sound` can [find the reason](stutter.md).
-- **If nothing crackles in a few full maps,** set "Period size" one step lower, to 64 frames. That halves the buffer to 2.9 ms. A good sound card can go much further. On my PC, a Topping DX1 USB DAC works with 8 frames, which is less than 0.4 ms.
+- **If the sound crackles,** osu! needs more time to deliver it: set "Buffer" one step higher, to 5.8 ms. `osu-perf doctor --watch-sound` can [find the reason](stutter.md).
+- **If nothing crackles in a few full maps,** set "Period size" one step lower, to 32 frames. That halves the buffer to 2.2 ms. A good sound card can go much further. On my PC, a Topping DX1 USB DAC works with 8 frames and 2 periods, a buffer of less than 0.4 ms.
 
 Other programs cannot use that sound card while you play.
 

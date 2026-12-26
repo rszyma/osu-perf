@@ -21,7 +21,7 @@ SEQUENCES = {
     "[H": "home", "OH": "home", "[F": "end", "OF": "end", "[3": "del", "[5": "pgup", "[6": "pgdn",
 }  # fmt: skip
 KEYS = {"\x11": "quit", "\x13": "save", "\r": "enter", "\n": "enter", "\x7f": "backspace", "\b": "backspace"}
-LETTERS = {"k": "up", "j": "down", "h": "left", "l": "right", "u": "undo", "r": "rename"}
+LETTERS = {"k": "up", "j": "down", "h": "left", "l": "right", "u": "undo", "r": "rename", "t": "try"}
 
 
 @dataclass
@@ -117,7 +117,7 @@ class Terminal:
 
     def menu(self, hint, header, at, rows, typing="", poll=None):
         """Shows the rows, with the cursor on the one with the key AT, until a key does something. Returns what
-        and the key of the row: enter, left, right, del, undo, rename, save, esc, quit, or the character for
+        and the key of the row: enter, left, right, del, undo, rename, try, save, esc, quit, or the character for
         keys which match TYPING, and "backspace". With POLL, a function called while no key is pressed, also
         "refresh" once it returns true."""
         columns, height = os.get_terminal_size(2)
@@ -168,7 +168,7 @@ class Terminal:
                 cursor, step = 0, 1
             elif key in ("end", "pgdn"):
                 cursor, step = len(rows) - 1, -1
-            elif key in ("enter", "left", "right", "del", "esc", "quit", "save", "undo", "rename"):
+            elif key in ("enter", "left", "right", "del", "esc", "quit", "save", "undo", "rename", "try"):
                 return key, rows[cursor].key
 
     def draw(self, lines):
@@ -196,13 +196,17 @@ def highlighted(label):
 
 def wrap(text, width):
     """The lines of the text, wrapped at words. The lines of a paragraph are joined first. Warnings and list
-    items ("- ") start a new line."""
+    items ("- ") start a new line. A line which starts with a tab stays as it is."""
 
     def plain(text):
         return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
     lines, out, indent = [], "", ""
     for line in text.split("\n"):
+        if line.startswith("\t"):
+            lines += [out, line[1:]] if out else [line[1:]]
+            out = ""
+            continue
         shown = plain(line)
         if not shown or shown.startswith(("- ", "⚠", "✔", "● ")) or out.endswith(RESET):
             if out:

@@ -338,6 +338,15 @@ class DoctorTest(unittest.TestCase):
         self.check({**OSU, **PLAYING, **closed}, "osu Audio", "info", "not playing")
         asked = {f"{PID}/environ": "ALSAFORCE_PERIOD=32\0"}
         self.check({**OSU, **PLAYING, **asked}, "osu Audio", "warn", "ALSAFORCE_PERIOD=32, the card got 48")
+        pci = "/sys/class/sound/card1/device"
+        amd = {f"{pci}/vendor": "0x1022\n", f"{pci}/device": "0x15e3\n"}
+        tight = {
+            "/proc/asound/card1/pcm0p/sub0/hw_params": "rate: 44100 (44100/1)\nperiod_size: 32\nbuffer_size: 64\n",
+            f"{PID}/environ": "",
+        }
+        self.check({**OSU, **PLAYING, **amd}, "osu Audio", "ok")
+        self.check({**OSU, **PLAYING, **tight}, "osu Audio", "ok")
+        self.check({**OSU, **PLAYING, **amd, **tight}, "osu Audio", "warn", "reads 32 frames ahead, and only 32")
         dac = {**usb("1-4", "12", "DAC"), **sound_card("1-4")}
         self.check({**OSU, **PLAYING, **dac}, "osu Audio", "warn", "DAC, USB 12 Mbit/s", "at 12 Mbit/s the card gets")
 
@@ -353,6 +362,28 @@ class DoctorTest(unittest.TestCase):
             write(directory, {**files, "/sys/class/drm/card1/dev": "226:1"})
             with mock.patch.object(doctor, "ROOT", f"{directory}/root"):
                 self.assertEqual(doctor.display_names(), ['\t@name[(int64)65] = "DP-1";'])
+
+    def test_wifi(self):
+        def card(driver):
+            return {
+                **SYSTEM,
+                f"/sys/bus/pci/drivers/{driver}/x": "",
+                "/sys/class/net/wlan0/device/driver": ("link", f"/sys/bus/pci/drivers/{driver}"),
+                "/sys/class/net/wlan0/ifindex": "3",
+            }
+
+        files = card("rtw88_8822ce")
+        with mock.patch.object(doctor, "wifi_power_saving", return_value=True) as saving:
+            self.check(files, "Wi-Fi", "warn", "wlan0 sleeps", "iw dev wlan0 set power_save off")
+            saving.assert_called_with(3)
+            awake = {"/sys/module/rtw88_core/parameters/disable_lps_deep": "Y"}
+            self.check({**files, **awake}, "Wi-Fi", "ok")
+            for driver in ("iwlwifi", "rtw88_8723de", "rtw88_8822cu"):
+                self.assertNotIn("Wi-Fi", self.results(card(driver)))
+        with mock.patch.object(doctor, "wifi_power_saving", return_value=False):
+            self.check(files, "Wi-Fi", "ok", "wlan0 (rtw88_8822ce)")
+        with mock.patch.object(doctor, "wifi_power_saving", return_value=None):
+            self.assertNotIn("Wi-Fi", self.results(files))
 
     def test_name_cut_in_a_letter(self):
         name = "Größenwahn".encode()[:3]

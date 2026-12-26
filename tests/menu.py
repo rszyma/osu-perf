@@ -345,7 +345,7 @@ def summary_names_the_mesa_fixes_which_are_off():
 def summary_has_the_buffer_of_the_card():
     for picks, text, color in (
         ({}, "as set in osu", "default"),
-        ({"soundcard": "Fake 0"}, "Fake,0 · 5.80 ms buffer", "default"),
+        ({"soundcard": "Fake 0"}, "Fake,0 · 4.35 ms buffer", "default"),
         ({"soundcard": "Fake 0", "period": "64"}, "Fake,0 · 2.90 ms buffer", BLUE),
         ({"soundcard": "Fake 0", "period": "unset"}, "Fake,0 · 20 ms buffer", "default"),
     ):
@@ -406,7 +406,7 @@ def card_profiles_are_named_by_their_outputs():
         assert f"› ◉ {short}" in m.line() and "now: Headphones" in m.text(), m.line()
         assert ("Its whole name: " + full in m.text()) == (full != short), full
         m.press("esc", "esc")
-        assert f"Fake,0 · {short} · 5.80 ms buffer" in m.line(), m.line()
+        assert f"Fake,0 · {short} · 4.35 ms buffer" in m.line(), m.line()
         m.open("Sound", "Card profile")
         m.press("right")
 
@@ -427,6 +427,25 @@ def the_card_is_held_while_osu_runs():
             holder = int(f.read())
         time.sleep(0.2)
         assert not os.path.exists(f"/proc/{holder}"), "the card goes back"
+
+
+def the_card_is_taken_after_the_live_view_is_built():
+    # The live view starts with the card taken, unless it cannot be built.
+    for works in (True, False):
+        m = Launcher(osu="path", picks={"soundcard": "Fake 0"})
+        held = '[ -e "$HOME/holder" ] && echo "$1 WITH CARD" || echo "$1 WITHOUT CARD"'
+        m.script("say", held)
+        m.script("nix", f"say BUILT >&2; {'echo $HOME/live' if works else 'exit 1'}")
+        os.makedirs(m.home + "/live/bin")
+        m.script("osu-perf-live", "say PANEL")
+        os.rename(m.home + "/bin/osu-perf-live", m.home + "/live/bin/osu-perf-live")
+        m.go("Launch with live view")
+        m.press("enter")
+        m.wait(lambda m=m: "OSU RAN" in m.text())
+        assert m.text().count("BUILT WITHOUT CARD") == 1, m.text()
+        assert "BUILT WITH CARD" not in m.text(), m.text()
+        assert ("PANEL WITH CARD" in m.text()) == works, m.text()
+        assert ("cannot get the live view" in m.text()) != works, m.text()
 
 
 def the_card_profile_needs_the_tools_of_pipewire():
@@ -704,10 +723,10 @@ def sound_with_a_device():
     assert re.search(r"○ 192000 Hz +⚠ not supported", m.text())
     m.press("esc")
     m.go("Buffer")
-    assert re.search(r"Buffer +5.80 ms \(2 periods\)$", m.line()), m.line()
+    assert re.search(r"Buffer +4.35 ms \(3 periods\)$", m.line()), m.line()
     m.go("Period size", "up")
-    assert re.search(r"Period size +2.90 ms \(128 frames\)$", m.line()), m.line()
-    m.press("right", "right")
+    assert re.search(r"Period size +1.45 ms \(64 frames\)$", m.line()), m.line()
+    m.press("right", "right", "right")
     assert "10 ms · osu default" in m.line(), m.line()
     m.go("Buffer")
     assert "20 ms · osu default" in m.line()
@@ -721,7 +740,7 @@ def sound_with_a_device():
     assert "2.90 ms (128 frames)" in m.text(), "tells the length of what is typed"
     m.press("enter")
     m.go("Buffer")
-    assert "5.80 ms (2 periods)" in m.line()
+    assert "8.71 ms (3 periods)" in m.line()
 
 
 def usb_1_speed_warns():
@@ -740,17 +759,98 @@ def usb_1_speed_warns():
         assert "DX1,0" in m.line() and ("at USB 1 speed" in m.text()) == warns, (speed, m.text())
         assert "too short" not in m.text(), "the default period is long enough"
         m.go("Period size")
-        m.press("left", "left")
+        m.press("left")
         assert "(32 frames)" in m.line(), m.line()
         assert ("at least 45 frames" in m.text()) == warns, (speed, m.text())
 
 
+def a_card_which_reads_ahead_warns():
+    for device, period, periods, warns in (
+        ("0x15e3", "32", "2", True),
+        ("0x15e3", "16", "3", True),
+        ("0x15e3", "16", "4", False),
+        ("0x15e3", "32", "3", False),
+        ("0x1234", "32", "2", False),
+    ):
+
+        class Amd(Launcher):
+            def start(self):
+                os.makedirs(self.home + "/sound/card8/device")
+                for name, text in (("vendor", "0x1022"), ("device", device)):
+                    with open(f"{self.home}/sound/card8/device/{name}", "w") as f:
+                        f.write(text + "\n")
+                super().start()
+
+        m = Amd(picks={"soundcard": "DX1 0", "period": period, "periods": periods})
+        m.open("Sound", "  Buffer")
+        assert ("⚠ too short for this card, try 4 periods" in m.line()) == (warns and periods != "4"), m.line()
+        assert ("reads 32 frames ahead" in m.text()) == warns, (device, period, periods, m.text())
+        m.go("Period size", "up")
+        assert ("⚠ try 16 frames" in m.line()) == (warns and period != "16"), m.line()
+        m.press("t")
+        m.go("Buffer")
+        if warns:
+            assert "(4 periods) ●" in m.line() and "(16 frames)" in m.text() and "⚠ t" not in m.text(), m.text()
+        assert "t try it" not in m.text(), m.text()
+
+
+def the_last_play_crackled():
+    def start(picks=None, **play):
+        class Played(Launcher):
+            def start(self):
+                last = {
+                    "at": int(time.time()) - 300, "card": "Fake", "device": 0, "rate": 44100, "period": 16, "buffer": 64,
+                    "seconds": 240, "crackles": 9, "in_maps": 7, "next": [16, 5], "fix_first": [], **play,
+                }  # fmt: skip
+                with open(self.home + "/.local/state/osu-perf-launcher/last-sound.json", "w") as f:
+                    json.dump(last, f)
+                super().start()
+
+        return Played(picks={"soundcard": "Fake 0", "period": "16", "periods": "4", **(picks or {})})
+
+    m = start()
+    m.go("Sound")
+    assert m.line().endswith("1.45 ms buffer  ⚠ last play: 9 crackles"), m.line()
+    m.open("Sound", "Buffer")
+    assert m.line().endswith("⚠ last play: 9 crackles in 4 min, try 5 periods"), m.line()
+    for text in (
+        "Last play, 5 minutes ago: osu!", "7× in maps, 2× in menus", "t try it",
+        r"now +try\n", r"Period size +16 frames +16 frames\n", r"Buffer +4 periods +5 periods\n",
+        r"Hit sounds wait +1\.09 to 1\.45 ms +1\.45 to 1\.81 ms\n", r"late by +1\.09 ms +1\.45 ms\n",
+    ):  # fmt: skip
+        assert re.search(text, m.text()), (text, m.text())
+    m.press("t")
+    assert "(5 periods) ●" in m.line() and "last play" not in m.text() and "t try it" not in m.text(), m.text()
+    m.press("u")
+    assert m.line().endswith("try 5 periods"), m.line()
+    # Only for the same card and settings, and nothing about a file which makes no sense.
+    for picks, play in (
+        ({"periods": "3"}, {}), ({"rate": "96000"}, {}), ({"soundcard": "DX1 0"}, {}), ({}, {"crackles": 0}),
+        ({}, {"seconds": None}),
+    ):  # fmt: skip
+        m = start(picks, **play)
+        m.open("Sound", "Buffer")
+        assert "last play" not in m.text().lower(), (picks, play, m.text())
+    for play, text, details in (
+        ({"seconds": 10, "in_maps": None}, "last play: crackled all the time, try 5 periods", "Hit sounds wait"),
+        ({"seconds": 3600, "crackles": 2}, "last play: 2 crackles in 60 min", "That is rare"),
+        ({"fix_first": [["Preemption", "voluntary"]]}, "in 4 min, see Doctor", "- Preemption: voluntary"),
+        ({"next": None}, "last play: 9 crackles in 4 min", "7× in maps"),
+        ({"next": [32, 3]}, "in 4 min, try 3 periods", "32 frames"),
+    ):
+        m = start(**play)
+        m.open("Sound", "Buffer")
+        assert m.line().endswith(text) and details in m.text(), (play, m.text())
+        assert ("t try it" in m.text()) == (", try" in text), m.text()
+
+
 def period_of_a_picked_card():
     for picks, env in (
-        ({}, "ALSAFORCE_PERIOD=128 ALSAFORCE_BUFFER=256"),
+        ({}, "ALSAFORCE_PERIOD=64 ALSAFORCE_BUFFER=192"),
         # About as long at a higher rate.
-        ({"rate": "48000"}, "ALSAFORCE_PERIOD=128 ALSAFORCE_BUFFER=256"),
-        ({"rate": "96000"}, "ALSAFORCE_PERIOD=256 ALSAFORCE_BUFFER=512"),
+        ({"rate": "48000"}, "ALSAFORCE_PERIOD=64 ALSAFORCE_BUFFER=192"),
+        ({"rate": "96000"}, "ALSAFORCE_PERIOD=128 ALSAFORCE_BUFFER=384"),
+        # From before the default was 3 periods.
         ({"period": "64"}, "ALSAFORCE_PERIOD=64 ALSAFORCE_BUFFER=128"),
         # The osu default stays when somebody picked it.
         ({"period": "unset"}, ""),
@@ -762,6 +862,16 @@ def period_of_a_picked_card():
         for x in env.split() or ():
             assert re.search(rf"{x}\b", m.text()), (picks, x, m.text())
         assert env or not re.search("ALSAFORCE_(PERIOD|BUFFER)", m.text()), (picks, m.text())
+
+
+def a_picked_period_keeps_its_buffer():
+    m = Launcher(osu="path", picks={"soundcard": "Fake 0"})
+    m.open("Sound", "Period size")
+    m.press("left")
+    m.launch()
+    m.wait(lambda: "OSU RAN" in m.text())
+    assert "ALSAFORCE_BUFFER=96" in m.text(), m.text()
+    assert (m.saved("period"), m.saved("periods")) == ("32", "3")
 
 
 def sample_rate_of_the_card():
@@ -947,6 +1057,38 @@ def each_osu_tells_what_is_left_to_build():
             assert re.search(f"[○◉] {name} .*↓ download 271.7 MiB", m.text()), (osu, name)
 
 
+def esc_goes_back_to_launch():
+    m = Launcher()
+    m.open("Sound", "ALSA device")
+    m.press("enter", "esc")
+    assert "ALSA device" in m.line()
+    m.press("esc")
+    assert "› Sound" in m.line()
+    m.press("esc")
+    assert "› Launch  " in m.line() and "Ctrl+Q quits" not in m.text()
+    m.press("esc")
+    assert "› Launch  " in m.line() and "Ctrl+Q quits" in m.text()
+    m.go("Launch with live view")
+    m.press("esc")
+    assert "› Launch  " in m.line()
+
+
+def what_the_live_view_has_to_download():
+    live_build = "  /nix/store/x-osu-perf-live-0.1.0.drv\n"
+    for nix, text in (
+        ("", ""),
+        (ONE_DOWNLOAD, " +↓ download 271.7 MiB"),
+        (
+            BUILDS % 2 + SMALL_BUILD + live_build + ONE_DOWNLOAD,
+            r" +↓ download 271.7 MiB; build the live view \(about 1 min\)",
+        ),
+    ):
+        m = Launcher(nix=nix)
+        m.wait(lambda m=m, text=text: re.search(f"Launch with live view{text}$", m.text(), re.M))
+        m.go("Launch with live view")
+        assert ("Rust compiler" in m.text()) == bool(nix)
+
+
 TESTS = [
     launch_saves_and_quit_does_not, ctrl_s_saves, layout, only_the_name_is_highlighted,
     no_gray_values_osu, no_gray_values_graphics, no_gray_values_sound, no_gray_values_input,
@@ -957,9 +1099,10 @@ TESTS = [
     sources, local_clones_need_git, deadline_of_the_compositor, each_osu_tells_what_is_left_to_build, undo, key_delay_warns, late_cursor,
     list_of_an_unused_setting_closes,
     only_the_picked_osu_is_explained, system_osu_is_missing,
-    left_and_right, sound_needs_a_device, sound_with_a_device, usb_1_speed_warns, period_of_a_picked_card, sample_rate_of_the_card,
+    left_and_right, esc_goes_back_to_launch, sound_needs_a_device, sound_with_a_device, usb_1_speed_warns, a_card_which_reads_ahead_warns, the_last_play_crackled, period_of_a_picked_card, a_picked_period_keeps_its_buffer, sample_rate_of_the_card,
     profiles, notes_of_the_profiles, notes_leave_out_what_all_profiles_have,
-    rename_a_profile, what_is_left_to_build, the_card_is_held_while_osu_runs, the_card_profile_needs_the_tools_of_pipewire,
+    rename_a_profile, what_is_left_to_build, what_the_live_view_has_to_download, the_card_is_held_while_osu_runs,
+    the_card_is_taken_after_the_live_view_is_built, the_card_profile_needs_the_tools_of_pipewire,
 ]  # fmt: skip
 
 

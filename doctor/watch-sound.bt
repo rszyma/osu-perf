@@ -14,6 +14,14 @@ BEGIN
 	@longest_gap = (uint64)0;
 	@longest_wait = (uint64)0;
 	@late_signals = (uint64)0;
+	@target = (uint64)0;
+	@softirqs = (uint64)0;
+	@irqs = (uint64)0;
+	@faults = (uint64)0;
+	@sampled = (uint64)0;
+	@longest_blind = (uint64)0;
+	@busy_cut = (uint64)0;
+	@on_cpu = (int64)-1;
 }
 
 // The thread which waits for the card or writes to it, and the card's stream.
@@ -30,6 +38,8 @@ fentry:snd_pcm:snd_pcm_ioctl
 			@off = (uint64)0;
 			@woken = (uint64)0;
 			@call = (int64)-1;
+			@on_cpu = (int64)cpu;
+			@sampled = nsecs;
 		}
 		@stream = (uint64)$pcm->substream;
 		@period_ns = (uint64)$pcm->substream->runtime->period_size * 1000000000 / $pcm->substream->runtime->rate;
@@ -50,6 +60,15 @@ fentry:snd_pcm:snd_pcm_period_elapsed /(uint64)args.substream == @stream/
 		}
 	}
 	@signal = nsecs;
+	// The signal interrupts what keeps the CPU from the waiting thread, so its stack shows that.
+	if (@woken != 0 && nsecs > @woken + 300000 && nsecs < @woken + 100000000) {
+		if ((uint64)cpu == @target) {
+			@held_by[comm] = count();
+			@held[comm, kstack(30)] = count();
+		} else {
+			@held_on_another_cpu[@runs[@target], ksym(@job[@runs_tid[@target]])] = count();
+		}
+	}
 }
 
 tracepoint:raw_syscalls:sys_enter /tid == @writer/ { @call = args.id; }
@@ -57,12 +76,23 @@ tracepoint:raw_syscalls:sys_exit /tid == @writer/ { @call = (int64)-1; }
 
 tracepoint:sched:sched_switch
 {
-	if (args.prev_pid == @writer) {
+	@runs[(uint64)cpu] = args.next_comm;
+	@runs_tid[(uint64)cpu] = (uint64)args.next_pid;
+	if (@writer != 0 && args.prev_pid == @writer) {
+		if (@busy_cut != 0) {
+			$blind = nsecs - @sampled;
+			printf("          it was busy for %d us in all on CPU %d: interrupts took %d us, softirqs %d us, %d page faults; longest time without a sample %d us\n",
+				(nsecs - @on) / 1000, cpu, @irqs / 1000, @softirqs / 1000, @faults,
+				($blind > @longest_blind ? $blind : @longest_blind) / 1000);
+			@busy_cut = (uint64)0;
+		}
+		@on_cpu = (int64)-1;
 		@off = nsecs;
 		@woken = args.prev_state == 0 ? nsecs : (uint64)0;
-		@over = args.next_comm;
+		@target = (uint64)cpu;
+		@softirqs = (uint64)0;
 	}
-	if (args.next_pid == @writer) {
+	if (@writer != 0 && args.next_pid == @writer) {
 		$woken = @woken;
 		$now = nsecs;
 		// The time of another CPU can be slightly ahead.
@@ -70,20 +100,75 @@ tracepoint:sched:sched_switch
 			@longest_wait = $now - $woken;
 		}
 		if (@stuck != 0) {
-			printf("          the thread ran again %d us after the cut, woken by %s\n", (nsecs - @stuck) / 1000, @waker);
+			printf("          the thread ran again %d us after the cut, on CPU %d after %s, which %s; softirqs took %d us of the wait\n",
+				(nsecs - @stuck) / 1000, cpu, args.prev_comm,
+				args.prev_state == 0 ? "had more to do" : "was done", @softirqs / 1000);
 			@stuck = (uint64)0;
 		}
 		@on = nsecs;
 		@off = (uint64)0;
 		@woken = (uint64)0;
+		@on_cpu = (int64)cpu;
+		@irqs = (uint64)0;
+		@softirqs = (uint64)0;
+		@faults = (uint64)0;
+		@sampled = nsecs;
+		@longest_blind = (uint64)0;
 	}
+}
+
+// What the thread does when it is busy for long. A long time without a sample means that interrupts
+// were off, or that the firmware took the CPU.
+profile:us:250 /(int64)cpu == @on_cpu && @on_cpu >= 0/
+{
+	$now = nsecs;
+	if ($now > @sampled && $now - @sampled > @longest_blind) {
+		@longest_blind = $now - @sampled;
+	}
+	@sampled = $now;
+	if (tid == @writer && $now > @on + 300000) {
+		@busy_user[ustack(perf, 12)] = count();
+		@busy_kernel[kstack(12)] = count();
+	}
+}
+tracepoint:exceptions:page_fault_user /tid == @writer/ { @faults += 1; }
+tracepoint:irq:irq_handler_entry /(int64)cpu == @on_cpu/ { @irq = nsecs; }
+tracepoint:irq:irq_handler_exit /(int64)cpu == @on_cpu && @irq != 0/
+{
+	@irqs += nsecs - @irq;
+	@irq = (uint64)0;
 }
 
 tracepoint:sched:sched_waking /args.pid == @writer/
 {
-	@waker = comm;
 	if (@off != 0 && @woken == 0) {
 		@woken = nsecs;
+	}
+}
+
+// The names of kworkers say nothing, so remember their jobs.
+tracepoint:workqueue:workqueue_execute_start { @job[(uint64)tid] = (uint64)args.function; }
+tracepoint:workqueue:workqueue_execute_end { delete(@job, (uint64)tid); }
+
+// The CPU which the thread waits for.
+tracepoint:sched:sched_wakeup /args.pid == @writer/ { @target = (uint64)args.target_cpu; }
+tracepoint:sched:sched_migrate_task /args.pid == @writer/ { @target = (uint64)args.dest_cpu; }
+
+tracepoint:irq:softirq_entry { @softirq[(uint64)cpu] = nsecs; }
+tracepoint:irq:softirq_exit
+{
+	$start = @softirq[(uint64)cpu];
+	if ((int64)cpu == @on_cpu && $start > @on) {
+		@softirqs += nsecs - $start;
+	}
+	if ($start != 0 && @woken != 0 && (uint64)cpu == @target) {
+		$from = $start > @woken ? $start : @woken;
+		if (nsecs > $from) {
+			@softirqs += nsecs - $from;
+			if (nsecs - $from > 300000) {
+				@long_softirqs[args.vec] = count();
+			}
+		}
 	}
 }
 
@@ -95,9 +180,14 @@ fentry:snd_pcm:__snd_pcm_xrun /(uint64)args.substream == @stream && @writer != 0
 	$since = @signal == 0 ? (uint64)0 : nsecs - @signal;
 	$gap = $since < 100000 ? @gap : $since;
 	if (@off == 0) {
-		printf("the audio thread was busy for %d us", (nsecs - @on) / 1000);
+		printf("the audio thread was busy for %d us, in system call %d (-1: none)", (nsecs - @on) / 1000, @call);
+		@busy_cut = nsecs;
 	} else if (@woken != 0) {
-		printf("the audio thread waited %d us for a CPU, which ran %s", (nsecs - @woken) / 1000, @over);
+		printf("the audio thread waited %d us for CPU %d, which runs %s", (nsecs - @woken) / 1000, @target, @runs[@target]);
+		$job = @job[@runs_tid[@target]];
+		if ($job != 0) {
+			printf(" for %s", ksym($job));
+		}
 	} else if (@call == 7 || @call == 271 || @call == 16) { // poll, ppoll, ioctl
 		printf("the audio thread waited %d us for the card", (nsecs - @off) / 1000);
 	} else if (@call == 202) { // futex
@@ -128,7 +218,19 @@ interval:s:10
 
 END
 {
+	printf("\nWhat ran on the CPU while the audio thread waited for it for more than 300 us, the most often last:\n");
+	print(@held, 6);
+	print(@held_by, 10);
+	print(@held_on_another_cpu, 6);
+	printf("Softirqs which took more than 300 us of a wait, by number (3 is the network, 7 the scheduler, 9 RCU):\n");
+	print(@long_softirqs);
+	printf("What the audio thread did when it was busy for more than 300 us, in the game and in the kernel, the most often last:\n");
+	print(@busy_user, 8);
+	print(@busy_kernel, 8);
+	clear(@busy_user); clear(@busy_kernel); clear(@irqs); clear(@irq); clear(@faults); clear(@sampled); clear(@longest_blind);
+	clear(@busy_cut); clear(@on_cpu);
+	clear(@held); clear(@held_by); clear(@held_on_another_cpu); clear(@long_softirqs); clear(@runs); clear(@runs_tid); clear(@job); clear(@softirq); clear(@softirqs); clear(@target);
 	clear(@signal); clear(@gap); clear(@writer); clear(@cuts); clear(@stuck); clear(@longest_gap); clear(@longest_wait);
-	clear(@late_signals); clear(@on); clear(@off); clear(@woken); clear(@waker); clear(@over); clear(@call);
+	clear(@late_signals); clear(@on); clear(@off); clear(@woken); clear(@call);
 	clear(@stream); clear(@period_ns);
 }

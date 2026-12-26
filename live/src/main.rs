@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -188,6 +188,9 @@ fn run(args: Args) -> Result<(), String> {
     result.map_err(|e| e.to_string())?;
 
     app.session.finish();
+    if live {
+        save_sound(&app.session);
+    }
     app.selection = None;
     app.help = false;
     app.doctor = None;
@@ -206,8 +209,8 @@ fn run(args: Args) -> Result<(), String> {
         (160, u16::MAX)
     };
     app.size = (width.into(), height.into());
-    let frames = app.session.summary.frames + app.session.outside.frames;
-    if frames == 0 && state.bad_lines > 0 {
+    let has_frames = app.session.has_frames();
+    if !has_frames && state.bad_lines > 0 {
         let lines = view::plural(state.bad_lines, "line");
         return Err(format!(
             "could not read {lines}, the last: {}",
@@ -223,6 +226,38 @@ fn run(args: Args) -> Result<(), String> {
     let _ = io::stdout().write_all(out.as_bytes());
     app.last_latency.update(&app.session, live);
     Ok(())
+}
+
+/// Tells the launcher how the sound was. A short play says little, unless it crackled.
+fn save_sound(session: &Session) {
+    #[derive(serde::Serialize)]
+    struct Play {
+        at: u64,
+        card: String,
+        #[serde(flatten)]
+        sound: session::SoundReport,
+    }
+    let Some((sound, state)) = session
+        .sound_report()
+        .filter(|sound| session.is_osu() && (sound.crackles > 0 || sound.seconds >= 30))
+        .zip(user_dir("XDG_STATE_HOME", ".local/state"))
+    else {
+        return;
+    };
+    let number = session.sound().map_or(0, |sound| sound.buffer.card);
+    let card = fs::read_to_string(format!("/proc/asound/card{number}/id")).unwrap_or_default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let play = Play {
+        at: now.map_or(0, |now| now.as_secs()),
+        card: card.trim().to_owned(),
+        sound,
+    };
+    let directory = state.join("osu-perf-launcher");
+    let _ = fs::create_dir_all(&directory);
+    let _ = fs::write(
+        directory.join("last-sound.json"),
+        serde_json::to_string(&play).unwrap_or_default(),
+    );
 }
 
 /// Stops `niri msg` at the end.
@@ -389,9 +424,16 @@ impl Loop {
         }
         if let Some(ended) = ended {
             app.last_latency.update(&ended, self.live);
+            if self.live {
+                save_sound(&ended);
+            }
             self.checked = false;
         }
-        if self.live && !focused && !self.checked && app.session.summary.frames > 0 {
+        // Also now, as the terminal can close at any time.
+        if self.live && was_focused && !focused {
+            save_sound(&app.session);
+        }
+        if self.live && !focused && !self.checked && app.session.has_frames() {
             self.checked = true;
             app.run_doctor(events);
         }
