@@ -1992,9 +1992,10 @@ impl View<'_> {
                 _ if averages => ("average", levels.and_then(|levels| levels.average)),
                 _ => ("usual peak", levels.map(|levels| levels.usual_low)),
             };
-            let mut line = Line::plain(format!("  {name:<24}"));
+            let mut line = Line::plain(format!("  {name}"));
             let Some(left) = left else {
-                line.push(format!("{:>8}", "-"), DIM);
+                line.pad_to(WATERFALL_LEFT - 3);
+                line.push("-", DIM);
                 lines.push(line);
                 continue;
             };
@@ -2006,7 +2007,11 @@ impl View<'_> {
                 _ => PLAIN,
             };
             let used = (size - left).max(0.);
-            line.push(format!("{used:>8.2} ms"), style);
+            // Next to its bar, so that it is clear what the number is.
+            let number = format!("{used:.2} ms");
+            line.pad_to(WATERFALL_LEFT - 2 - " drained".len() - number.len());
+            line.push(number, style);
+            line.push(" drained", DIM);
             line.pad_to(WATERFALL_LEFT);
             let mut to = column(used);
             // Rounding does not hide on which side of the mark it is.
