@@ -127,8 +127,8 @@ buildDotnetModule (finalAttrs: {
   executables = [ "osu!" ];
 
   postFixup = ''
-    # A gen0 budget of 256 MB, so that the little garbage made during gameplay (about 0.1 MB/s)
-    # does not cause gen0 collections, each a pause of all threads, within a map.
+    # A gen0 budget of 256 MB, so that the garbage made during gameplay (about 0.6 MB/s)
+    # does not cause gen0 collections, each a pause of all threads, within most maps.
     wrapProgram $out/bin/osu! \
       ${lib.optionalString nativeWayland "--set-default SDL_VIDEODRIVER wayland"} \
       --set OSU_EXTERNAL_UPDATE_PROVIDER 1 \

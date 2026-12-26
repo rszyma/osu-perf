@@ -95,7 +95,7 @@ Examples that we found during this project:
 
 | Where | What went wrong | Fix |
 |---|---|---|
-| osu! | garbage collections paused all threads for about 4.5 ms | a setting of .NET, which the patched osu! uses |
+| osu! | garbage collections paused all threads for about 1 ms, about 3 times per second | a setting of .NET and a patch, both in the patched osu! |
 | Graphics driver (Mesa) | it freed spare buffers too soon, and each new one could cost a frame | a patch: "Patched Mesa" in the launcher |
 | GPU driver | the GPU clocks down between frames, so each frame takes longer | a setting: the power level |
 | GPU driver (some AMD integrated GPUs) | at 45 Hz, the GPU of the test laptop went to sleep between frames, and each frame took about 1.2 ms longer. The power level `high` does not prevent it | a debug switch of the driver (`amdgpu_gfxoff`), which needs root. The live view tells when the GPU sleeps |
