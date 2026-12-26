@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-/// Each color has a contrast of at least 4.5 on a #242424 background.
+/// Each color for text has a contrast of at least 4.5 on a #242424 background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
     Good,
@@ -11,6 +11,8 @@ pub enum Color {
     Worst,
     Osu,
     Niri,
+    /// What the sound card has: darker than the others, as osu! can not reach it. Only for bars, not for text.
+    Card,
     Dim,
     Tip,
 }
@@ -24,6 +26,7 @@ impl Color {
             Self::Worst => (0xff, 0x6b, 0x60),
             Self::Osu => (0x6f, 0xb3, 0xe8),
             Self::Niri => (0xc8, 0x95, 0xd8),
+            Self::Card => (0x5f, 0x6b, 0x9a),
             Self::Dim => (0x9a, 0x9a, 0x9a),
             Self::Tip => (0x4e, 0xc9, 0xb0),
         }

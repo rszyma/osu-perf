@@ -3049,7 +3049,7 @@ mod tests {
             // The end of the first period, where osu! writes.
             if deadline.contains('└') {
                 let first = cells.iter().position(|c| *c == '│').unwrap();
-                assert_eq!((arrow("└"), arrow("┘")), (from, from + first));
+                assert_eq!((arrow("└"), arrow("┘")), (from, from + first - 1));
             }
             (at.unwrap(), from, cells.len(), mark)
         };

@@ -2019,7 +2019,7 @@ impl View<'_> {
                     ),
                     at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
-                    at if mark.is_some_and(|mark| at > mark) => line.push("▇", DIM),
+                    at if mark.is_some_and(|mark| at > mark) => line.push("▇", color(Color::Card)),
                     _ => line.push("▇", PLAIN),
                 }
             }
@@ -2029,7 +2029,8 @@ impl View<'_> {
         // It writes when a period is free. A sound server writes when it wants.
         let first = ends.first().filter(|end| **end > 0 && !buffer.shared);
         let period = first.map(|end| {
-            let inner = end - 1;
+            // Not below the end of the period itself, where it would join the line above.
+            let inner = end.saturating_sub(2);
             if inner >= 10 {
                 format!("└{:─^inner$}┘", " period ")
             } else {
@@ -2063,10 +2064,11 @@ impl View<'_> {
         }
         lines.push(deadline);
         if let Some(needs) = needs {
-            let text = format!("▇ already with the card: it seems to read {needs:.2} ms ahead");
+            let text = format!(" already with the card: it seems to read {needs:.2} ms ahead");
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
             // In a narrow terminal, below the end of the text above.
-            ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));
+            ahead.pad_to(end.saturating_sub(text.chars().count() + 1).min(end - 1));
+            ahead.push("▇", color(Color::Card));
             ahead.push(text, DIM);
             lines.push(ahead);
         }
