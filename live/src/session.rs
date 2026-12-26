@@ -1037,7 +1037,7 @@ impl Session {
         };
         // A few are normal while the window opens or the focus changes.
         let bad = composited * 100 > frames;
-        let hint = "something was over osu!, such as a notification, or osu! was not in fullscreen; the row \"composited\" of the chart shows when";
+        let hint = "something was over osu!, such as a notification, or osu! was not in fullscreen; the row \"scanout\" of the chart shows when";
         let other_gpu = "osu! runs on another GPU than the monitor, which is probably why: see \"GPU\" in the doctor";
         let hint = if self.is_on_other_gpu(summary) {
             other_gpu
@@ -3210,7 +3210,7 @@ mod tests {
         assert!(at(&column, "  Audio buffer in this column").is_some());
         assert_eq!(at(&column, "     stutter"), at(&short, "     stutter"));
         // A row only with something in it.
-        let row = |session: &Session| panel(session).contains("  composited │");
+        let row = |session: &Session| panel(session).contains("  scanout │");
         assert_eq!(
             row(&session),
             session.summary.composited + session.outside.composited > 0
