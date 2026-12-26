@@ -2747,8 +2747,8 @@ mod tests {
             .find(|line| line.contains("audio buffer │"));
         let row = row.unwrap();
         let (_, cells) = row.split_once('│').unwrap();
-        assert!(cells.starts_with("▄x▄▄▄▄▄▄▄█▄▄▄▄"), "{cells}");
-        assert!(cells.contains("most drained, x: xrun"), "{cells}");
+        assert!(cells.starts_with("▄x▄▄▄▄▄▄▄▁▄▄▄▄"), "{cells}");
+        assert!(cells.contains("x empty (xrun)"), "{cells}");
     }
 
     #[test]

@@ -387,14 +387,18 @@ pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
     lines
 }
 
-/// The cell of the row "audio buffer", for the largest share of it that was used.
+/// What the cells of the row "audio buffer" mean.
+const BUFFER_LEGEND: &str = "▇ stayed full (good)   ▁ nearly empty (bad)   x empty (xrun)";
+
+/// A cell of that row, for the largest share of the buffer that was used. It shows what was left.
 fn buffer_cell(cut_out: bool, used: f32, too_late: bool) -> (char, Style) {
     let style = match (cut_out, too_late) {
         (true, _) => return ('x', color(Color::Worst)),
         (_, true) => color(Color::Warn),
         _ => PLAIN,
     };
-    (bar(((used * 8.).round() as usize).max(1) - 1), style)
+    let left = (1. - used).clamp(0., 1.);
+    (bar(((left * 8.).round() as usize).max(1) - 1), style)
 }
 
 /// How many columns the candles can use.
@@ -1245,13 +1249,9 @@ impl View<'_> {
             ));
         }
         if self.session.sound().is_some() {
-            let mut label = "most drained, x: xrun".to_owned();
-            if candles.list.iter().any(|candle| candle.read_ahead) {
-                label += ", yellow: too late";
-            }
             lines.push(strip(
                 "audio buffer",
-                &label,
+                BUFFER_LEGEND,
                 &|candle| match candle.buffer_used {
                     None if candle.cut_outs == 0 => (' ', PLAIN),
                     used => {
@@ -2176,7 +2176,6 @@ impl View<'_> {
         if let Some(sound) = session.sound() {
             let size = sound.buffer.ms(sound.buffer.buffer.into()).max(0.01);
             let mut line = Line::plain(format!("{:>12} │", "audio buffer"));
-            let mut any_too_late = false;
             for (i, frames) in frames_in.iter().enumerate() {
                 // One sample is about a second, so many columns can have the same.
                 let from = i as i64 - center as i64;
@@ -2194,18 +2193,17 @@ impl View<'_> {
                     continue;
                 };
                 let too_late = needs(&sound.buffer).is_some_and(|needs| levels.lowest <= needs);
-                any_too_late |= too_late;
                 let used = 1. - levels.lowest / size;
                 let (cell, style) = buffer_cell(levels.cut_outs > 0, used, too_late);
                 line.push(cell, style);
             }
-            let mut label = "  most drained, x: xrun".to_owned();
-            if any_too_late {
-                label += ", yellow: too late";
-            }
-            label += " (1 second resolution)";
-            if line.width() + label.chars().count() <= self.width {
-                line.push(label, DIM);
+            let legend = format!("  {BUFFER_LEGEND}");
+            let resolution = " (1 second resolution)";
+            for label in [legend.clone() + resolution, legend] {
+                if line.width() + label.chars().count() <= self.width {
+                    line.push(label, DIM);
+                    break;
+                }
             }
             lines.push(line);
         }
