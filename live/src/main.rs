@@ -1,6 +1,7 @@
 //! `osu-perf doctor --live`: shows the way of each frame of a game to the screen, and what makes
 //! it stutter.
 
+mod background;
 mod input;
 mod session;
 mod sources;
@@ -287,6 +288,8 @@ impl Screen {
     fn new(events: mpsc::Sender<Event>) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let screen = Self;
+        // Before the thread below, which takes all that the terminal sends.
+        text::set_light(background::is_light().unwrap_or(false));
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
         thread::spawn(move || {
             loop {

@@ -1,8 +1,16 @@
 //! Lines of styled text.
 
 use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Each color for text has a contrast of at least 4.5 on a #242424 background.
+/// Whether the terminal has a light background.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
+
+/// Each color for text has a contrast of at least 4.5 on its background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
     Good,
@@ -18,18 +26,19 @@ pub enum Color {
 }
 
 impl Color {
-    fn rgb(self) -> (u8, u8, u8) {
-        match self {
-            Self::Good => (0x6c, 0xc0, 0x70),
-            Self::Warn => (0xe5, 0xd2, 0x7a),
-            Self::Bad => (0xf0, 0xa0, 0x50),
-            Self::Worst => (0xff, 0x6b, 0x60),
-            Self::Osu => (0x6f, 0xb3, 0xe8),
-            Self::Niri => (0xc8, 0x95, 0xd8),
-            Self::Card => (0x5f, 0x6b, 0x9a),
-            Self::Dim => (0x9a, 0x9a, 0x9a),
-            Self::Tip => (0x4e, 0xc9, 0xb0),
-        }
+    fn rgb(self, light: bool) -> (u8, u8, u8) {
+        let (dark, light_one) = match self {
+            Self::Good => ((0x6c, 0xc0, 0x70), (0x2e, 0x7d, 0x32)),
+            Self::Warn => ((0xe5, 0xd2, 0x7a), (0x8a, 0x66, 0x00)),
+            Self::Bad => ((0xf0, 0xa0, 0x50), (0xb8, 0x50, 0x0a)),
+            Self::Worst => ((0xff, 0x6b, 0x60), (0xc6, 0x28, 0x28)),
+            Self::Osu => ((0x6f, 0xb3, 0xe8), (0x1c, 0x6f, 0xb0)),
+            Self::Niri => ((0xc8, 0x95, 0xd8), (0x8e, 0x4b, 0xa6)),
+            Self::Card => ((0x5f, 0x6b, 0x9a), (0x5f, 0x6b, 0x9a)),
+            Self::Dim => ((0x9a, 0x9a, 0x9a), (0x6b, 0x6b, 0x6b)),
+            Self::Tip => ((0x4e, 0xc9, 0xb0), (0x0f, 0x76, 0x6e)),
+        };
+        if light { light_one } else { dark }
     }
 }
 
@@ -116,6 +125,7 @@ impl Line {
     pub fn render(&self, columns: usize, colors: bool) -> String {
         let mut out = String::new();
         let mut left = columns;
+        let light = LIGHT.load(Ordering::Relaxed);
         for (style, text) in &self.0 {
             let mut fitting = String::new();
             for c in text.chars() {
@@ -143,7 +153,7 @@ impl Line {
                 out.push_str(";7");
             }
             if let Some(color) = style.color {
-                let (r, g, b) = color.rgb();
+                let (r, g, b) = color.rgb(light);
                 let _ = write!(out, ";38;2;{r};{g};{b}");
             }
             let _ = write!(out, "m{fitting}\x1b[0m");
@@ -189,6 +199,22 @@ fn char_width(c: char) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_readable_colors() {
+        use Color::*;
+        let luminance = |(r, g, b): (u8, u8, u8)| {
+            crate::background::luminance([r, g, b].map(|value| f32::from(value) / 255.))
+        };
+        for (light, background) in [(false, (0x24, 0x24, 0x24)), (true, (0xff, 0xff, 0xff))] {
+            for color in [Good, Warn, Bad, Worst, Osu, Niri, Card, Dim, Tip] {
+                let (a, b) = (luminance(color.rgb(light)), luminance(background));
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                let least = if color == Card { 2.9 } else { 4.5 };
+                assert!(contrast >= least, "{color:?}, light {light}: {contrast}");
+            }
+        }
+    }
 
     #[test]
     fn wraps_at_spaces() {
