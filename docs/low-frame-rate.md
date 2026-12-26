@@ -52,7 +52,7 @@ Fewer frames are less work, so the computer stays cooler and uses less power.
 This matters most on laptops and mobile devices in general, such as handhelds and phones: they run on a battery, and when they get too hot, they clock down, which causes stutter.
 We tested only a laptop so far, and our patches need Linux.
 
-In the 45 Hz session on our laptop, the GPU needed 0.84 ms per frame.
+In the 45 Hz session on the test laptop, the GPU needed 0.84 ms per frame.
 With that:
 
 | Frames per second | The GPU is busy |
@@ -68,7 +68,7 @@ We did not measure the power and the heat yet.
 osu! can run with low latency on an integrated GPU, the one inside the CPU.
 All results here come from integrated GPUs, except for one comparison with an NVIDIA card below.
 
-In the 45 Hz session on our laptop, the GPU typically needed 0.84 ms to draw a frame, and at most 1.08 ms for 99 % of the frames.
+In the 45 Hz session on the test laptop, the GPU typically needed 0.84 ms to draw a frame, and at most 1.08 ms for 99 % of the frames.
 So with frame pacing, even an infinitely fast graphics card would save less than a millisecond on a typical frame.
 A dedicated graphics card makes sense for osu! only if you want very many frames per second, and frame pacing removes the need for them.
 
@@ -78,7 +78,7 @@ If your computer has both, we recommend to run osu! on the integrated GPU, with 
 - If osu! runs on one GPU and the display is connected to the other, each frame has to be copied between them.
   In our test, this made the compositor start each frame more than 1 ms earlier, which adds as much latency.
 
-The numbers of that test, on our desktop PC at 180 Hz with the display on the integrated GPU:
+The numbers of that test, on the test desktop PC at 180 Hz with the display on the integrated GPU:
 
 | osu! runs on | Work of the compositor per frame | It starts before the refresh by |
 |---|---|---|

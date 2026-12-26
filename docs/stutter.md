@@ -98,13 +98,13 @@ Examples that we found during this project:
 | osu! | garbage collections paused all threads for about 4.5 ms | a setting of .NET, which the patched osu! uses |
 | Graphics driver (Mesa) | it freed spare buffers too soon, and each new one could cost a frame | a patch: "Patched Mesa" in the launcher |
 | GPU driver | the GPU clocks down between frames, so each frame takes longer | a setting: the power level |
-| GPU driver (some AMD integrated GPUs) | at 45 Hz, the GPU of our laptop went to sleep between frames, and each frame took about 1.2 ms longer. The power level `high` does not prevent it | a debug switch of the driver (`amdgpu_gfxoff`), which needs root. The live view tells when the GPU sleeps |
+| GPU driver (some AMD integrated GPUs) | at 45 Hz, the GPU of the test laptop went to sleep between frames, and each frame took about 1.2 ms longer. The power level `high` does not prevent it | a debug switch of the driver (`amdgpu_gfxoff`), which needs root. The live view tells when the GPU sleeps |
 | Two graphics cards | osu! ran on the NVIDIA card, and the display was on the integrated GPU. Each frame was copied, which added more than 1 ms | run osu! on the GPU with the display. The doctor checks this while osu! runs |
 | Compositor | it started too early, which adds latency, or too late, which drops frames | a patch and a setting in the [patched compositor](compositor.md) |
 | Linux, CPU clocks | the CPU clocks up slowly for short bursts of work | a setting: the CPU governor |
 | Linux scheduler | on a busy CPU, osu! waits for other programs | a shorter time slice, which the patched osu! asks for |
-| Linux, clock (TSC) | on 12 of 16 boots of our laptop, the kernel measured the fast clock of the CPU wrongly and used a slow one. Each look at the time then took about a microsecond | kernel parameters, which depend on the computer |
-| Wi-Fi driver (rtw88, for some Realtek cards) | with power saving on, it blocked a CPU for about 3.3 ms each time it woke the card. The sound of osu! cut out 24 times in 7 minutes on our laptop, with a buffer of 1.5 ms. Frames can come late too | a setting: turn off Wi-Fi power saving while you play. After that, the sound cut out once in 2 minutes |
+| Linux, clock (TSC) | on 12 of 16 boots of the test laptop, the kernel measured the fast clock of the CPU wrongly and used a slow one. Each look at the time then took about a microsecond | kernel parameters, which depend on the computer |
+| Wi-Fi driver (rtw88, for some Realtek cards) | with power saving on, it blocked a CPU for about 3.3 ms each time it woke the card. The sound of osu! cut out 24 times in 7 minutes on the test laptop, with a buffer of 1.5 ms. Frames can come late too | a setting: turn off Wi-Fi power saving while you play. After that, the sound cut out once in 2 minutes |
 | Night light (gammastep, redshift) | reported by a player: it can stop direct scanout, so the compositor draws each frame again | turn it off while you play |
 | gamemode | it can limit osu! to a few CPU cores | a setting: `pin_cores=no` |
 
