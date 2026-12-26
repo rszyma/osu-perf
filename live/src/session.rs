@@ -2733,7 +2733,7 @@ mod tests {
         let lines = view.draw().into_iter().map(|line| line.render(200, false));
         let row = lines
             .into_iter()
-            .find(|line| line.contains("buffer drain │"));
+            .find(|line| line.contains("audio buffer │"));
         let row = row.unwrap();
         let (_, cells) = row.split_once('│').unwrap();
         assert!(cells.starts_with("▄x▄▄▄▄▄▄▄█▄▄▄▄"), "{cells}");
@@ -2746,7 +2746,7 @@ mod tests {
         let block = |recording: &str| {
             let text = panel(&play(recording));
             let blocks = text.split("\n\n").filter(|block| {
-                ["  Sound", "  Key presses"]
+                ["  Sound", "  Audio buffer", "  Key presses"]
                     .iter()
                     .any(|name| block.starts_with(name))
             });
@@ -3076,7 +3076,7 @@ mod tests {
                 let at = place(&lines);
                 assert_eq!((at.1, at.2, at.3), (whole.1, whole.2, whole.3));
                 columns_at.insert(at.0);
-                find(&lines, "Sound buffer drain in this column");
+                find(&lines, "Audio buffer in this column");
                 let worst = find(&lines, "  worst ");
                 let what = ["to spare", "too late", "ran empty"];
                 verdicts.extend(what.into_iter().filter(|what| worst.contains(what)));
@@ -3139,7 +3139,7 @@ mod tests {
             "{worst}"
         );
         assert!(find(&lines, "  average ").contains("1.18 ms to spare"));
-        assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
+        assert!(find(&lines, "  Audio buffer").contains("cut out 1 time"));
 
         // Another size, as many as 8 periods, and the sound server. Without a measured average.
         for periods in 2..=8 {
@@ -3159,7 +3159,7 @@ mod tests {
             );
             assert!(!lines.iter().any(|line| line.starts_with("  average ")));
             find(&lines, "  usual peak ");
-            find(&lines, "Sound server buffer drain");
+            find(&lines, "Sound server buffer");
         }
     }
 
@@ -3262,7 +3262,7 @@ mod tests {
         let whole = draw(None, false);
         for text in [
             "Waiting for a map",
-            "buffer drain │",
+            "audio buffer │",
             "Settings",
             "pick a column",
         ] {

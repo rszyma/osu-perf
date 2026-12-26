@@ -312,9 +312,9 @@ fn needs(buffer: &SoundBuffer) -> Option<f32> {
 
 fn drain_title(buffer: &SoundBuffer) -> &'static str {
     if buffer.shared {
-        "Sound server buffer drain"
+        "Sound server buffer"
     } else {
-        "Sound buffer drain"
+        "Audio buffer"
     }
 }
 
@@ -913,7 +913,7 @@ impl View<'_> {
                     cell(candle)
                 };
                 // The sound matters as much outside of maps.
-                let dim = candle.outside && name != "buffer drain";
+                let dim = candle.outside && name != "audio buffer";
                 line.push(cell, if dim { DIM } else { style });
             }
             if LEFT + candles.list.len() + LABELS <= self.width {
@@ -959,7 +959,7 @@ impl View<'_> {
                 label += &format!(", yellow: over {limit:.2}");
             }
             lines.push(strip(
-                "buffer drain",
+                "audio buffer",
                 &label,
                 &|candle| match candle.buffer_used {
                     _ if candle.cut_outs > 0 => ('x', color(Color::Worst)),
