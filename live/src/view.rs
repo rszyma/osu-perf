@@ -947,7 +947,7 @@ impl View<'_> {
         if self.session.without_niri.is_none() {
             lines.push(strip(
                 "composited",
-                "how many frames niri drew itself, · is all direct scanout",
+                "how many frames niri drew again first, · none",
                 &|candle| match candle.composited {
                     0 => ('·', DIM),
                     frames => (
@@ -1818,7 +1818,7 @@ impl View<'_> {
                     false => line.push(" ", PLAIN),
                 }
             }
-            let label = "  ▁ no hit sound";
+            let label = "  █ with a hit sound   ▁ without one";
             if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
@@ -1833,8 +1833,8 @@ impl View<'_> {
                     None => line.push(" ", PLAIN),
                 }
             }
-            let label = "  · direct scanout";
-            if line.width() + label.len() <= self.width {
+            let label = "  · straight to the screen   █ niri drew it again first";
+            if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
             lines.push(line);
