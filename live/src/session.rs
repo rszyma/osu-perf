@@ -548,8 +548,6 @@ pub struct Second {
     pub only_after_break: bool,
     /// Lost refreshes by cause.
     pub lost: [u32; Cause::ALL.len()],
-    /// The average of the slowest step of osu!, as a share of a refresh.
-    pub load: Option<f32>,
     pub clocks: Option<Clocks>,
 }
 
@@ -1851,15 +1849,12 @@ impl Session {
             longest_stay: 0,
             only_after_break: true,
             lost: Default::default(),
-            load: None,
             clocks: self
                 .clocks
                 .iter()
                 .find(|clocks| clocks.monotonic_us / SECOND == time)
                 .cloned(),
         };
-        let mut load = 0.;
-        let mut full = 0;
         for frame in frames {
             if let Some(cause) = frame.cause {
                 second.stutters += 1;
@@ -1873,10 +1868,6 @@ impl Session {
             second.ready_latency.add(frame.latency_us(false));
             if frame.full {
                 second.latency.add(frame.latency_us(true));
-                let steps = frame.steps();
-                load +=
-                    steps[UPDATES].max(steps[DRAWS]).max(steps[GPU]) / frame.refresh().max(0.001);
-                full += 1;
             }
             let slower = second.slowest.is_none_or(|slowest| {
                 let latency = |frame: &Frame| (frame.full, frame.latency_us(frame.full));
@@ -1885,9 +1876,6 @@ impl Session {
             if slower {
                 second.slowest = Some(*frame);
             }
-        }
-        if full > 0 {
-            second.load = Some(load / full as f32);
         }
         second
     }

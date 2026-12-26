@@ -92,7 +92,6 @@ pub struct Candle {
     longest_stay: u16,
     only_after_break: bool,
     lost: [u32; Cause::ALL.len()],
-    load: Option<f32>,
 }
 
 /// The seconds of a session in columns.
@@ -207,9 +206,6 @@ impl Candle {
         self.only_after_break &= second.only_after_break;
         for (lost, more) in self.lost.iter_mut().zip(second.lost) {
             *lost += more;
-        }
-        if let Some(load) = second.load {
-            self.load = Some(self.load.unwrap_or(0.).max(load));
         }
     }
 
@@ -886,25 +882,6 @@ impl View<'_> {
                         (bar(((share * 8.).round() as usize).max(1) - 1), style)
                     }
                     None => (' ', PLAIN),
-                },
-            ));
-        }
-        if candles.list.iter().any(|candle| candle.load.is_some()) {
-            lines.push(strip(
-                "osu! load",
-                "CPU or GPU, full is a whole refresh",
-                &|candle| {
-                    let Some(load) = candle.load else {
-                        return (' ', PLAIN);
-                    };
-                    let level = ((load * 8.) as usize).min(7);
-                    let severity = match level {
-                        0..=3 => Color::Good,
-                        4 | 5 => Color::Warn,
-                        6 => Color::Bad,
-                        _ => Color::Worst,
-                    };
-                    (bar(level), color(severity))
                 },
             ));
         }
