@@ -2973,7 +2973,7 @@ mod tests {
         let text = draw(second, *without.unwrap(), true);
         assert!(text.contains("press s for the next one"), "{text}");
         let marks = text.lines().find(|line| line.contains("key press │"));
-        assert!(marks.unwrap().contains('█'), "{text}");
+        assert!(marks.unwrap().contains('●'), "{text}");
 
         let next = session.next_sound(Some(with[0].shown), true).unwrap();
         assert_eq!(next.shown, with[1].shown);

@@ -1813,13 +1813,14 @@ impl View<'_> {
                 let presses = frame.map(|frame| session.presses_of(&frame));
                 let presses = presses.unwrap_or_default();
                 match presses.iter().any(|press| press.sound.is_some()) {
-                    true => line.push("█", color(Color::Tip)),
-                    false if !presses.is_empty() => line.push("▁", DIM),
+                    true => line.push("●", color(Color::Tip)),
+                    false if !presses.is_empty() => line.push("○", DIM),
                     false => line.push(" ", PLAIN),
                 }
             }
-            let label = "  █ with a hit sound   ▁ without one";
-            if line.width() + label.chars().count() <= self.width {
+            let label = " with a hit sound   ○ without one";
+            if line.width() + 3 + label.chars().count() <= self.width {
+                line.push("  ●", color(Color::Tip));
                 line.push(label, DIM);
             }
             lines.push(line);
