@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::input::{
-    Check, Clocks, Game, Input, LateFrame, NiriFrame, NiriOutput, OsuFrame, OsuLine, SoundBuffer,
-    Suspect,
+    Check, Clocks, Game, Input, LateFrame, NiriFrame, NiriOutput, NiriPress, OsuFrame, OsuLine,
+    SoundBuffer, Suspect,
 };
 use crate::view::{plural, thousands};
 
@@ -746,6 +746,20 @@ pub struct Session {
     /// Waits of the button presses until their update, in microseconds.
     pub presses: Histogram,
     pub slowest_press: Option<f32>,
+    /// When the first press of each update arrived which did not play a sound yet, in nanoseconds.
+    silent_presses: BTreeMap<u64, u64>,
+    /// How long osu! took from the update of a press until it judged the hit and played its sound, and
+    /// then until the audio thread started it, in microseconds.
+    pub judges: Histogram,
+    pub starts_sound: Histogram,
+    /// Both, and the wait of the press for its update.
+    pub press_to_sound: Histogram,
+    /// The presses which niri sent to the game, and those which arrived there, in microseconds.
+    /// They wait for each other.
+    sent_presses: VecDeque<NiriPress>,
+    arrived_presses: VecDeque<u64>,
+    /// How long presses took from the kernel through niri to osu!, in microseconds.
+    pub through_niri: Histogram,
     made: (u64, u64),
     /// The refreshes which niri missed in maps, and its count of them so far for each output.
     niri_missed: u64,
@@ -1299,6 +1313,13 @@ impl Session {
             }
         }
         self.commits = Some((any.monotonic_us, any.content_commits));
+        // Each line has those of the last 1.5 seconds again.
+        let last = self.sent_presses.back().map_or(0, |press| press.sent_us);
+        let of_game = |press: &&NiriPress| Some(press.window_id) == self.window;
+        let new = any.recent_presses.iter().filter(of_game);
+        let new = new.filter(|press| press.sent_us > last);
+        self.sent_presses.extend(new.copied());
+        self.match_presses(any.monotonic_us);
 
         // After a move, the frames of two outputs can be in one line.
         let mut shown = Vec::new();
@@ -1465,13 +1486,32 @@ impl Session {
             {
                 let wait = (update.saturating_sub(arrived) / 1000) as u32;
                 self.presses.add(wait);
+                self.arrived_presses.push_back(arrived / 1000);
                 let wait = wait as f32 / 1000.;
                 self.slowest_press = Some(self.slowest_press.unwrap_or(0.).max(wait));
+                let first = self.silent_presses.entry(update).or_insert(arrived);
+                *first = arrived.min(*first);
             }
+        }
+        for played in line.played {
+            if let (Some(update), Some(called), Some(started)) =
+                (played.update, played.called, played.started)
+                && let Some(arrived) = self.silent_presses.remove(&update)
+            {
+                let us = |from: u64, to: u64| (to.saturating_sub(from) / 1000) as u32;
+                self.judges.add(us(update, called));
+                self.starts_sound.add(us(called, started));
+                self.press_to_sound.add(us(arrived, started));
+            }
+        }
+        if let Some((niri, _)) = self.commits {
+            self.match_presses(niri);
         }
         // They can only wait for frames of niri from the last seconds.
         let old = time.saturating_sub(20 * SECOND);
+        self.arrived_presses.retain(|arrived| *arrived >= old);
         self.osu_frames = self.osu_frames.split_off(&old);
+        self.silent_presses = self.silent_presses.split_off(&(old * 1000));
         while self.misses.front().is_some_and(|(_, end)| *end < old) {
             self.misses.pop_front();
         }
@@ -1482,6 +1522,34 @@ impl Session {
         // The last one before then still tells about the time after it.
         while self.in_map.get(1).is_some_and(|(since, _)| *since < old) {
             self.in_map.pop_front();
+        }
+    }
+
+    /// Finds the presses of niri which arrived in osu! until `until`, the time of the last line of niri.
+    fn match_presses(&mut self, until: u64) {
+        // The game can be busy when a press comes, but a longer way is another press.
+        const LONGEST: u64 = 100_000;
+        let ready = |arrived: &u64| *arrived <= until;
+        let count = self.arrived_presses.iter().take_while(|a| ready(a)).count();
+        // Two keys can be sent before osu! reads the first one, so begin with the last.
+        let mut end = self.sent_presses.len();
+        for arrived in self.arrived_presses.drain(..count).rev() {
+            let sent = self.sent_presses.iter().take(end);
+            let Some(i) = sent.rev().position(|press| press.sent_us <= arrived) else {
+                break;
+            };
+            let press = self.sent_presses[end - 1 - i];
+            if arrived - press.sent_us > LONGEST {
+                continue;
+            }
+            end -= i + 1;
+            let took = arrived.saturating_sub(press.pressed_us);
+            self.through_niri.add(took as u32);
+        }
+        // Keeps the last one, which tells which presses of the next line are new.
+        let old = until.saturating_sub(20 * SECOND);
+        while self.sent_presses.len() > 1 && self.sent_presses[0].sent_us < old {
+            self.sent_presses.pop_front();
         }
     }
 
@@ -2441,6 +2509,104 @@ mod tests {
         let (_, cells) = row.split_once('│').unwrap();
         assert!(cells.starts_with("█x███████▁████"), "{cells}");
         assert!(cells.contains("of 1.33 ms"), "{cells}");
+    }
+
+    #[test]
+    fn shows_the_way_of_the_sound() {
+        let recording = Simulation::default().run(&story("smooth"));
+        let block = |recording: &str| {
+            let text = panel(&play(recording));
+            let from = text.find("  Sound").unwrap_or(text.len());
+            let end = text[from..]
+                .find("\n\n")
+                .map_or(text.len(), |end| from + end);
+            text[from..end].to_owned()
+        };
+        let sound = |text: &str| recording.replace("\"period\":64,\"buffer\":128", text);
+
+        // 1.33 ms in the buffer after each write, and the card needs 0.67 of it.
+        let text = block(&sound("\"period\":64,\"buffer\":128,\"reads_ahead\":32"));
+        let row = |text: &str, name: &str| {
+            let row = text.lines().find(|line| line.contains(name));
+            row.unwrap_or_else(|| panic!("no {name}:\n{text}"))
+                .to_owned()
+        };
+        assert!(text.contains(" key presses, ms"), "{text}");
+        assert!(row(&text, "press to sound card").contains('█'), "{text}");
+        assert!(row(&text, "Key delay").contains("1.00"), "{text}");
+        assert!(row(&text, "waits for update").contains('░'), "{text}");
+        assert!(
+            row(&text, "waits for next write").contains("0.67        1.33"),
+            "{text}"
+        );
+        assert!(row(&text, "osu! judges it").contains('█'), "{text}");
+        assert!(row(&text, "audio thread starts").contains('█'), "{text}");
+        let buffer = row(&text, "waits in the buffer");
+        assert!(buffer.contains("1.33        1.33"), "{text}");
+        let (before, after) = buffer.split_once('┃').unwrap();
+        assert!(before.ends_with('░') && after.starts_with('░'), "{text}");
+        assert!(
+            text.contains("needs 0.67, at worst 0.85 were left\n"),
+            "{text}"
+        );
+        assert!(text.contains("up to 0.9 ms of silence"), "{text}");
+        // Each press counts once, although two sounds start.
+        let session = play(&recording);
+        assert_eq!(session.judges.count(), session.presses.count());
+
+        // Two sounds of one update are one press, and each press came through niri.
+        assert_eq!(session.through_niri.count(), session.presses.count());
+        assert!(row(&text, "through niri").contains("0.12"), "{text}");
+        // A niri which does not tell the presses.
+        let old = recording.replace("\"recent_presses\"", "\"other\"");
+        let text = block(&old);
+        assert!(text.contains("press to sound card"), "{text}");
+        assert!(!text.contains("through niri"), "{text}");
+
+        // As much as the card needs, but nothing to spare.
+        let tight = "\"period\":32,\"buffer\":64,\"reads_ahead\":32";
+        let text = block(&sound(tight).replace("\"left\":41", "\"left\":20"));
+        assert!(row(&text, "waits in the buffer").ends_with("░┃"), "{text}");
+        assert!(
+            text.contains("were left: too little, can crackle"),
+            "{text}"
+        );
+        assert!(
+            text.contains("→ in the launcher, set Period size"),
+            "{text}"
+        );
+
+        // A card which does not tell what it needs, and which ran out.
+        let text = block(&recording.replace("\"restarted\":false", "\"cuts\":1"));
+        assert!(!text.contains('┃') && !text.contains("needs"), "{text}");
+        assert!(text.contains("the sound cut out"), "{text}");
+
+        // An osu! which does not log when sounds start: the presses, and the way through the card.
+        let old = recording.replace("\"played\":[{", "\"other\":[{");
+        let text = panel(&play(&old));
+        assert!(text.contains("  Key presses, "), "{text}");
+        assert!(text.contains("  played to sound card"), "{text}");
+        assert!(!text.contains("osu! judges it"), "{text}");
+
+        // The official osu!, without any frames.
+        let stock = without_niri(&without_late_and_states(&recording), None);
+        let stock: Vec<&str> = stock
+            .lines()
+            .filter(|line| !line.contains("\"presses\"") && !line.contains("\"version\""))
+            .collect();
+        let text = panel(&play(&stock.join("\n")));
+        assert!(text.contains("  played to sound card"), "{text}");
+        assert!(
+            text.contains("and silence at the start of the hit sounds"),
+            "{text}"
+        );
+
+        // Through the sound server.
+        let text = panel(&play(
+            &sound("\"period\":64,\"buffer\":128").replace("\"shared\":false", "\"shared\":true"),
+        ));
+        assert!(text.contains("goes through the sound server"), "{text}");
+        assert!(!text.contains("sound card  "), "{text}");
     }
 
     #[test]

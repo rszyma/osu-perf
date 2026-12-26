@@ -34,8 +34,20 @@ pub struct NiriOutput {
     pub recent_frames: Vec<NiriFrame>,
     pub content_commits: u64,
     pub focused_window: Option<Window>,
+    /// Older versions have none.
+    #[serde(default)]
+    pub recent_presses: Vec<NiriPress>,
     pub monotonic_us: u64,
     pub unix_us: u64,
+}
+
+/// A key or button press which niri sent to a window.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct NiriPress {
+    pub window_id: u64,
+    /// When the kernel got it from the device.
+    pub pressed_us: u64,
+    pub sent_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -77,6 +89,9 @@ pub struct OsuLine {
     pub states: Vec<GameState>,
     #[serde(default)]
     pub sounds: Vec<Sound>,
+    /// Older versions of osu! have none.
+    #[serde(default)]
+    pub played: Vec<Played>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -113,6 +128,15 @@ pub struct Sound {
     pub silence: u64,
     /// How long until it is loud.
     pub start: u64,
+}
+
+/// A sample was played in an update frame, and the audio thread started it. A hit sound is played when
+/// osu! judges the hit.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Played {
+    pub update: Option<u64>,
+    pub called: Option<u64>,
+    pub started: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

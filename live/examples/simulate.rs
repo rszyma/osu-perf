@@ -87,6 +87,8 @@ impl Simulation {
             let mut niri = String::new();
             let mut osu = String::new();
             let mut presses = String::new();
+            let mut sent = String::new();
+            let mut played = String::new();
             let mut late = String::new();
             let mut in_second = 0;
             while vblank + refresh < end {
@@ -226,6 +228,24 @@ impl Simulation {
                         arrived * 1000,
                         started * 1000
                     );
+                    // The kernel got it 60 µs before niri sent it.
+                    let _ = write!(
+                        sent,
+                        "{{\"window_id\":1,\"pressed_us\":{},\"sent_us\":{}}},",
+                        arrived - 100,
+                        arrived - 40
+                    );
+                    // The hit sound and its addition.
+                    let after = 80 + random.up_to(120);
+                    for sound in [after, after + 5] {
+                        let _ = write!(
+                            played,
+                            "{{\"update\":{},\"called\":{},\"started\":{}}},",
+                            started * 1000,
+                            (started + sound - 60) * 1000,
+                            (started + sound) * 1000
+                        );
+                    }
                 }
             }
 
@@ -234,8 +254,9 @@ impl Simulation {
             let (window, app) = if focused { (1, self.app) } else { (2, "foot") };
             let _ = writeln!(
                 out,
-                "{{\"HDMI-A-2\":{{\"adaptive\":true,\"refresh_interval_us\":{refresh},\"vrr\":false,\"vrr_fixed\":false,\"budget_us\":{BUDGET},\"headroom_us\":800,\"recent_frames\":[{}],\"content_commits\":{commits},\"focused_window\":{{\"id\":{window},\"app_id\":\"{app}\"}},\"monotonic_us\":{end},\"unix_us\":{}}}}}",
+                "{{\"HDMI-A-2\":{{\"adaptive\":true,\"refresh_interval_us\":{refresh},\"vrr\":false,\"vrr_fixed\":false,\"budget_us\":{BUDGET},\"headroom_us\":800,\"recent_frames\":[{}],\"content_commits\":{commits},\"focused_window\":{{\"id\":{window},\"app_id\":\"{app}\"}},\"recent_presses\":[{}],\"monotonic_us\":{end},\"unix_us\":{}}}}}",
                 niri.trim_end_matches(','),
+                sent.trim_end_matches(','),
                 1_798_000_000_000_000 + end,
             );
             if !away {
@@ -268,11 +289,12 @@ impl Simulation {
                 };
                 let _ = writeln!(
                     out,
-                    "{{\"time\":{},\"made\":{made},\"discarded\":{discarded},\"dropped\":0,\"frames\":[{}],\"late\":[{late}],\"presses\":[{}],\"states\":[{{\"since\":{},\"state\":\"{state}\"}}],\"sounds\":[{sounds}]}}",
+                    "{{\"time\":{},\"made\":{made},\"discarded\":{discarded},\"dropped\":0,\"frames\":[{}],\"late\":[{late}],\"presses\":[{}],\"states\":[{{\"since\":{},\"state\":\"{state}\"}}],\"sounds\":[{sounds}],\"played\":[{}]}}",
                     (end + 300_000) * 1000,
                     osu.trim_end_matches(','),
                     presses.trim_end_matches(','),
                     (end - 1_000_000) * 1000,
+                    played.trim_end_matches(','),
                 );
             }
         }

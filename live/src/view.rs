@@ -3,7 +3,8 @@
 use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, LateReason, NIRI, RENDERS, STEPS,
-    Second, Session, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, Why, at_least,
+    Second, Session, SoundSummary, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, Why,
+    at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -237,6 +238,65 @@ struct Part {
     lines: Vec<Line>,
 }
 
+/// The scale of a waterfall.
+struct Scale {
+    /// The milliseconds at its right end.
+    end: f32,
+    columns: usize,
+}
+
+impl Scale {
+    fn column(&self, ms: f32) -> usize {
+        (ms / self.end * self.columns as f32).round() as usize
+    }
+
+    /// Adds the bar of a step, and how much longer the step can take. The mark is in milliseconds from
+    /// the start of the bar.
+    #[allow(clippy::too_many_arguments)]
+    fn bar(
+        &self,
+        line: &mut Line,
+        start: f32,
+        typical: f32,
+        slow: f32,
+        mark: Option<f32>,
+        cell: &str,
+        style: Style,
+    ) {
+        let columns = self.columns;
+        let from = self.column(start).min(columns - 1);
+        let to = self.column(start + typical).clamp(from + 1, columns);
+        line.pad_to(WATERFALL_LEFT + from);
+        // Only a bar which is too short ends at or before its mark, also when both round to one column.
+        let at = mark.map(|mark| {
+            let at = self.column(start + mark).max(from);
+            if mark < typical {
+                at.min(to - 1)
+            } else {
+                at.max(to)
+            }
+        });
+        match at {
+            Some(at) if at < to => {
+                line.push(cell.repeat(at - from), style);
+                line.push("┃", PLAIN);
+                line.push(cell.repeat(to - at - 1), style);
+            }
+            _ => line.push(cell.repeat(to - from), style),
+        }
+        if let Some(at) = at.filter(|at| *at >= to) {
+            line.pad_to(WATERFALL_LEFT + at);
+            line.push("┃", PLAIN);
+            return;
+        }
+        let longest = self.column(start + slow);
+        line.push("━".repeat(longest.min(columns).saturating_sub(to)), style);
+        if longest > columns {
+            line.push("▶", style);
+        }
+    }
+}
+
 impl View<'_> {
     pub fn draw(&self) -> Vec<Line> {
         let session = self.session;
@@ -261,6 +321,7 @@ impl View<'_> {
                 parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
                 parts.push(part(3, self.settings()));
             } else if session.without_niri.is_some() && session.app.is_some() {
+                parts.push(part(4, self.sound_steps()));
                 parts.push(part(3, self.settings()));
             }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
@@ -284,7 +345,7 @@ impl View<'_> {
                 },
             ));
             if self.selection.is_none() {
-                parts.push(part(4, self.presses()));
+                parts.push(part(4, self.sound_steps()));
                 parts.push(part(3, self.settings()));
             }
         }
@@ -1277,7 +1338,7 @@ impl View<'_> {
             .map(|(_, _, typical, spread, step)| start(*step) + slow(spread, *typical));
         // So that a few freezes do not make everything else tiny.
         let end = ends.fold(total, f32::max).min(total * 2.5).max(0.01);
-        let column = |ms: f32| (ms / end * columns as f32).round() as usize;
+        let scale = Scale { end, columns };
 
         // The names of the columns are between the legend and the bars, which look alike.
         let mut lines = vec![
@@ -1301,16 +1362,7 @@ impl View<'_> {
                 Some(i) if i < NIRI => ("█", color(Color::Osu)),
                 Some(_) => ("█", color(Color::Niri)),
             };
-            let start = start(step);
-            let from = column(start).min(columns - 1);
-            let to = column(start + typical).clamp(from + 1, columns);
-            line.pad_to(WATERFALL_LEFT + from);
-            line.push(cell.repeat(to - from), style);
-            let longest = column(start + slow);
-            line.push("━".repeat(longest.min(columns).saturating_sub(to)), style);
-            if longest > columns {
-                line.push("▶", style);
-            }
+            scale.bar(&mut line, start(step), typical, slow, None, cell, style);
             lines.push(line);
         }
         lines
@@ -1705,6 +1757,164 @@ impl View<'_> {
             line.push(self.clock_millis(time), DIM);
         }
         lines.push(line);
+        lines
+    }
+
+    /// The way of a hit sound from the key press to the sound card, or as much of it as is known.
+    fn sound_steps(&self) -> Vec<Line> {
+        let session = self.session;
+        let Some(sound) = session.sound().filter(|_| session.is_osu()) else {
+            return self.presses();
+        };
+        let buffer = &sound.buffer;
+        if buffer.shared {
+            let mut lines = self.presses();
+            let text = "   goes through the sound server, so its latency is not known";
+            lines.push(Line::styled("  Sound", BOLD).with(text, DIM));
+            return lines;
+        }
+
+        // A sound comes at any time between two writes, and then waits for what was left in the buffer.
+        let (period, room) = (buffer.ms(buffer.period.into()), buffer.ms(buffer.room()));
+        let mut lines = Vec::new();
+        let mut steps = Vec::new();
+        let slow = |histogram: &Histogram| histogram.quantile(0.99).unwrap_or(0.);
+        let (title, root, slowest_total) = match (
+            session.presses.quantile(0.5),
+            session.judges.quantile(0.5),
+            session.starts_sound.quantile(0.5),
+            session.press_to_sound.quantile(0.5),
+        ) {
+            (Some(press), Some(judge), Some(start), Some(both)) => {
+                // Only the patched niri tells when a key was pressed.
+                let (niri, slow_niri) = match session.through_niri.quantile(0.5) {
+                    Some(niri) => (niri, slow(&session.through_niri).max(niri)),
+                    None => (0., 0.),
+                };
+                if slow_niri > 0. {
+                    let style = color(Color::Niri);
+                    steps.push(("through niri", niri, slow_niri, "█", style));
+                }
+                let slow_press = slow(&session.presses).max(press);
+                let clocks = session.latest_clocks();
+                let delay = clocks.and_then(|clocks| clocks.click_delay_ms);
+                match delay.filter(|delay| *delay > 0. && *delay <= press) {
+                    Some(delay) => {
+                        steps.push(("Key delay", delay, delay, "░", DIM));
+                        let (rest, slow) = (press - delay, slow_press - delay);
+                        steps.push(("waits for update", rest, slow, "░", DIM));
+                    }
+                    None => steps.push(("press to update", press, slow_press, "░", DIM)),
+                }
+                let osu = color(Color::Osu);
+                let slow_judge = slow(&session.judges).max(judge);
+                steps.push(("osu! judges it", judge, slow_judge, "█", osu));
+                let slow_start = slow(&session.starts_sound).max(start);
+                steps.push(("audio thread starts", start, slow_start, "█", osu));
+                // They are rarely slow at the same time.
+                let slow_osu = slow(&session.press_to_sound) + period / 2.;
+                let slow_osu = slow_osu.max(both + period).max(both + slow_niri) + niri;
+                let count = thousands(session.press_to_sound.count().into());
+                let title = format!("  Sound of {count} key presses, ms");
+                (title, "press to sound card", slow_osu + room)
+            }
+            _ => {
+                lines = self.presses();
+                if !lines.is_empty() {
+                    lines.push(Line::new());
+                }
+                (
+                    "  Sound, ms".to_owned(),
+                    "played to sound card",
+                    period + room,
+                )
+            }
+        };
+        steps.push(("waits for next write", period / 2., period, "░", DIM));
+        let too_little = buffer.too_tight();
+        let style = if too_little { color(Color::Warn) } else { DIM };
+        steps.push(("waits in the buffer", room, room, "░", style));
+
+        let needs = (buffer.reads_ahead > 0).then(|| buffer.ms(buffer.reads_ahead.into()));
+        let mut legend = "   █ work   ░ waiting   ━ longer in the slowest 1 %".to_owned();
+        if needs.is_some() {
+            legend += "   ┃ the card needs this much";
+        }
+        lines.push(Line::styled(title, BOLD).with(legend, DIM));
+        let names = format!("  {:<24}{:>10}{:>12}", "", "typical", "slowest 1 %");
+        lines.push(Line::styled(names, DIM));
+
+        let total: f32 = steps.iter().map(|step| step.1).sum();
+        let slowest_total = slowest_total.max(total);
+        let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
+        let scale = Scale {
+            end: slowest_total.min(total * 2.5).max(0.01),
+            columns: columns.clamp(WATERFALL, SUMMARY),
+        };
+        let mut line = self.step_line("", root, total, Some(slowest_total));
+        scale.bar(&mut line, 0., total, slowest_total, None, "█", PLAIN);
+        lines.push(line);
+        let mut start = 0.;
+        let last = steps.len() - 1;
+        for (i, (name, typical, slow, cell, style)) in steps.into_iter().enumerate() {
+            let prefix = if i == last { "└─ " } else { "├─ " };
+            let mut line = self.step_line(prefix, name, typical, Some(slow));
+            let mark = needs.filter(|_| i == last);
+            scale.bar(&mut line, start, typical, slow, mark, cell, style);
+            start += typical;
+            lines.push(line);
+        }
+        lines.extend(self.sound_notes(sound, needs));
+        lines
+    }
+
+    /// Whether the buffer has enough sound for the card, and what the steps leave out.
+    fn sound_notes(&self, sound: &SoundSummary, needs: Option<f32>) -> Vec<Line> {
+        let buffer = &sound.buffer;
+        let mut text = format!("at worst {:.2} were left", sound.left);
+        if let Some(needs) = needs {
+            text = format!("needs {needs:.2}, {text}");
+        }
+        let mut lines = Vec::new();
+        if sound.ran_out > 0 {
+            let cuts = plural(sound.ran_out, "time");
+            let text = format!(
+                "⚠ {text}: the sound cut out {}{cuts}",
+                at_least(sound.ran_out)
+            );
+            lines.push(Line::styled(format!("     {text}"), color(Color::Worst)));
+        } else if buffer.too_tight() || needs.is_some_and(|needs| sound.left <= needs) {
+            let text = format!("     ⚠ {text}: too little, can crackle");
+            lines.push(Line::styled(text, color(Color::Warn)));
+        } else {
+            lines.push(Line::styled(format!("     {text}"), DIM));
+        }
+        if buffer.too_tight() {
+            let tip = format!("       → {}", buffer.next_step_text());
+            lines.push(Line::styled(tip, color(Color::Tip)));
+        }
+        let silence = self
+            .session
+            .hit_sounds
+            .values()
+            .map(|(silence, _)| *silence);
+        let silence = silence.fold(0., f32::max);
+        let silence = if self.session.hit_sounds.is_empty() {
+            "and silence at the start of the hit sounds".to_owned()
+        } else {
+            format!("and up to {silence:.1} ms of silence at the start of your hit sounds")
+        };
+        let keyboard = if self.session.through_niri.count() > 0 {
+            "the keyboard"
+        } else {
+            "the way of the press to osu!"
+        };
+        let text = if self.session.press_to_sound.count() > 0 {
+            format!("     not included: {keyboard}, the sound chip, the headphones, {silence}")
+        } else {
+            format!("     not included: the sound chip, the headphones, {silence}")
+        };
+        lines.push(Line::styled(text, DIM));
         lines
     }
 
