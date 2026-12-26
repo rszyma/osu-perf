@@ -1818,7 +1818,7 @@ impl View<'_> {
                     false => line.push(" ", PLAIN),
                 }
             }
-            let label = " with a hit sound   ○ without one";
+            let label = " hitsound   ○ no hitsound";
             if line.width() + 3 + label.chars().count() <= self.width {
                 line.push("  ●", color(Color::Tip));
                 line.push(label, DIM);
