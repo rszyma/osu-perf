@@ -13,8 +13,10 @@ pub enum Input {
     /// osu! started a new log.
     OsuHeader,
     Osu(OsuLine),
+    Game(Game),
     Clocks(Clocks),
     Doctor(Vec<Check>),
+    Suspects(Vec<Suspect>),
 }
 
 /// What niri reports about an output. See `OutputRenderTimes` in niri-ipc.
@@ -64,6 +66,8 @@ pub struct OsuLine {
     pub discarded: u32,
     #[serde(default)]
     pub dropped: u32,
+    /// The refresh of the display, or 0 if the compositor does not tell. Older versions of osu! have none.
+    pub refresh: Option<u64>,
     pub frames: Vec<OsuFrame>,
     pub presses: Vec<Press>,
     /// The frames planned to be shown which never were. Older versions of osu! do not tell.
@@ -77,6 +81,7 @@ pub struct OsuLine {
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct LateFrame {
+    pub update: Option<u64>,
     pub update_end: Option<u64>,
     pub draw: Option<u64>,
     pub swap: Option<u64>,
@@ -87,6 +92,16 @@ pub struct LateFrame {
     pub target: Option<u64>,
     /// When the frame was to be shown.
     pub vblank: Option<u64>,
+    /// What the threads did, in nanoseconds: how long they ran, waited for a CPU, and were paused by
+    /// garbage collections. Older versions of osu! do not tell.
+    pub update_cpu: Option<u64>,
+    pub update_wait: Option<u64>,
+    pub update_gc: Option<u64>,
+    pub draw_cpu: Option<u64>,
+    pub draw_wait: Option<u64>,
+    pub draw_gc: Option<u64>,
+    /// How long the draw thread waited for a CPU before it started.
+    pub start_wait: Option<u64>,
 }
 
 /// What the game does, since a time.
@@ -114,6 +129,14 @@ pub struct OsuFrame {
     pub swap: Option<u64>,
     pub gpu: Option<u64>,
     pub shown: Option<u64>,
+    /// What the threads did, in nanoseconds: how long they ran, waited for a CPU, and were paused by
+    /// garbage collections. Older versions of osu! do not tell.
+    pub update_cpu: Option<u64>,
+    pub update_wait: Option<u64>,
+    pub update_gc: Option<u64>,
+    pub draw_cpu: Option<u64>,
+    pub draw_wait: Option<u64>,
+    pub draw_gc: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -252,6 +275,64 @@ pub struct Check {
     pub hint: String,
 }
 
+/// A thread which had long turns on a CPU when the game waited for one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suspect {
+    pub name: String,
+    /// Whether it is a thread of the kernel.
+    pub kernel: bool,
+    /// How long it ran at a time on average, in microseconds.
+    pub turn_us: u64,
+}
+
+/// Where the game runs, if there is no niri which tells about its frames.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Game {
+    pub monotonic_us: u64,
+    pub unix_us: u64,
+    /// The process of the game, if it runs.
+    pub pid: Option<u32>,
+    /// Such as KDE, or empty if unknown.
+    pub desktop: String,
+    /// Whether the desktop uses X11.
+    pub x11: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GameLine {
+    game: Game,
+}
+
+impl Game {
+    pub fn to_line(&self) -> String {
+        let game = self.clone();
+        serde_json::to_string(&GameLine { game }).unwrap_or_default()
+    }
+
+    /// For a frame log alone, which starts with this line.
+    pub fn from_header(line: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Header {
+            pid: u32,
+            monotonic: u64,
+            unix: u64,
+        }
+        let header: Header = serde_json::from_str(line).ok()?;
+        Some(Self {
+            monotonic_us: header.monotonic / 1000,
+            unix_us: header.unix / 1000,
+            pid: Some(header.pid),
+            ..Self::default()
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SuspectsLine {
+    pub suspects: Vec<Suspect>,
+}
+
 /// Parses a line. Skips what comes before the JSON, such as the time from `ts`.
 pub fn parse(line: &str) -> Result<Option<Input>, serde_json::Error> {
     let Some(start) = line.find(['{', '[']) else {
@@ -264,8 +345,12 @@ pub fn parse(line: &str) -> Result<Option<Input>, serde_json::Error> {
         Input::OsuHeader
     } else if json.starts_with("{\"time\":") {
         Input::Osu(serde_json::from_str(json)?)
+    } else if json.starts_with("{\"game\":") {
+        Input::Game(serde_json::from_str::<GameLine>(json)?.game)
     } else if json.starts_with("{\"clocks\":") {
         Input::Clocks(serde_json::from_str::<ClocksLine>(json)?.clocks)
+    } else if json.starts_with("{\"suspects\":") {
+        Input::Suspects(serde_json::from_str::<SuspectsLine>(json)?.suspects)
     } else {
         Input::Niri(serde_json::from_str(json)?)
     };

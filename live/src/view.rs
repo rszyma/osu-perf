@@ -1,9 +1,9 @@
 //! Draws the panel.
 
-use crate::input::{Check, Clocks, SoundBuffer};
+use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
-    Cause, CauseSummary, DRAWS, Frame, GPU, Histogram, LateReason, NIRI, RENDERS, STEPS, Second,
-    Session, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, at_least,
+    Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, LateReason, NIRI, RENDERS, STEPS,
+    Second, Session, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, Why, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -29,6 +29,8 @@ const STEP_NAMES: [&str; STEPS] = [
     "renders",
     "waits for screen",
 ];
+/// All steps after the GPU, if no niri tells them apart.
+const AFTER_GPU: &str = "waits until shown";
 const IS_WORK: [bool; STEPS] = [true, false, true, true, false, true, false];
 
 const CPU_TIP: &str =
@@ -258,6 +260,8 @@ impl View<'_> {
                 let candles = Candles::new(session, candle_columns(self.width));
                 parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
                 parts.push(part(3, self.settings()));
+            } else if session.without_niri.is_some() && session.app.is_some() {
+                parts.push(part(3, self.settings()));
             }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
@@ -432,9 +436,14 @@ impl View<'_> {
             let from = self.clock(first * 1_000_000);
             let to = self.clock((last + 1) * 1_000_000);
             line.push(format!("   {from} to {to}"), PLAIN);
-            let vrr = if output.vrr { "VRR" } else { "no VRR" };
             let hz = 1000. / output.refresh();
-            let right = format!("{}, {hz:.0} Hz, {vrr}", output.name);
+            let right = match (&session.without_niri, output.vrr) {
+                (Some(_), false) if output.guessed => format!("about {hz:.0} Hz, a guess"),
+                (Some(_), false) => format!("{hz:.0} Hz"),
+                (Some(_), true) => format!("up to {hz:.0} Hz, VRR"),
+                (None, true) => format!("{}, {hz:.0} Hz, VRR", output.name),
+                (None, false) => format!("{}, {hz:.0} Hz, no VRR", output.name),
+            };
             line.push("  ", PLAIN);
             line.pad_to(self.width.min(104).saturating_sub(right.len()));
             line.push(right, PLAIN);
@@ -445,6 +454,11 @@ impl View<'_> {
             return lines;
         }
         lines.push(self.headline());
+        if session.counts_menus() && session.summary.lost > 0 {
+            let text =
+                "Menus and loading count too, as this osu! does not tell when it is in a map.";
+            lines.push(Line::plain(text));
+        }
 
         if let Some(latency) = session.typical_latency() {
             let place = self.in_gameplay();
@@ -464,7 +478,17 @@ impl View<'_> {
                 let text = format!(" In the session before: {last:.2} ms.");
                 line.push(text, PLAIN);
             }
+            let early = session.drawn_too_early();
+            if let Some(waits) = early {
+                let text =
+                    format!(" {waits:.2} ms of them are a finished frame waiting for the screen.");
+                line.push(text, PLAIN);
+            }
             lines.push(line);
+            if early.is_some() {
+                let text = "💡 niri draws almost a full refresh too early: set max-render-time \"adaptive\" in the debug section of its config";
+                lines.push(Line::styled(text, color(Color::Tip)));
+            }
         }
         if session.rates.len() > 1 {
             let rates = session.rates.iter().map(|(refresh, frames)| {
@@ -531,6 +555,9 @@ impl View<'_> {
                 Some(Cause::Freeze) => "freezes",
                 Some(Cause::Game) => "the game is too slow",
                 Some(Cause::Missed) => "frames came just too late",
+                Some(Cause::Waited) => "something else had the CPU",
+                Some(Cause::Collected) => "memory cleanup",
+                Some(Cause::Blocked) => "the game had to wait",
                 Some(Cause::Unknown) | None => "unknown",
                 Some(cause) => cause.name(),
             };
@@ -558,6 +585,11 @@ impl View<'_> {
                 Line::plain("`niri msg --json render-times` has \"recent_frames\"."),
             ];
         }
+        if let (Some(game), true) = (&self.session.without_niri, self.session.app.is_some())
+            && !self.session.has_frames()
+        {
+            return self.no_frames(game);
+        }
         if self.session.outside.frames > 0 {
             let text = if self.interactive {
                 "Waiting for a map, for the latency and the stutter. This is from the menus so far."
@@ -582,6 +614,30 @@ impl View<'_> {
             );
             lines.push(Line::styled(text, DIM));
         }
+        lines
+    }
+
+    /// Why there are no frames of a game which runs without our niri.
+    fn no_frames(&self, game: &Game) -> Vec<Line> {
+        let place = desktop(game);
+        let texts = match self.session.log() {
+            (false, _) => [
+                format!("No latency and stutter here: the official osu! does not tell when its frames are shown, and neither does {place}."),
+                "The patched osu! can tell it: pick it in osu-perf, and start it with the live view.".to_owned(),
+            ],
+            (true, false) => [
+                "osu! has not told about its frames yet. They come after a few seconds with its window in front.".to_owned(),
+                format!("If not: frame pacing must be on, and osu! must run on Wayland, on a desktop that tells when it shows a frame. This is {place}."),
+            ],
+            (true, true) => [
+                "Waiting for the first frames.".to_owned(),
+                "Play for a while, then come back to this window.".to_owned(),
+            ],
+        };
+        let mut lines: Vec<Line> = texts.into_iter().map(Line::plain).collect();
+        lines.push(Line::plain(
+            "The sound and the settings below, and the doctor, work with each osu! and desktop.",
+        ));
         lines
     }
 
@@ -735,17 +791,19 @@ impl View<'_> {
             let style = if candle.only_after_break { DIM } else { PLAIN };
             (letter.unwrap_or(' '), style)
         }));
-        lines.push(strip(
-            "composited",
-            "how many frames niri drew itself, · is all direct scanout",
-            &|candle| match candle.composited {
-                0 => ('·', DIM),
-                frames => (
-                    bar((frames * 8 / candle.frames) as usize),
-                    color(Color::Warn),
-                ),
-            },
-        ));
+        if self.session.without_niri.is_none() {
+            lines.push(strip(
+                "composited",
+                "how many frames niri drew itself, · is all direct scanout",
+                &|candle| match candle.composited {
+                    0 => ('·', DIM),
+                    frames => (
+                        bar((frames * 8 / candle.frames) as usize),
+                        color(Color::Warn),
+                    ),
+                },
+            ));
+        }
         if let Some(sound) = self.session.sound() {
             let full = sound.buffer.ms(sound.buffer.room());
             let mut label = format!("least per second, of {full:.2} ms, x: it ran out");
@@ -946,7 +1004,7 @@ impl View<'_> {
                     let usual = normal[GPU];
                     format!("up to {slowest:.2} ms for a frame, usually {usual:.2}")
                 };
-                match self.gpu_reason() {
+                match self.gpu_reason(normal[GPU], slowest) {
                     Some(reason) => (format!("{text}: {reason}"), self.gpu_tip()),
                     None => (text, None),
                 }
@@ -960,9 +1018,18 @@ impl View<'_> {
                     ("draw", normal[DRAWS])
                 };
                 let text = format!("up to {slowest:.2} ms to {what} a frame, usually {usual:.2}");
-                match self.cpu_reason() {
+                match self.cpu_reason(usual, slowest) {
                     Some(reason) => (format!("{text}: {reason}"), self.cpu_tip()),
-                    None => (text, None),
+                    None => {
+                        let held = summary.slowest.and_then(|(_, frame)| frame.held);
+                        let worked = held.is_some_and(|held| held.why == Why::Worked);
+                        let reason = if worked {
+                            "osu! had more to do"
+                        } else {
+                            "reason unknown"
+                        };
+                        (format!("{text}: {reason}"), None)
+                    }
                 }
             }
             Cause::Game => (format!("no new frame in time, for up to {gap:.0} ms"), None),
@@ -978,9 +1045,25 @@ impl View<'_> {
             }
             Cause::Display => {
                 let frames = plural(summary.count, "frame");
-                let text = format!("{frames} shown late although niri was in time");
+                let text = match self.session.without_niri {
+                    Some(_) => format!(
+                        "{frames} finished in time, but the desktop or the display showed them later"
+                    ),
+                    None => format!("{frames} shown late although niri was in time"),
+                };
                 let tip = "press d to check the settings";
                 (text, self.interactive.then(|| tip.to_owned()))
+            }
+            Cause::Waited | Cause::Collected | Cause::Blocked => {
+                let held = summary.slowest.and_then(|(_, frame)| frame.held);
+                let text = held.map(|held| held_text(&held, "up to "));
+                let text = text.unwrap_or_default();
+                if cause == Cause::Waited {
+                    let (reason, tip) = self.who_had_the_cpu();
+                    (format!("{text}: {reason}"), tip)
+                } else {
+                    (text, None)
+                }
             }
             Cause::Missed => {
                 let frames = plural(summary.count, "frame");
@@ -1029,9 +1112,35 @@ impl View<'_> {
         (late as f32 <= good as f32 * 0.85).then_some((late, good))
     }
 
-    fn gpu_reason(&self) -> Option<String> {
+    /// What had the CPU when the game waited for one, and what to do about it. Only a trace with root
+    /// rights can prove it.
+    fn who_had_the_cpu(&self) -> (String, Option<String>) {
+        let wifi = self.session.check("Wi-Fi");
+        if let Some(check) = wifi.filter(|check| check.status == "warn") {
+            let command = check.hint.lines().next().and_then(|line| {
+                let (_, command) = line.split_once(": ")?;
+                Some(format!("turn off Wi-Fi power saving: {command}"))
+            });
+            return ("probably the Wi-Fi driver had it".to_owned(), command);
+        }
+        let suspects = self.session.suspects.iter().map(|suspect| {
+            let kernel = if suspect.kernel { " in the kernel" } else { "" };
+            let turn = suspect.turn_us as f32 / 1000.;
+            format!("{}{kernel} ({turn:.1} ms at a time)", suspect.name)
+        });
+        let suspects: Vec<_> = suspects.collect();
+        if suspects.is_empty() {
+            return ("the kernel or another program had it".to_owned(), None);
+        }
+        (format!("maybe {} had it", suspects.join(" or ")), None)
+    }
+
+    fn gpu_reason(&self, usual: f32, slowest: f32) -> Option<String> {
         let clock = |second: &Second| second.clocks.as_ref()?.gpu_mhz;
-        if let Some((late, good)) = self.clock_change(Cause::Gpu, clock) {
+        if let Some((late, good)) = self
+            .clock_change(Cause::Gpu, clock)
+            .filter(|(late, good)| clock_explains(usual, slowest, *late, *good))
+        {
             let (late, good) = (thousands(late.into()), thousands(good.into()));
             let hot = hot(self.session.hottest.1);
             return Some(format!(
@@ -1042,9 +1151,12 @@ impl View<'_> {
             .map(|_| "probably its power level, auto lets it clock down".to_owned())
     }
 
-    fn cpu_reason(&self) -> Option<String> {
+    fn cpu_reason(&self, usual: f32, slowest: f32) -> Option<String> {
         let clock = |second: &Second| second.clocks.as_ref()?.cpu_mhz;
-        if let Some((late, good)) = self.clock_change(Cause::Cpu, clock) {
+        if let Some((late, good)) = self
+            .clock_change(Cause::Cpu, clock)
+            .filter(|(late, good)| clock_explains(usual, slowest, *late, *good))
+        {
             let (late, good) = (thousands(late.into()), thousands(good.into()));
             let hot = hot(self.session.hottest.0);
             return Some(format!(
@@ -1135,6 +1247,12 @@ impl View<'_> {
             rows.push(("", "ready to screen", total, &spread.niri, None));
         }
         for i in first..STEPS {
+            if session.without_niri.is_some() && i >= NIRI {
+                if i == WAITS_FOR_SCREEN {
+                    rows.push(("└─ ", AFTER_GPU, typical[i], &spread.steps[i], Some(i)));
+                }
+                continue;
+            }
             if full && i == NIRI {
                 rows.push(("└─ ", "niri", sum(NIRI..STEPS), &spread.niri, None));
             }
@@ -1252,7 +1370,11 @@ impl View<'_> {
         let total = sum(&steps, if known { 0 } else { NIRI }).max(0.01);
         let mut start = 0.;
         let mut column = 0;
+        let without_niri = session.without_niri.is_some();
         for i in first..STEPS {
+            if without_niri && (i == WAITS_FOR_NIRI || i == RENDERS) {
+                continue;
+            }
             if full && (i == 0 || i == NIRI) {
                 let end = if i == 0 { NIRI } else { STEPS };
                 let (prefix, name) = if i == 0 {
@@ -1273,7 +1395,12 @@ impl View<'_> {
                 (true, false) => format!("   {branch}"),
             };
             let this = (known || i >= NIRI).then_some(steps[i]);
-            let mut line = self.step_line(&prefix, STEP_NAMES[i], typical[i], this);
+            let (prefix, name) = if without_niri && i >= NIRI {
+                ("└─ ".to_owned(), AFTER_GPU)
+            } else {
+                (prefix, STEP_NAMES[i])
+            };
+            let mut line = self.step_line(&prefix, name, typical[i], this);
             if this.is_some() {
                 let scale = WATERFALL as f32 / total;
                 let from = ((start * scale).round() as usize).max(column);
@@ -1375,18 +1502,20 @@ impl View<'_> {
             .ok()
             .and_then(|i| seconds[i].clocks.as_ref());
         // Measured in this second, and lower than in the others.
-        let slow_clock = |clock: fn(&Second) -> Option<u32>, now: Option<u32>| {
+        let slow_clock = |step: usize, clock: fn(&Second) -> Option<u32>, now: Option<u32>| {
             let all: Vec<u32> = self.session.seconds.iter().filter_map(clock).collect();
             let sum: u64 = all.iter().map(|mhz| u64::from(*mhz)).sum();
             let usual = sum.checked_div(all.len() as u64)?;
             let now = u64::from(now?);
-            (now as f32 <= usual as f32 * 0.85).then(|| (thousands(now), thousands(usual)))
+            let explains = clock_explains(typical[step], steps[step], now as u32, usual as u32);
+            (now as f32 <= usual as f32 * 0.85 && explains)
+                .then(|| (thousands(now), thousands(usual)))
         };
 
         let mut notes = [const { None }; STEPS];
         if frame.full && slow(GPU) {
             let now = clocks.and_then(|clocks| clocks.gpu_mhz);
-            notes[GPU] = match slow_clock(|s| s.clocks.as_ref()?.gpu_mhz, now) {
+            notes[GPU] = match slow_clock(GPU, |s| s.clocks.as_ref()?.gpu_mhz, now) {
                 Some((now, usual)) => {
                     Some(format!("the GPU ran at {now} MHz, usually at {usual} MHz"))
                 }
@@ -1397,8 +1526,13 @@ impl View<'_> {
             if !frame.full || !slow(step) {
                 continue;
             }
+            let held = self.session.held_in(frame, step, typical);
+            if let Some(held) = held.filter(|held| held.why != Why::Worked) {
+                notes[step] = Some(held_text(&held, ""));
+                continue;
+            }
             let now = clocks.and_then(|clocks| clocks.cpu_mhz);
-            notes[step] = match slow_clock(|s| s.clocks.as_ref()?.cpu_mhz, now) {
+            notes[step] = match slow_clock(step, |s| s.clocks.as_ref()?.cpu_mhz, now) {
                 Some((now, usual)) => {
                     Some(format!("the CPU ran at {now} MHz, usually at {usual} MHz"))
                 }
@@ -1416,8 +1550,11 @@ impl View<'_> {
             notes[RENDERS] = Some("niri drew the screen itself, no direct scanout".to_owned());
         }
         if steps[WAITS_FOR_SCREEN] > refresh && slow(WAITS_FOR_SCREEN) {
-            notes[WAITS_FOR_SCREEN] =
-                Some("the display showed it late, although niri was in time".to_owned());
+            let note = match self.session.without_niri {
+                Some(_) => "the desktop or the display showed it late",
+                None => "the display showed it late, although niri was in time",
+            };
+            notes[WAITS_FOR_SCREEN] = Some(note.to_owned());
         }
         notes
     }
@@ -1546,19 +1683,21 @@ impl View<'_> {
             line.push(label, DIM);
         }
         lines.push(line);
-        let mut line = Line::plain(format!("{:>12} │", "composited"));
-        for frame in &cells {
-            match frame {
-                Some(frame) if !frame.direct_scanout => line.push("█", color(Color::Warn)),
-                Some(_) => line.push("·", DIM),
-                None => line.push(" ", PLAIN),
+        if session.without_niri.is_none() {
+            let mut line = Line::plain(format!("{:>12} │", "composited"));
+            for frame in &cells {
+                match frame {
+                    Some(frame) if !frame.direct_scanout => line.push("█", color(Color::Warn)),
+                    Some(_) => line.push("·", DIM),
+                    None => line.push(" ", PLAIN),
+                }
             }
+            let label = "  · direct scanout";
+            if line.width() + label.len() <= self.width {
+                line.push(label, DIM);
+            }
+            lines.push(line);
         }
-        let label = "  · direct scanout";
-        if line.width() + label.len() <= self.width {
-            line.push(label, DIM);
-        }
-        lines.push(line);
 
         let mut line = Line::new();
         for (column, time) in marks {
@@ -1600,6 +1739,19 @@ impl View<'_> {
         lines
     }
 
+    /// The frame rate as niri sees it, and which limit of osu! it fits.
+    fn frame_rate(&self) -> Option<String> {
+        let rate = self.session.frame_rate()?;
+        let mut text = format!("typically {rate:.0} fps");
+        let times = rate * self.session.output.refresh() / 1000.;
+        if self.session.is_osu()
+            && let Some(limit) = [2., 4., 8.].iter().find(|n| (times / *n - 1.).abs() < 0.01)
+        {
+            text += &format!(", {limit}× the refresh rate");
+        }
+        Some(text)
+    }
+
     fn settings(&self) -> Vec<Line> {
         let session = self.session;
         let output = &session.output;
@@ -1613,20 +1765,32 @@ impl View<'_> {
             if let Some(delay) = clocks.and_then(|clocks| clocks.click_delay_ms) {
                 parts.push(format!("Key delay {delay:.2} ms"));
             }
-            if session.full() {
-                if !parts.is_empty() {
-                    items.push(("osu!", parts.join(", "), false));
-                }
-            } else {
-                let text = "turn on Frame log in osu-perf to see the steps of osu!";
-                items.push(("osu!", text.to_owned(), true));
+            if session.made_per_second().is_none() {
+                parts.splice(0..0, self.frame_rate());
             }
+            if !parts.is_empty() {
+                items.push(("osu!", parts.join(", "), false));
+            }
+            if !session.full() && session.has_frames() {
+                let text = "unknown: only the patched osu! tells them, with Frame log on";
+                items.push(("steps", text.to_owned(), true));
+            }
+        } else if let Some(rate) = self.frame_rate() {
+            items.push(("game", rate, false));
         }
-        let mode = if output.adaptive { "adaptive" } else { "fixed" };
-        let headroom = output.headroom_us as f32 / 1000.;
         let start = match output.budget_us {
             Some(us) => format!("starts {:.2} ms before the VBlank", us as f32 / 1000.),
             None => "starts right after the VBlank".to_owned(),
+        };
+        let mode = if output.adaptive {
+            format!(
+                "adaptive, headroom {:.2} ms",
+                output.headroom_us as f32 / 1000.
+            )
+        } else if output.budget_us.is_some() {
+            "fixed".to_owned()
+        } else {
+            "max-render-time is off".to_owned()
         };
         let summary = match session.summary.frames {
             0 => &session.outside,
@@ -1636,11 +1800,20 @@ impl View<'_> {
             0 => "all frames direct scanout".to_owned(),
             drawn => format!("{} composited", plural(drawn, "frame")),
         };
-        items.push((
-            "niri",
-            format!("{mode}, headroom {headroom:.2} ms, {start}, {scanout}"),
-            false,
-        ));
+        items.push(match &session.without_niri {
+            None => (
+                "niri",
+                format!("{mode}, {start}, {scanout}"),
+                session.drawn_too_early().is_some(),
+            ),
+            Some(game) => {
+                let place = desktop(game);
+                let text = format!(
+                    "{place} does not tell what it does with each frame, only the patched niri does"
+                );
+                ("desktop", text, false)
+            }
+        });
         let now = session.latest_clocks();
         let temperatures = [
             (
@@ -1914,6 +2087,25 @@ fn hot(temperature: Option<u32>) -> String {
     hot.map_or(String::new(), |hot| format!(", and got {hot} °C hot"))
 }
 
+/// What a thread did instead of its work.
+fn held_text(held: &Held, up_to: &str) -> String {
+    let (thread, ms) = (held.thread(), held.ms);
+    match held.why {
+        Why::Waited => format!("the {thread} thread waited {up_to}{ms:.2} ms for a CPU"),
+        Why::Collected => format!(".NET paused osu! for {up_to}{ms:.2} ms"),
+        Why::Slept => {
+            format!("the {thread} thread slept {up_to}{ms:.2} ms, probably for a lock or a driver")
+        }
+        Why::Worked => format!("the {thread} thread worked for {up_to}{ms:.2} ms"),
+    }
+}
+
+/// Whether the lower clock accounts for most of the time which a step took longer than usual.
+fn clock_explains(usual: f32, slow: f32, late_mhz: u32, good_mhz: u32) -> bool {
+    let slower = usual * good_mhz as f32 / late_mhz.max(1) as f32;
+    slower - usual >= (slow - usual) / 2.
+}
+
 fn freeze_reason(frame: &Frame) -> String {
     let steps = frame.steps();
     let gap = frame.gap as f32 / 1000.;
@@ -1925,7 +2117,9 @@ fn freeze_reason(frame: &Frame) -> String {
         ];
         for (step, text) in slow {
             if steps[step] > gap * 0.5 {
-                return format!("{text} {:.0} ms", steps[step]);
+                let held = frame.held.filter(|held| held.why != Why::Worked);
+                let held = held.map(|held| format!(", {}", held_text(&held, "")));
+                return format!("{text} {:.0} ms{}", steps[step], held.unwrap_or_default());
             }
         }
         return "reason unknown: no step was slow".to_owned();
@@ -1974,6 +2168,16 @@ pub fn thousands(number: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+/// The name of the desktop in a sentence.
+fn desktop(game: &Game) -> String {
+    let name = match game.desktop.as_str() {
+        "" => "this desktop",
+        name => name,
+    };
+    let x11 = if game.x11 { " on X11" } else { "" };
+    format!("{name}{x11}")
 }
 
 fn help() -> Vec<Line> {

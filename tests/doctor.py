@@ -168,7 +168,13 @@ class DoctorTest(unittest.TestCase):
     def test_preemption(self):
         lazy = kernel_config("CONFIG_HZ=250\nCONFIG_PREEMPT_LAZY=y\n")
         self.check({**SYSTEM, **lazy}, "Preemption", "info", "4 ms at CONFIG_HZ=250", "use a kernel built with")
-        self.check({**SYSTEM, "/proc/cmdline": "quiet preempt=none"}, "Preemption", "warn", "boot with preempt=full")
+        self.check(
+            {**SYSTEM, "/proc/cmdline": "quiet preempt=none"},
+            "Preemption",
+            "warn",
+            "echo full | sudo tee",
+            "boot with preempt=full",
+        )
         self.check({**SYSTEM, "/sys/kernel/debug/sched/preempt": "none (voluntary) full"}, "Preemption", "info")
         self.check({}, "Preemption", "info", "no /proc/config.gz")
 

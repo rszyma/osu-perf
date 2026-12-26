@@ -497,7 +497,11 @@ def preemption(facts):
     hz = config.get("CONFIG_HZ")
     tick = f"a tick ({1000 // int(hz)} ms at CONFIG_HZ={hz})" if hz else "a tick"
     if config.get("CONFIG_PREEMPT_DYNAMIC") == "y":
-        fix = "boot with preempt=full"
+        fix = (
+            "to try it until the next reboot: echo full | sudo tee /sys/kernel/debug/sched/preempt\n"
+            "(only root can read the current mode, so this check does not notice it)\n"
+            "to keep it: boot with preempt=full"
+        )
     else:
         fix = "use a kernel built with CONFIG_PREEMPT=y, or with CONFIG_PREEMPT_DYNAMIC=y and boot with preempt=full"
     if mode in ("full", "rt"):
@@ -1140,7 +1144,7 @@ LIVE_TIPS = [
     (
         "Compositor",
         "whether osu is shown directly (direct scanout), without the compositor drawing it first",
-        "`osu-perf doctor --live` counts it for each frame on niri",
+        "`osu-perf doctor --live` counts it for each frame in the patched niri",
     ),
     (
         "Hit sounds",

@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::input::{
-    Check, Clocks, Input, LateFrame, NiriFrame, NiriOutput, OsuFrame, OsuLine, SoundBuffer,
+    Check, Clocks, Game, Input, LateFrame, NiriFrame, NiriOutput, OsuFrame, OsuLine, SoundBuffer,
+    Suspect,
 };
 use crate::view::{plural, thousands};
 
@@ -32,6 +33,8 @@ const FREEZE: u64 = 50_000;
 const LONGEST_FREEZE: u64 = 5 * SECOND;
 /// Other apps draw nothing when nothing changes.
 const LONGEST_FREEZE_OF_APPS: u64 = SECOND / 4;
+/// A finished frame which waits longer than this belongs to a window which was not visible.
+const HIDDEN: u64 = SECOND / 4;
 /// Width of the bins of the latency histograms.
 const BIN_US: u32 = 50;
 
@@ -44,19 +47,28 @@ pub enum Cause {
     Game,
     Niri,
     Display,
+    /// A thread of the game was ready to run, but something else had the CPU.
+    Waited,
+    /// .NET paused the game to clean up its memory.
+    Collected,
+    /// A thread of the game slept in the middle of its work.
+    Blocked,
     /// The frame was finished too late for its refresh, so a newer one replaced it.
     Missed,
     Unknown,
 }
 
 impl Cause {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Freeze,
         Self::Gpu,
         Self::Cpu,
         Self::Game,
         Self::Niri,
         Self::Display,
+        Self::Waited,
+        Self::Collected,
+        Self::Blocked,
         Self::Missed,
         Self::Unknown,
     ];
@@ -69,6 +81,9 @@ impl Cause {
             Self::Game => "Slow game",
             Self::Niri => "Niri too slow",
             Self::Display => "Display late",
+            Self::Waited => "Waited for CPU",
+            Self::Collected => "Memory cleanup",
+            Self::Blocked => "Blocked",
             Self::Missed => "Just too late",
             Self::Unknown => "Unknown",
         }
@@ -102,12 +117,95 @@ impl LateReason {
     }
 }
 
+/// What a thread did in the time which a step took longer than normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Worked,
+    Waited,
+    Collected,
+    Slept,
+}
+
+/// Why a step of the game took longer than normal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    pub why: Why,
+    /// `UPDATES` for the update thread, or `DRAWS` for the draw thread.
+    pub step: usize,
+    /// How long the thread did that, in milliseconds.
+    pub ms: f32,
+}
+
+impl Held {
+    /// None if the thread worked, as the CPU can be slow then.
+    fn cause(self) -> Option<Cause> {
+        match self.why {
+            Why::Worked => None,
+            Why::Waited => Some(Cause::Waited),
+            Why::Collected => Some(Cause::Collected),
+            Why::Slept => Some(Cause::Blocked),
+        }
+    }
+
+    pub fn thread(self) -> &'static str {
+        if self.step == UPDATES {
+            "update"
+        } else {
+            "draw"
+        }
+    }
+}
+
+/// What a thread did during a step, in milliseconds. It slept for the rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Usage {
+    cpu: f32,
+    waited: f32,
+    collected: f32,
+}
+
+impl Usage {
+    fn new(cpu: Option<u64>, waited: Option<u64>, collected: Option<u64>) -> Option<Self> {
+        let ms = |ns: u64| ns as f32 / 1e6;
+        Some(Self {
+            cpu: ms(cpu?),
+            waited: ms(waited?),
+            collected: ms(collected?),
+        })
+    }
+
+    /// `took` and `normal` are the time of the step now and normally, and `normal_cpu` is how long the
+    /// thread runs in it normally.
+    fn held(self, step: usize, took: f32, normal: f32, normal_cpu: f32) -> Option<Held> {
+        let extra = took - normal;
+        if extra <= 0. {
+            return None;
+        }
+        // The thread which cleans up runs meanwhile, and the others sleep.
+        let (why, ms) = if self.collected >= extra / 2. {
+            (Why::Collected, self.collected)
+        } else if self.waited >= extra / 2. {
+            (Why::Waited, self.waited)
+        } else {
+            let slept = (took - self.cpu - self.waited).max(0.);
+            if slept - (normal - normal_cpu) > self.cpu - normal_cpu {
+                (Why::Slept, slept)
+            } else {
+                (Why::Worked, self.cpu)
+            }
+        };
+        Some(Held { why, step, ms })
+    }
+}
+
 /// The frame which missed its refresh, so that the frame before stayed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Late {
     pub reason: LateReason,
     /// How much later than planned it was finished, in microseconds.
     pub by: u32,
+    /// Why its slow step was slow, if osu! tells.
+    held: Option<Held>,
 }
 
 /// A frame of the game which was shown.
@@ -135,6 +233,10 @@ pub struct Frame {
     missed: bool,
     /// That frame, if osu! tells about it.
     pub late: Option<Late>,
+    /// What its update thread and its draw thread did.
+    usage: [Option<Usage>; 2],
+    /// Why its slowest step was slow, or the one of the frame which missed its refresh.
+    pub held: Option<Held>,
     /// Whether the game was in a map and had the focus. Always true if it does not tell.
     pub in_map: bool,
     /// How long before `shown` niri was done, in microseconds. The GPU can finish after that.
@@ -183,6 +285,13 @@ impl Frame {
             full: known.is_some(),
             missed: false,
             late: None,
+            usage: osu.map_or([None; 2], |osu| {
+                [
+                    Usage::new(osu.update_cpu, osu.update_wait, osu.update_gc),
+                    Usage::new(osu.draw_cpu, osu.draw_wait, osu.draw_gc),
+                ]
+            }),
+            held: None,
             in_map: true,
             left: niri.shown_us.saturating_sub(niri.queued_us) as u32,
             starts,
@@ -379,6 +488,9 @@ impl Summary {
             Cause::Gpu => steps[GPU],
             Cause::Cpu => steps[UPDATES].max(steps[DRAWS]),
             Cause::Niri => steps[RENDERS],
+            Cause::Waited | Cause::Collected | Cause::Blocked => {
+                frame.held.map_or(0., |held| held.ms)
+            }
             _ => frame.gap as f32 / 1000.,
         };
         let summary = &mut self.causes[cause as usize];
@@ -511,6 +623,8 @@ pub struct SoundReport {
 pub struct Output {
     pub name: String,
     pub refresh_us: u32,
+    /// Whether the refresh is only a guess from the times of the frames.
+    pub guessed: bool,
     pub vrr: bool,
     pub adaptive: bool,
     pub budget_us: Option<u64>,
@@ -522,6 +636,7 @@ impl Output {
         Self {
             name: name.to_owned(),
             refresh_us: niri.refresh_interval_us.unwrap_or(16_667) as u32,
+            guessed: false,
             vrr: niri.vrr && !niri.vrr_fixed,
             adaptive: niri.adaptive,
             budget_us: niri.budget_us,
@@ -593,6 +708,8 @@ pub struct Session {
     interruptions: VecDeque<u64>,
     commits: Option<(u64, u64)>,
     commit_rate: f32,
+    /// How many frames per second the game gave to niri, in each second with the focus.
+    commit_rates: Vec<u32>,
     /// The number of the last frame of each output.
     last_numbers: HashMap<String, u64>,
 
@@ -617,6 +734,9 @@ pub struct Session {
     pub outside_seconds: Vec<Second>,
     pub typical: Typical,
     pub ready_typical: Typical,
+    /// How long the update and the draw thread ran in the frames which were not late: the sum in
+    /// milliseconds, and the number of frames.
+    ran: [(f64, u32); 2],
     full_frames: u32,
     outside_full_frames: u32,
     /// How many of the frames in maps each refresh rate showed, by the refresh in microseconds.
@@ -634,10 +754,16 @@ pub struct Session {
     pub missing: u64,
     /// The hit sounds which osu! played, and in ms how long each is silent and until it is loud.
     pub hit_sounds: BTreeMap<String, (f32, f32)>,
+    /// When the newest frame was shown which was late because a thread waited for a CPU.
+    pub newest_wait: u64,
+    /// What had long turns on a CPU when the game waited for one, the longest first.
+    pub suspects: Vec<Suspect>,
     /// What the doctor found. `results` also has what the panel measured.
     pub checks: Vec<Check>,
     /// Whether niri sends the frames at all.
     pub niri_too_old: bool,
+    /// Where the game runs, if no niri tells about its frames. They then come from osu!'s log.
+    pub without_niri: Option<Game>,
     /// The session before the game was started again.
     pub ended: Option<Box<Session>>,
 }
@@ -648,6 +774,11 @@ impl Session {
             only_app,
             ..Self::default()
         }
+    }
+
+    /// Whether osu! writes its log, and whether that has times of frames.
+    pub fn log(&self) -> (bool, bool) {
+        (self.osu_until > 0, self.osu_until > 1)
     }
 
     pub fn is_osu(&self) -> bool {
@@ -694,6 +825,34 @@ impl Session {
         (time > 0).then(|| frames as f32 * 1e6 / time as f32)
     }
 
+    /// How many frames per second the game typically gave to niri. Each game has them, not only the
+    /// patched osu!.
+    pub fn frame_rate(&self) -> Option<f32> {
+        let mut rates = self.commit_rates.clone();
+        rates.sort_unstable();
+        rates.get(rates.len() / 2).map(|rate| *rate as f32)
+    }
+
+    /// Whether nothing tells when the game is in a map, so that menus and loading count too.
+    pub fn counts_menus(&self) -> bool {
+        self.is_osu() && self.in_map.is_empty()
+    }
+
+    /// How long a finished frame typically waits for the screen because niri does not draw late, in
+    /// milliseconds. None if it does, or if that costs little.
+    pub fn drawn_too_early(&self) -> Option<f32> {
+        let output = &self.output;
+        if self.without_niri.is_some() {
+            return None;
+        }
+        // With VRR, the screen waits for the frame instead.
+        if output.adaptive || output.budget_us.is_some() || output.vrr {
+            return None;
+        }
+        let waits = self.typical_steps()?[WAITS_FOR_SCREEN];
+        (waits > output.refresh() / 2.).then_some(waits)
+    }
+
     pub fn check(&self, name: &str) -> Option<&Check> {
         self.checks.iter().find(|check| check.name == name)
     }
@@ -721,6 +880,9 @@ impl Session {
     }
 
     fn check_scanout(&self) -> Option<Check> {
+        if self.without_niri.is_some() {
+            return None;
+        }
         let (summary, place) = match (self.summary.frames, self.outside.frames) {
             (0, 0) => return None,
             (0, _) => (&self.outside, " outside of maps"),
@@ -815,6 +977,11 @@ impl Session {
     /// Whether the game showed any, in a map or outside of them.
     pub fn has_frames(&self) -> bool {
         self.summary.frames + self.outside.frames > 0
+    }
+
+    /// Whether the game ran, also if nothing tells about its frames.
+    pub fn has_played(&self) -> bool {
+        self.has_frames() || self.without_niri.is_some() && self.app.is_some()
     }
 
     /// How the sound card played, in maps and outside of them.
@@ -973,6 +1140,7 @@ impl Session {
                 self.hit_sounds.clear();
             }
             Input::Osu(line) => self.add_osu(line),
+            Input::Game(game) => self.add_game(game),
             Input::Clocks(clocks) => {
                 if let Some(sound) = &clocks.sound {
                     self.add_sound(sound);
@@ -994,6 +1162,7 @@ impl Session {
                 }
             }
             Input::Doctor(checks) => self.checks = checks,
+            Input::Suspects(suspects) => self.suspects = suspects,
         }
         self.finish_seconds(false);
     }
@@ -1001,6 +1170,99 @@ impl Session {
     /// Uses also what still waits for more input.
     pub fn finish(&mut self) {
         self.finish_seconds(true);
+    }
+
+    fn add_game(&mut self, game: Game) {
+        // osu! writes a line each second, also without the focus.
+        const SILENT: u64 = 5 * SECOND;
+        self.wall = WallClock {
+            monotonic_us: game.monotonic_us,
+            unix_us: game.unix_us,
+        };
+        if let Some(pid) = game.pid {
+            self.pick_window(pid.into(), "osu!");
+        }
+        // The log tells more about the focus. Without it, nothing does.
+        let logs = self.log().1 && game.monotonic_us < self.osu_until + SILENT;
+        self.focused = game.pid.is_some() && (self.focused || !logs);
+        self.without_niri = Some(game);
+    }
+
+    /// Takes the frames from osu!'s log. What the compositor did with them is not known, so all their
+    /// time after the GPU is one step.
+    fn add_frames_of_log(&mut self, line: &OsuLine) {
+        let time = line.time / 1000;
+        // osu! does not log frames without the focus.
+        self.focused = line.made > 0;
+        if !self.focused {
+            self.interruptions.push_back(time);
+        }
+        self.commit_rate = match time.saturating_sub(self.osu_until) {
+            0 => 0.,
+            length => line.made as f32 * 1e6 / length as f32,
+        };
+
+        let shown: Vec<u64> = line.frames.iter().filter_map(|frame| frame.shown).collect();
+        let mut gaps: Vec<u64> = shown
+            .windows(2)
+            .map(|pair| pair[1].saturating_sub(pair[0]) / 1000)
+            .collect();
+        gaps.sort_unstable();
+        let before = u64::from(self.output.refresh_us);
+        self.output.guessed = match line.refresh {
+            Some(refresh) => refresh == 0,
+            // Also when no frame was shown.
+            None => before == 0 || self.output.guessed,
+        };
+        self.output.vrr = line.refresh == Some(0) || line.refresh.is_none() && self.output.vrr;
+        let refresh = match line.refresh {
+            Some(refresh @ 1..) => refresh / 1000,
+            // Slow frames stay for more than one refresh, so a longer gap is no longer refresh.
+            _ if gaps.len() >= 10 => match gaps[gaps.len() / 2] {
+                gap if before > 0 => gap.min(before),
+                gap => gap,
+            },
+            _ if before > 0 => before,
+            _ => gaps.first().copied().unwrap_or(16_667),
+        };
+        // The times are not exact, but it is still the same rate.
+        if refresh.abs_diff(before) * 50 > before {
+            self.output.refresh_us = refresh.max(1) as u32;
+        }
+
+        for frame in &line.frames {
+            let (Some(shown), Some(swap)) = (frame.shown, frame.swap) else {
+                continue;
+            };
+            let shown = shown / 1000;
+            if shown <= self.niri_until.saturating_sub(5 * SECOND) {
+                continue;
+            }
+            let ready = (frame.gpu.unwrap_or(swap) / 1000).min(shown);
+            // No desktop keeps a finished frame that long, unless the window is hidden.
+            if shown - ready > HIDDEN {
+                self.interruptions.push_back(shown - 1);
+            }
+            self.waiting.push_back(Waiting {
+                niri: NiriFrame {
+                    number: 0,
+                    window_id: self.window,
+                    ready_us: Some(ready),
+                    started_us: ready,
+                    queued_us: ready,
+                    shown_us: shown,
+                    direct_scanout: true,
+                },
+                ready,
+                refresh_us: self.output.refresh_us,
+                vrr: self.output.vrr,
+            });
+        }
+        self.niri_until = time;
+        self.interruptions.make_contiguous().sort_unstable();
+        while self.interruptions.len() > 8192 {
+            self.interruptions.pop_front();
+        }
     }
 
     fn add_niri(&mut self, outputs: &BTreeMap<String, NiriOutput>) {
@@ -1029,7 +1291,12 @@ impl Session {
             && any.monotonic_us > time
         {
             let new = any.content_commits.saturating_sub(commits);
-            self.commit_rate = new as f32 * 1e6 / (any.monotonic_us - time) as f32;
+            let length = any.monotonic_us - time;
+            self.commit_rate = new as f32 * 1e6 / length as f32;
+            let whole = self.focused && !self.was_interrupted(time, any.monotonic_us);
+            if whole && length < 2 * SECOND && self.is_in_map(any.monotonic_us) {
+                self.commit_rates.push(self.commit_rate.round() as u32);
+            }
         }
         self.commits = Some((any.monotonic_us, any.content_commits));
 
@@ -1135,6 +1402,7 @@ impl Session {
                 clocks: std::mem::take(&mut old.clocks),
                 hit_sounds: std::mem::take(&mut old.hit_sounds),
                 checks: std::mem::take(&mut old.checks),
+                without_niri: old.without_niri.clone(),
                 ended: Some(Box::new(old)),
                 ..Self::default()
             };
@@ -1159,6 +1427,9 @@ impl Session {
                 let in_map = matches!(state.state.as_str(), "playing" | "replay");
                 self.in_map.push_back((since, in_map));
             }
+        }
+        if self.without_niri.is_some() && self.window.is_some() {
+            self.add_frames_of_log(&line);
         }
         if self.osu_until > 1 && time > self.osu_until && self.focused && self.is_in_map(time) {
             self.made.0 += u64::from(line.made);
@@ -1254,8 +1525,11 @@ impl Session {
         let ready = us(late.gpu);
         let by = ready.unwrap_or(swap).saturating_sub(target) as u32;
         if by == 0 && ready.is_some() {
-            let reason = LateReason::Plan;
-            return Some(Late { reason, by });
+            return Some(Late {
+                reason: LateReason::Plan,
+                by,
+                held: None,
+            });
         }
         let (reason, _) = [
             (LateReason::Start, took(planned, draw)),
@@ -1268,7 +1542,51 @@ impl Session {
         ]
         .into_iter()
         .max_by(|(_, a), (_, b)| a.total_cmp(b))?;
-        Some(Late { reason, by })
+        let held = match reason {
+            LateReason::Start => late.start_wait.and_then(|waited| {
+                let ms = waited as f32 / 1e6;
+                (ms * 1000. >= took(planned, draw) / 2.).then_some(Held {
+                    why: Why::Waited,
+                    step: DRAWS,
+                    ms,
+                })
+            }),
+            LateReason::Update => {
+                let update = us(late.update).zip(us(late.update_end));
+                let took = update.map(|(start, end)| took(start, end) / 1000.);
+                let usage = Usage::new(late.update_cpu, late.update_wait, late.update_gc);
+                self.held(UPDATES, usage, took.unwrap_or(0.), normal)
+            }
+            LateReason::Cpu => {
+                let usage = Usage::new(late.draw_cpu, late.draw_wait, late.draw_gc);
+                self.held(DRAWS, usage, took(began, swap) / 1000., normal)
+            }
+            LateReason::Gpu | LateReason::Plan => None,
+        };
+        Some(Late { reason, by, held })
+    }
+
+    /// Why a step of the update or the draw thread took so long, if it took longer than normal.
+    fn held(
+        &self,
+        step: usize,
+        usage: Option<Usage>,
+        took: f32,
+        normal: &[f32; STEPS],
+    ) -> Option<Held> {
+        let (sum, count) = self.ran[usize::from(step == DRAWS)];
+        let normal = normal[step];
+        let ran = match count {
+            0 => normal,
+            count => ((sum / f64::from(count)) as f32).min(normal),
+        };
+        usage?.held(step, took, normal, ran)
+    }
+
+    /// The same for a frame which was shown.
+    pub fn held_in(&self, frame: &Frame, step: usize, normal: &[f32; STEPS]) -> Option<Held> {
+        let usage = frame.usage[usize::from(step == DRAWS)];
+        self.held(step, usage, frame.steps()[step], normal)
     }
 
     fn was_interrupted(&self, from: u64, to: u64) -> bool {
@@ -1378,11 +1696,42 @@ impl Session {
                 frame.lost = frame.stay - usual;
                 let shown_before = before.map_or(0, |before| before.shown);
                 frame.late = self.find_late(shown_before, frame, &normal);
-                frame.cause = Some(self.find_cause(frame, &normal));
+                let steps = frame.steps();
+                let extra = |step: usize| steps[step] - normal[step];
+                let slower = if extra(UPDATES) > extra(DRAWS) {
+                    UPDATES
+                } else {
+                    DRAWS
+                };
+                frame.held = self.held_in(frame, slower, &normal);
+                let cause = self.find_cause(frame, &normal);
+                frame.cause = Some(match cause {
+                    Cause::Cpu => frame.held.and_then(Held::cause).unwrap_or(cause),
+                    Cause::Missed => {
+                        let held = frame.late.and_then(|late| late.held);
+                        let better = held.and_then(Held::cause);
+                        if better.is_some() {
+                            frame.held = held;
+                        }
+                        better.unwrap_or(cause)
+                    }
+                    _ => cause,
+                });
+                if frame.held.is_some_and(|held| held.why == Why::Waited) {
+                    self.newest_wait = frame.shown;
+                }
             }
             before = Some(*frame);
         }
         self.last = before;
+        for frame in frames.iter().filter(|frame| frame.cause.is_none()) {
+            for (ran, usage) in self.ran.iter_mut().zip(frame.usage) {
+                if let Some(usage) = usage {
+                    ran.0 += f64::from(usage.cpu);
+                    ran.1 += 1;
+                }
+            }
+        }
 
         for frame in frames.iter_mut().filter(|frame| !frame.in_map) {
             frame.after_break = false;
@@ -1484,6 +1833,11 @@ impl Session {
         // niri takes what is ready when it starts, so many ms before the VBlank.
         let lead = ((normal[RENDERS] + normal[WAITS_FOR_SCREEN]) * 1000.) as u32;
         let ready = frame.starts[NIRI];
+        // Without niri, the normal time contains all that the frame waits, so it was as early as always.
+        let as_always = refresh + lead - (refresh / 50).min(lead);
+        if self.without_niri.is_some() && !frame.vrr && ready >= as_always {
+            return Cause::Display;
+        }
         if !frame.vrr && ready >= refresh + lead + refresh / 50 {
             let started = frame.starts[RENDERS];
             let queued = frame.starts[WAITS_FOR_SCREEN];
@@ -1618,6 +1972,10 @@ mod tests {
                 (Story::Niri, Cause::Niri),
                 (Story::Display, Cause::Display),
                 (Story::Missed, Cause::Missed),
+                (Story::Waited, Cause::Waited),
+                (Story::Collected, Cause::Collected),
+                (Story::Blocked, Cause::Blocked),
+                (Story::LateStart, Cause::Waited),
             ] {
                 let mut seconds = vec![Story::Good; 12];
                 seconds[6] = second;
@@ -1670,7 +2028,8 @@ mod tests {
         let bad = shown(&recording, fast);
         assert!(bad.contains("clocks up slowly") && bad.contains("scaling_governor"));
 
-        // The clock can also drop with good settings, for example from heat.
+        // The clock can also drop with good settings, for example from heat. But half the clock does not
+        // make an update take 35 times as long.
         let mut second = 0;
         let mut dropped = String::new();
         for line in recording.replace(slow, fast).lines() {
@@ -1685,8 +2044,76 @@ mod tests {
             dropped += &(line + "\n");
         }
         let dropped = shown(&dropped, slow);
-        assert!(dropped.contains("it ran at 2,500 MHz"), "{dropped}");
+        assert!(!dropped.contains("2,500 MHz"), "{dropped}");
+        assert!(
+            dropped.contains("usually 0.11: osu! had more to do"),
+            "{dropped}"
+        );
         assert!(!dropped.contains("scaling_governor"));
+    }
+
+    #[test]
+    fn names_who_had_the_cpu() {
+        let panel = |second: Story, more: &str| {
+            let mut seconds = vec![Story::Good; 12];
+            seconds[6] = second;
+            let mut session = play(&Simulation::default().run(&seconds));
+            if !more.is_empty() {
+                session.add(input::parse(more).unwrap().unwrap());
+            }
+            assert_eq!(
+                session.newest_wait > 0,
+                matches!(second, Story::Waited | Story::LateStart)
+            );
+            let view = view::View {
+                session: &session,
+                selection: None,
+                zoomed: false,
+                help: false,
+                doctor: None,
+                interactive: false,
+                last_latency: None,
+                width: 200,
+                height: 100,
+            };
+            let lines = view.draw();
+            let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+            lines.join("\n")
+        };
+        let expect = |text: &str, part: &str| assert!(text.contains(part), "{part}\n{text}");
+        let waited = "the update thread waited up to 4.08 ms for a CPU: ";
+        let text = panel(Story::Waited, "");
+        expect(&text, "Waited for CPU");
+        expect(
+            &text,
+            &format!("{waited}the kernel or another program had it"),
+        );
+        let suspects = r#"{"suspects":[{"name":"rtw_tx_wq","kernel":true,"turn_us":3300},{"name":"foot","kernel":false,"turn_us":410}]}"#;
+        expect(
+            &panel(Story::Waited, suspects),
+            &format!(
+                "{waited}maybe rtw_tx_wq in the kernel (3.3 ms at a time) or foot (0.4 ms at a time) had it"
+            ),
+        );
+        let wifi = r#"[{"section":"System","status":"warn","name":"Wi-Fi","detail":"x","hint":"turn it off, until the next reboot or reconnect: sudo iw dev wlan0 set power_save off\ny"}]"#;
+        let text = panel(Story::Waited, wifi);
+        expect(&text, &format!("{waited}probably the Wi-Fi driver had it"));
+        expect(
+            &text,
+            "💡 turn off Wi-Fi power saving: sudo iw dev wlan0 set power_save off",
+        );
+        expect(
+            &panel(Story::LateStart, ""),
+            "the draw thread waited up to 0.99 ms for a CPU",
+        );
+        expect(
+            &panel(Story::Collected, ""),
+            ".NET paused osu! for up to 4.08 ms",
+        );
+        expect(
+            &panel(Story::Blocked, ""),
+            "the update thread slept up to 4.08 ms, probably for a lock or a driver",
+        );
     }
 
     /// The recording as an osu! writes it which tells neither late frames nor what it does.
@@ -1727,7 +2154,17 @@ mod tests {
             (late.next().unwrap(), late.next())
         };
         let (reason, by) = (LateReason::Gpu, 1000);
-        assert_eq!(missed(&recording), (Late { reason, by }, None));
+        assert_eq!(
+            missed(&recording),
+            (
+                Late {
+                    reason,
+                    by,
+                    held: None
+                },
+                None
+            )
+        );
 
         // The same frame, but it started late, or was finished in time.
         let start = recording.find("\"late\":[{").unwrap();
@@ -2158,6 +2595,209 @@ mod tests {
             play(&simulation.run(&[Story::Good, Story::Good, Story::Good, Story::SlowGpu]));
         assert!(!session.full());
         assert_eq!(causes(&session)[0].0, Cause::Game);
+    }
+
+    fn panel(session: &Session) -> String {
+        let view = view::View {
+            session,
+            selection: None,
+            zoomed: false,
+            help: false,
+            doctor: None,
+            interactive: false,
+            last_latency: None,
+            width: 200,
+            height: 100,
+        };
+        let lines = view.draw();
+        let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+        lines.join("\n")
+    }
+
+    /// The same recording as if there was no niri. osu! tells the refresh if it is given.
+    fn without_niri(recording: &str, refresh: Option<u64>) -> String {
+        let mut lines = String::new();
+        for line in recording.lines() {
+            if let Ok(Some(Input::Niri(outputs))) = input::parse(line) {
+                let niri = outputs.values().next().unwrap();
+                let game = Game {
+                    monotonic_us: niri.monotonic_us,
+                    unix_us: niri.unix_us,
+                    pid: Some(1),
+                    desktop: "KDE".to_owned(),
+                    x11: false,
+                };
+                lines += &(game.to_line() + "\n");
+                continue;
+            }
+            let refresh = refresh.map(|refresh| format!("\"refresh\":{refresh},\"frames\""));
+            let refresh = refresh.unwrap_or("\"frames\"".to_owned());
+            lines += &(line.replacen("\"frames\"", &refresh, 1) + "\n");
+        }
+        lines
+    }
+
+    #[test]
+    fn takes_the_frames_from_the_log_without_niri() {
+        for seconds in ["mixed", "smooth", "freeze", "overloaded"] {
+            let recording = Simulation::default().run(&story(seconds));
+            let with = play(&recording);
+            for refresh in [None, Some(5_556_000)] {
+                let session = play(&without_niri(&recording, refresh));
+                assert!(session.full(), "{seconds}");
+                assert_eq!(session.summary.frames, with.summary.frames, "{seconds}");
+                assert_eq!(session.outside.frames, with.outside.frames, "{seconds}");
+                assert_eq!(session.output.guessed, refresh.is_none());
+                if seconds == "overloaded" && refresh.is_none() {
+                    // Each frame stays for two refreshes, which looks like half the refresh rate.
+                    assert!(panel(&session).contains("about 90 Hz, a guess"));
+                    continue;
+                }
+                assert_eq!(session.summary.lost, with.summary.lost, "{seconds}");
+                assert!(session.output.refresh_us.abs_diff(5556) < 60, "{seconds}");
+                assert_eq!(session.rates.len(), 1, "{seconds}");
+                let latency = |session: &Session| session.typical_latency().unwrap();
+                assert!((latency(&session) - latency(&with)).abs() < 0.01);
+
+                // Only niri can tell what it did, so all of that is the desktop or the display.
+                let of = |session: &Session, wanted: &[Cause]| {
+                    let causes = causes(session).into_iter();
+                    let causes = causes.filter(|(cause, ..)| wanted.contains(cause));
+                    causes.map(|(_, count, _)| count).sum::<u32>()
+                };
+                let late = [Cause::Niri, Cause::Display];
+                assert_eq!(of(&session, &late), of(&with, &late), "{seconds}");
+                assert_eq!(of(&session, &[Cause::Niri]), 0);
+                for cause in [Cause::Gpu, Cause::Cpu, Cause::Freeze, Cause::Unknown] {
+                    assert_eq!(of(&session, &[cause]), of(&with, &[cause]), "{seconds}");
+                }
+
+                let text = panel(&session);
+                assert!(text.contains("waits until shown"), "{text}");
+                assert!(text.contains("KDE does not tell"), "{text}");
+                for niri in ["composited", "scanout", "niri ", "max-render-time"] {
+                    let text = text.replace("only the patched niri does", "");
+                    assert!(!text.contains(niri), "{niri}:\n{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_is_no_stutter() {
+        let line = |time: u64, frames: &[(u64, u64)]| {
+            let frames: Vec<_> = frames
+                .iter()
+                .map(|(ready, shown)| {
+                    let update = ready - 2000;
+                    format!(
+                        r#"{{"update":{update}000,"update_end":{update}000,"draw":{update}000,"swap":{ready}000,"gpu":{ready}000,"shown":{shown}000}}"#
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"time\":{time}000,\"made\":60,\"refresh\":16667000,\"frames\":[{}],\"presses\":[]}}\n",
+                frames.join(",")
+            )
+        };
+        let mut lines = Game {
+            pid: Some(1),
+            ..Game::default()
+        }
+        .to_line();
+        lines.push('\n');
+        let mut shown = SECOND;
+        for second in 1..12 {
+            let mut frames = Vec::new();
+            while shown < (second + 1) * SECOND {
+                frames.push((shown - 3000, shown));
+                shown += 16_667;
+            }
+            if second == 6 {
+                // The last frame waits for the window.
+                shown += 700_000;
+                frames.push((shown - 703_000, shown));
+                shown += 16_667;
+            }
+            lines += &line((second + 1) * SECOND, &frames);
+        }
+        let session = play(&lines);
+        assert_eq!(session.summary.lost, 0);
+        assert!(session.summary.frames > 500);
+    }
+
+    #[test]
+    fn shows_the_sound_without_any_frames() {
+        let recording = Simulation::default().run(&story("smooth"));
+        let stock = without_niri(&without_late_and_states(&recording), None);
+        let stock: Vec<&str> = stock
+            .lines()
+            .filter(|line| !line.contains("\"presses\"") && !line.contains("\"version\""))
+            .collect();
+        let stock = stock.join("\n");
+        let session = play(&stock);
+        assert!(session.focused && session.has_played() && !session.has_frames());
+        assert!(session.sound_report().is_some());
+        let text = panel(&session);
+        for wanted in ["the official osu! does not tell", "sound ", "clocks "] {
+            assert!(text.contains(wanted), "{wanted}:\n{text}");
+        }
+
+        // With a log, but on X11 or without frame pacing.
+        let header = r#"{"version":1,"pid":7,"unit":"ns","monotonic":1,"unix":2}"#;
+        let text = panel(&play(&format!("{header}\n{stock}")));
+        assert!(text.contains("frame pacing must be on"), "{text}");
+        assert!(!text.contains("Frame log on"), "{text}");
+    }
+
+    /// The panel for a session where niri does not draw late, so that all frames wait for a refresh more.
+    fn panel_without_late_drawing(simulation: &Simulation, output: &str) -> String {
+        let recording = simulation.run(&story("freeze"));
+        let mut lines = String::new();
+        for line in recording.lines() {
+            let mut line = line.replace("\"adaptive\":true", "\"adaptive\":false");
+            line = line.replace("\"budget_us\":1120", output);
+            lines += &(line + "\n");
+        }
+        let mut session = play(&lines);
+        for steps in [&mut session.typical, &mut session.ready_typical] {
+            *steps = Typical::default();
+        }
+        let mut frames: Vec<Frame> = session.frames.iter().copied().collect();
+        for frame in &mut frames {
+            for start in &mut frame.starts {
+                *start += session.output.refresh_us - 100;
+            }
+        }
+        session.typical = Typical::of(&frames, true);
+        session.ready_typical = Typical::of(&frames, false);
+        panel(&session)
+    }
+
+    #[test]
+    fn tells_that_niri_draws_too_early() {
+        for log in [true, false] {
+            let simulation = Simulation {
+                log,
+                ..Simulation::default()
+            };
+            let off = panel_without_late_drawing(&simulation, "\"budget_us\":null");
+            for text in [
+                "of them are a finished frame waiting for the screen",
+                "set max-render-time \"adaptive\"",
+                "💡 max-render-time is off",
+            ] {
+                assert!(off.contains(text), "{text}:\n{off}");
+            }
+            assert!(!off.contains("headroom"), "{off}");
+            // Only the patched osu! tells when it is in a map, but niri knows each frame rate.
+            assert_eq!(off.contains("Menus and loading count too"), !log, "{off}");
+            assert_eq!(off.contains("typically "), !log, "{off}");
+
+            let fixed = panel_without_late_drawing(&simulation, "\"budget_us\":3000");
+            assert!(fixed.contains("fixed, starts 3.00 ms"), "{fixed}");
+            assert!(!fixed.contains("max-render-time"), "{fixed}");
+        }
     }
 
     #[test]

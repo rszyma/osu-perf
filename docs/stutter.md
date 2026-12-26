@@ -5,8 +5,18 @@ The tools are part of [osu-perf](../README.md), a launcher for osu!. Most checks
 
 With the [patched osu! and the patched compositor](compositor.md), you get some extra checks, because both report what they do in each frame:
 
-- The patched compositor reports when each frame reached the screen. The live view needs this, and it also works with the official osu!.
+- The patched compositor reports when each frame reached the screen, also with the official osu!.
 - The patched osu! reports its own steps, such as the game update, the drawing and the GPU. So the live view can say which step made a frame late.
+
+The live view starts on any desktop. What it can show depends on what you use:
+
+| | Official osu! | Patched osu! |
+|---|---|---|
+| Patched compositor (niri) | the latency from the finished frame to the screen, late frames, sound | everything |
+| Other Wayland desktops, such as KDE and GNOME | sound, clocks and temperatures, no latency | the latency, late frames and their causes, sound. What the desktop does with a frame is one step |
+| X11 | sound, clocks and temperatures, no latency | the same as the official osu! |
+
+On other Wayland desktops, the patched osu! needs frame pacing for this, and the desktop has to tell when it shows a frame ([`wp_presentation`](https://wayland.app/protocols/presentation-time)). We did not test it on KDE and GNOME yet.
 
 ## Find the reason
 
@@ -20,6 +30,8 @@ The doctor (`osu-perf doctor`) has more than 20 checks, and suggests a fix for m
 
 During play, the live view records each late frame, says which part was slow, such as the CPU, the GPU, or the compositor,
 and suggests what is wrong.
+With the patched osu!, it also says if a thread of the game had to wait because something else used the CPU, if .NET paused the game to clean up its memory,
+or if the thread slept, for example to wait for a driver.
 It cannot explain every stutter: some stay "unknown", and then the kernel traces of the doctor can help.
 
 | Command | What it does |

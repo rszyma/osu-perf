@@ -25,6 +25,12 @@ pub enum Second {
     Menu,
     /// The GPU takes longer than a refresh for each frame.
     Overloaded,
+    /// Some updates take long, because the thread waits for a CPU, a garbage collection or a lock.
+    Waited,
+    Collected,
+    Blocked,
+    /// One frame misses its refresh by a bit, because the draw thread waited for a CPU before it.
+    LateStart,
 }
 
 pub struct Simulation {
@@ -110,6 +116,22 @@ impl Simulation {
                 if freezes && (60..83).contains(&in_second) {
                     continue;
                 }
+                if *second == Second::LateStart && in_second == 90 {
+                    // The draw thread started 1 ms late.
+                    let (target, planned) = (start - 700, start - 700 - 1950);
+                    let _ = write!(
+                        late,
+                        "{{\"update\":{0},\"update_end\":{1},\"draw\":{2},\"swap\":{3},\"gpu\":{4},\"planned\":{0},\"target\":{5},\"vblank\":{6},\"update_cpu\":110000,\"update_wait\":0,\"update_gc\":0,\"draw_cpu\":150000,\"draw_wait\":0,\"draw_gc\":0,\"start_wait\":990000}}",
+                        planned * 1000,
+                        (planned + 110) * 1000,
+                        (planned + 1000) * 1000,
+                        (planned + 1150) * 1000,
+                        (planned + 2750) * 1000,
+                        target * 1000,
+                        vblank * 1000,
+                    );
+                    continue;
+                }
                 if *second == Second::Missed && in_second == 90 {
                     // The GPU took 1 ms longer.
                     let (target, swap) = (start - 700, start - 2300);
@@ -133,7 +155,11 @@ impl Simulation {
                 );
                 match second {
                     Second::SlowGpu if in_second % 12 == 0 => gpu = 6000 + random.up_to(500),
-                    Second::SlowCpu if in_second % 40 == 0 => update = 4200,
+                    Second::SlowCpu | Second::Waited | Second::Collected | Second::Blocked
+                        if in_second % 40 == 0 =>
+                    {
+                        update = 4200;
+                    }
                     Second::Overloaded => gpu = 6900 + random.up_to(900),
                     _ => {}
                 }
@@ -173,15 +199,24 @@ impl Simulation {
                 if unfocused {
                     continue;
                 }
+                // A slow update works for as long as the others, except in `SlowCpu`.
+                let lost = update.saturating_sub(120) * 1000;
+                let (cpu, waited, collected) = match second {
+                    Second::Waited => (update * 1000 - lost, lost, 0),
+                    Second::Collected => (update * 1000 - lost, 0, lost),
+                    Second::Blocked => (update * 1000 - lost, 0, 0),
+                    _ => (update * 1000, 0, 0),
+                };
                 let _ = write!(
                     osu,
-                    "{{\"update\":{},\"update_end\":{},\"draw\":{},\"swap\":{},\"gpu\":{},\"shown\":{},\"primary\":true}},",
+                    "{{\"update\":{},\"update_end\":{},\"draw\":{},\"swap\":{},\"gpu\":{},\"shown\":{},\"primary\":true,\"update_cpu\":{cpu},\"update_wait\":{waited},\"update_gc\":{collected},\"draw_cpu\":{},\"draw_wait\":0,\"draw_gc\":0}},",
                     started * 1000,
                     (started + update) * 1000,
                     (started + 10) * 1000,
                     swap * 1000,
                     ready * 1000,
                     shown * 1000,
+                    draw * 1000,
                 );
                 if in_second % 45 == 0 {
                     let arrived = started - 1000 - random.up_to(250);
@@ -283,6 +318,18 @@ pub fn story(name: &str) -> Vec<Second> {
         ]
         .concat(),
         "autoplay" => [good(20), vec![Unfocused; 10], good(20)].concat(),
+        "held" => [
+            good(20),
+            vec![Waited; 2],
+            good(5),
+            vec![Collected],
+            good(5),
+            vec![Blocked],
+            good(5),
+            vec![LateStart],
+            good(10),
+        ]
+        .concat(),
         "freeze" => [good(20), vec![Freeze], good(20)].concat(),
         _ => [
             good(40),

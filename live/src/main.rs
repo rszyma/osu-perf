@@ -11,9 +11,9 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::{Child, ExitCode};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +25,7 @@ use crossterm::terminal::{
 };
 use crossterm::{execute, queue, terminal};
 use session::{Frame, Session};
+use sources::Watch;
 use view::{Candles, DoctorPage, Selection, View};
 
 const USAGE: &str = "\
@@ -40,7 +41,10 @@ Start it, play, then come back to this window: it records while the game has the
   --print         print the panel once at the end, without keys
   --ready FILE    write to FILE when the panel starts, for scripts
 
-It asks niri for its frames. When niri runs as another user, it does that with sudo.
+It works on each desktop and with each osu!, but not everywhere with everything:
+  our patched niri        the way of each frame. When it runs as another user, sudo asks for a password.
+  another desktop         the patched osu! tells about its frames itself, with its frame log and on Wayland.
+                          With the official osu!, only the sound, the clocks and the settings.
 The output of `niri msg --json render-times` can also come through a pipe.";
 
 pub enum Event {
@@ -126,25 +130,24 @@ fn run(args: Args) -> Result<(), String> {
     let interactive = !args.print && io::stdout().is_terminal();
     let (events, received) = mpsc::channel();
 
-    let mut niri = Niri(None);
+    let niri = Niri::default();
     if let Some(path) = &file {
         let recording = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        sources::read_lines(recording, events.clone());
+        sources::read_recording(recording, events.clone());
     } else if !io::stdin().is_terminal() {
         sources::read_lines(io::stdin(), events.clone());
     } else {
-        let mut child = sources::start_niri().map_err(|e| format!("cannot run niri: {e}"))?;
-        let output = child.stdout.take().expect("stdout is a pipe");
-        niri.0 = Some(child);
-        sources::read_lines(output, events.clone());
+        sources::follow_frames(niri.0.clone(), events.clone());
     }
 
     let focused = Arc::new(AtomicBool::new(false));
+    let (watch, watched) = mpsc::channel();
     if live {
         if let Some(path) = args.osu_log.or_else(default_osu_log) {
             sources::follow_osu(path, events.clone());
         }
         sources::sample_clocks(focused.clone(), events.clone());
+        sources::find_suspects(watched, events.clone());
     } else if let Some(path) = args.osu_log {
         let log = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         for line in io::read_to_string(log).unwrap_or_default().lines() {
@@ -175,6 +178,8 @@ fn run(args: Args) -> Result<(), String> {
         live,
         interactive,
         focused,
+        watch,
+        newest_wait: 0,
         record,
         checked: false,
         bad_lines: 0,
@@ -261,11 +266,12 @@ fn save_sound(session: &Session) {
 }
 
 /// Stops `niri msg` at the end.
-struct Niri(Option<Child>);
+#[derive(Default)]
+struct Niri(Arc<Mutex<Option<Child>>>);
 
 impl Drop for Niri {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
+        if let Some(child) = &mut *self.0.lock().unwrap() {
             // sudo runs as root. Its niri stops at its next line, as nobody reads it.
             if child.kill().is_ok() {
                 let _ = child.wait();
@@ -312,6 +318,9 @@ struct Loop {
     live: bool,
     interactive: bool,
     focused: Arc<AtomicBool>,
+    /// To the search for what had the CPU.
+    watch: mpsc::Sender<Watch>,
+    newest_wait: u64,
     record: Option<File>,
     /// Whether the doctor ran since the game started.
     checked: bool,
@@ -416,6 +425,13 @@ impl Loop {
         }
         let focused = app.session.focused;
         let was_focused = self.focused.swap(focused, Ordering::Relaxed);
+        if focused != was_focused {
+            let _ = self.watch.send(Watch::Focused(focused));
+        }
+        if app.session.newest_wait > self.newest_wait {
+            let _ = self.watch.send(Watch::Waited(app.session.newest_wait));
+        }
+        self.newest_wait = app.session.newest_wait;
         let ended = app.session.ended.take();
         if ended.is_some() || (focused && !was_focused) {
             app.selection = None;
@@ -433,7 +449,7 @@ impl Loop {
         if self.live && was_focused && !focused {
             save_sound(&app.session);
         }
-        if self.live && !focused && !self.checked && app.session.has_frames() {
+        if self.live && !focused && !self.checked && app.session.has_played() {
             self.checked = true;
             app.run_doctor(events);
         }

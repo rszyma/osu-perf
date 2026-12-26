@@ -1,23 +1,24 @@
 //! Threads which send the lines of each source.
 
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::Event;
-use crate::input::{Clocks, SoundBuffer};
+use crate::input::{self, Clocks, Game, Input, SoundBuffer, Suspect, SuspectsLine};
 
 /// Starts `niri msg`, which prints a line per second. Its errors come as lines too.
 ///
 /// When niri runs as another user, only that user can open its socket, so sudo asks for a password.
-pub fn start_niri() -> io::Result<Child> {
+fn start_niri() -> io::Result<Child> {
     let mut command = if std::env::var_os("NIRI_SOCKET").is_some() {
         let mut command = Command::new("sh");
         command.args(["-c", "exec niri msg --json render-times 2>&1"]);
@@ -39,6 +40,99 @@ pub fn start_niri() -> io::Result<Child> {
         command
     };
     command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn()
+}
+
+/// Sends the lines of niri. If there is none, or if it does not tell about its frames, follows the game
+/// itself: the panel then takes the frames from osu!'s log.
+pub fn follow_frames(child: Arc<Mutex<Option<Child>>>, events: Sender<Event>) {
+    thread::spawn(move || {
+        let mut good = false;
+        if let Ok(mut niri) = start_niri() {
+            let output = niri.stdout.take().expect("stdout is a pipe");
+            *child.lock().unwrap() = Some(niri);
+            for line in BufReader::new(output).split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if !good {
+                    match input::parse(&line) {
+                        Ok(Some(Input::Niri(outputs))) if outputs.is_empty() => continue,
+                        Ok(Some(Input::Niri(outputs))) => {
+                            good = outputs.values().any(|output| output.monotonic_us > 0);
+                            if !good {
+                                break;
+                            }
+                        }
+                        // Such as an error, as other versions of niri do not know the command.
+                        _ => {
+                            eprintln!("{line}");
+                            continue;
+                        }
+                    }
+                }
+                if events.send(Event::Line(line)).is_err() {
+                    return;
+                }
+            }
+            if !good && let Some(mut niri) = child.lock().unwrap().take() {
+                let _ = niri.kill();
+                let _ = niri.wait();
+            }
+        }
+        if good {
+            let _ = events.send(Event::End);
+        } else {
+            follow_game(&events);
+        }
+    });
+}
+
+fn follow_game(events: &Sender<Event>) {
+    let variable = |name| std::env::var(name).unwrap_or_default();
+    // Such as ubuntu:GNOME.
+    let desktop = variable("XDG_CURRENT_DESKTOP");
+    let desktop = desktop.rsplit(':').next().unwrap_or_default().to_owned();
+    let x11 = variable("WAYLAND_DISPLAY").is_empty() && !variable("DISPLAY").is_empty();
+    let mut last = None;
+    let mut pid = None;
+    loop {
+        pid = pid.filter(|pid| is_osu(*pid)).or_else(find_osu);
+        // Without the game, one line is enough.
+        if pid.is_some() || last != Some(pid) {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let game = Game {
+                monotonic_us: monotonic_us(),
+                unix_us: now.map_or(0, |now| now.as_micros() as u64),
+                pid,
+                desktop: desktop.clone(),
+                x11,
+            };
+            if events.send(Event::Line(game.to_line())).is_err() {
+                return;
+            }
+        }
+        last = Some(pid);
+        thread::sleep(Duration::from_secs(if pid.is_some() { 1 } else { 2 }));
+    }
+}
+
+/// Sends the lines of a recording. A frame log alone gets the line which tells that there is no niri.
+pub fn read_recording(recording: File, events: Sender<Event>) {
+    let mut recording = BufReader::new(recording);
+    let mut lines = Vec::new();
+    for line in recording.by_ref().lines().take(50) {
+        let Ok(line) = line else { break };
+        lines.push(line);
+    }
+    let of_log =
+        |line: &String| line.starts_with("{\"version\":") || line.starts_with("{\"time\":");
+    if lines.iter().all(of_log)
+        && let Some(game) = lines.first().and_then(|line| Game::from_header(line))
+    {
+        lines.insert(0, game.to_line());
+    }
+    let mut start = lines.join("\n");
+    start.push('\n');
+    read_lines(io::Cursor::new(start).chain(recording), events);
 }
 
 /// The user of a running niri.
@@ -92,11 +186,19 @@ pub fn follow_osu(path: PathBuf, events: Sender<Event>) {
     });
 }
 
-/// The complete lines after `position`. The first time, only the ones of the last seconds.
+/// The complete lines after `position`. The first time, only the ones of the last seconds, and none if
+/// osu! does not write the file now: it can be from a session before, and this osu! may not write one.
 fn read_new(path: &Path, position: &mut Option<u64>) -> io::Result<Vec<String>> {
     const RECENT: u64 = 200_000;
+    // osu! writes a line about every second.
+    const OLD: Duration = Duration::from_secs(5);
     let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    let len = metadata.len();
+    if position.is_none() && metadata.modified()?.elapsed().is_ok_and(|age| age > OLD) {
+        *position = Some(len);
+        return Ok(Vec::new());
+    }
     let mut in_line = false;
     let start = match *position {
         Some(position) if position <= len => position,
@@ -155,6 +257,136 @@ pub fn sample_clocks(focused: Arc<AtomicBool>, events: Sender<Event>) {
             }
         }
     });
+}
+
+/// Tells the search for suspects what the game does.
+pub enum Watch {
+    Focused(bool),
+    /// A frame shown at this time was late, because a thread of the game waited for a CPU.
+    Waited(u64),
+}
+
+/// How long each thread ran so far, in nanoseconds, in how many turns, and its process.
+type Turns = HashMap<u32, (u64, u64, u32)>;
+
+/// Finds what had long turns on a CPU around the time of late frames. The kernel only counts the turns,
+/// so this can name something that was not on the CPU which the game waited for.
+///
+/// It reads the counters of all threads, which takes a while, so only when there is a reason.
+pub fn find_suspects(watched: Receiver<Watch>, events: Sender<Event>) {
+    const PAUSE: Duration = Duration::from_secs(10);
+    const LONGEST: u64 = 60_000_000;
+    thread::spawn(move || {
+        // SAFETY: it only changes the priority of this thread.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+        let proc = Path::new("/proc");
+        let mut readings: VecDeque<(u64, Turns)> = VecDeque::new();
+        // After the first late frame, there can be more, which need a reading from shortly before.
+        let mut armed = false;
+        loop {
+            let watch = if armed {
+                watched.recv_timeout(PAUSE)
+            } else {
+                watched.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            let waited = match watch {
+                Ok(Watch::Focused(focused)) => {
+                    armed = false;
+                    readings.clear();
+                    if !focused {
+                        continue;
+                    }
+                    None
+                }
+                Ok(Watch::Waited(time)) => {
+                    armed = true;
+                    Some(time)
+                }
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let now = (monotonic_us(), read_turns(proc));
+            let before = waited.and_then(|waited| {
+                let mut before = readings.iter().rev();
+                before.find(|(time, _)| *time < waited && now.0 - time < LONGEST)
+            });
+            if let Some((_, before)) = before {
+                let suspects = suspects(proc, before, &now.1);
+                let line = serde_json::to_string(&SuspectsLine { suspects }).unwrap_or_default();
+                if events.send(Event::Line(line)).is_err() {
+                    return;
+                }
+            }
+            readings.push_back(now);
+            if readings.len() > 3 {
+                readings.pop_front();
+            }
+        }
+    });
+}
+
+/// Without the threads of the game and of this program.
+fn read_turns(proc: &Path) -> Turns {
+    let number = |entry: fs::DirEntry| entry.file_name().to_str()?.parse::<u32>().ok();
+    let list = |path: PathBuf| fs::read_dir(path).into_iter().flatten().flatten();
+    let mut turns = Turns::new();
+    for pid in list(proc.to_owned()).filter_map(number) {
+        let process = proc.join(pid.to_string());
+        if pid == std::process::id() || read(&process.join("comm")).as_deref() == Some("osu!") {
+            continue;
+        }
+        for thread in list(process.join("task")).filter_map(number) {
+            let stat = read(&process.join(format!("task/{thread}/schedstat")));
+            let numbers = stat.map(|stat| {
+                let numbers = stat.split(' ').filter_map(|number| number.parse().ok());
+                numbers.collect::<Vec<u64>>()
+            });
+            if let Some([ran, _, count]) = numbers.as_deref() {
+                turns.insert(thread, (*ran, *count, pid));
+            }
+        }
+    }
+    turns
+}
+
+/// The two with the longest turns between two readings.
+fn suspects(proc: &Path, before: &Turns, now: &Turns) -> Vec<Suspect> {
+    const LONG: u64 = 300;
+    let mut long: Vec<(u64, u32)> = now
+        .iter()
+        .filter_map(|(thread, (ran, count, pid))| {
+            let (ran_before, count_before, _) = before.get(thread)?;
+            let ns = ran
+                .saturating_sub(*ran_before)
+                .checked_div(count.saturating_sub(*count_before))?;
+            (ns / 1000 >= LONG).then_some((ns / 1000, *pid))
+        })
+        .collect();
+    long.sort_unstable_by(|a, b| b.cmp(a));
+    let mut suspects: Vec<Suspect> = Vec::new();
+    for (turn_us, pid) in long {
+        let process = proc.join(pid.to_string());
+        let Some(name) = read(&process.join("comm")) else {
+            continue;
+        };
+        // Workers of the kernel tell what they worked for last: kworker/u29:1-rtw_tx_wq.
+        let work = name.strip_prefix("kworker/").and_then(|worker| {
+            let (_, work) = worker.split_once(['-', '+'])?;
+            Some(work.to_owned())
+        });
+        let suspect = Suspect {
+            name: work.unwrap_or(name),
+            kernel: read(&process.join("cmdline")).is_some_and(|command| command.is_empty()),
+            turn_us,
+        };
+        if suspects.iter().all(|other| other.name != suspect.name) {
+            suspects.push(suspect);
+        }
+        if suspects.len() == 2 {
+            break;
+        }
+    }
+    suspects
 }
 
 /// Runs the checks of the doctor. They take a while, so not while the game has the focus.
@@ -565,6 +797,46 @@ mod tests {
     }
 
     #[test]
+    fn finds_who_has_long_turns() {
+        let root = std::env::temp_dir().join(format!("osu-perf-turns-{}", std::process::id()));
+        let thread = |pid: u32, tid: u32, comm: &str, command: &str, ran: u64, turns: u64| {
+            let process = root.join(pid.to_string());
+            let task = process.join(format!("task/{tid}"));
+            fs::create_dir_all(&task).unwrap();
+            fs::write(process.join("comm"), format!("{comm}\n")).unwrap();
+            fs::write(process.join("cmdline"), command).unwrap();
+            fs::write(task.join("schedstat"), format!("{ran} 7 {turns}\n")).unwrap();
+        };
+        let worker = "kworker/u29:1-rtw_tx_wq";
+        thread(5, 5, worker, "", 9_000_000, 100);
+        thread(6, 6, "firefox", "firefox\0", 0, 0);
+        thread(6, 7, "firefox", "firefox\0", 0, 0);
+        thread(8, 8, "osu!", "osu!\0", 0, 0);
+        thread(9, 9, "niri", "niri\0", 0, 0);
+        let before = read_turns(&root);
+        assert_eq!(before.len(), 4);
+        assert!(suspects(&root, &before, &before).is_empty());
+
+        thread(5, 5, worker, "", 9_000_000 + 33_000_000, 110);
+        thread(6, 7, "firefox", "firefox\0", 8_000_000, 10);
+        thread(8, 8, "osu!", "osu!\0", 90_000_000, 1);
+        thread(9, 9, "niri", "niri\0", 1_000_000, 100);
+        let suspect = |name: &str, kernel, turn_us| Suspect {
+            name: name.to_owned(),
+            kernel,
+            turn_us,
+        };
+        assert_eq!(
+            suspects(&root, &before, &read_turns(&root)),
+            [
+                suspect("rtw_tx_wq", true, 3300),
+                suspect("firefox", false, 800)
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn tells_the_battery_of_the_computer_from_others() {
         let root = std::env::temp_dir().join(format!("osu-perf-power-{}", std::process::id()));
         let supply = |name: &str, files: &[(&str, &str)]| {
@@ -679,6 +951,18 @@ mod tests {
         // Of a long log, only the end counts, from the start of a line.
         fs::write(&path, format!("{}\nlast\n", "x".repeat(300_000))).unwrap();
         assert_eq!(read_new(&path, &mut None).unwrap(), ["last"]);
+
+        // From a session before, until osu! starts a new one.
+        fs::write(&path, "old, from a menu\n").unwrap();
+        let minute = Duration::from_secs(60);
+        let old = std::time::SystemTime::now() - minute;
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        let mut position = None;
+        assert!(read_new(&path, &mut position).unwrap().is_empty());
+        assert!(read_new(&path, &mut position).unwrap().is_empty());
+        fs::write(&path, "new\n").unwrap();
+        assert_eq!(read_new(&path, &mut position).unwrap(), ["new"]);
         fs::remove_file(&path).unwrap();
     }
 }
