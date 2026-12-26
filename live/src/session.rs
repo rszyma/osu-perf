@@ -2737,7 +2737,7 @@ mod tests {
         let row = row.unwrap();
         let (_, cells) = row.split_once('│').unwrap();
         assert!(cells.starts_with("▄x▄▄▄▄▄▄▄█▄▄▄▄"), "{cells}");
-        assert!(cells.contains("of 2.67 ms"), "{cells}");
+        assert!(cells.contains("most drained, x: xrun"), "{cells}");
     }
 
     #[test]
@@ -3021,7 +3021,8 @@ mod tests {
             let at = lines.iter().position(|line| line.starts_with("  worst "));
             let line = &lines[at.unwrap()];
             let bar = |c: &char| "░▇│┃x".contains(*c);
-            let from = line.chars().position(|c| bar(&c)).unwrap();
+            // Not the x of "xrun".
+            let from = line.chars().position(|c| c != 'x' && bar(&c)).unwrap();
             let cells: Vec<char> = line.chars().skip(from).take_while(bar).collect();
             let mark = cells.iter().position(|c| *c == '┃').unwrap();
             // After the deadline, nothing is free: the card has it, or it is missing.
@@ -3078,7 +3079,7 @@ mod tests {
                 columns_at.insert(at.0);
                 find(&lines, "Audio buffer in this column");
                 let worst = find(&lines, "  worst ");
-                let what = ["to spare", "too late", "ran empty"];
+                let what = ["to spare", "too late", "xrun"];
                 verdicts.extend(what.into_iter().filter(|what| worst.contains(what)));
                 scales.extend(
                     lines
@@ -3091,7 +3092,7 @@ mod tests {
                 frames_at.insert(at.0);
             }
             assert!(
-                verdicts.len() >= 2 && verdicts.contains("ran empty"),
+                verdicts.len() >= 2 && verdicts.contains("xrun"),
                 "{verdicts:?}"
             );
             assert_eq!(scales.len(), 1, "{scales:?}");
@@ -3131,7 +3132,7 @@ mod tests {
         let levels = sound.levels().unwrap();
         assert!(levels.usual_low > 0.6 && levels.lowest == 0.);
         assert!((levels.average.unwrap() - 88.5 / 48.).abs() < 0.001);
-        assert!(find(&lines, "  worst ").contains("ran empty"));
+        assert!(find(&lines, "  worst ").contains("xrun"));
         let worst = find(&lines, "  worst ");
         let missing = worst.rsplit('┃').next().unwrap().trim_end();
         assert!(

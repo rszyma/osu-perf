@@ -951,12 +951,10 @@ impl View<'_> {
                 },
             ));
         }
-        if let Some(sound) = self.session.sound() {
-            let full = sound.buffer.ms(sound.buffer.buffer.into());
-            let mut label = format!("most per second, of {full:.2} ms, x: it ran out");
+        if self.session.sound().is_some() {
+            let mut label = "most drained, x: xrun".to_owned();
             if candles.list.iter().any(|candle| candle.read_ahead) {
-                let limit = full - sound.buffer.ms(sound.buffer.reads_ahead.into());
-                label += &format!(", yellow: over {limit:.2}");
+                label += ", yellow: too late";
             }
             lines.push(strip(
                 "audio buffer",
@@ -2006,7 +2004,7 @@ impl View<'_> {
             // How far it was from the deadline tells if it is good, and it is what the bar shows: the
             // sound before the deadline, or what is missing after it.
             let (number, what, style) = match needs {
-                _ if ran_out => (String::new(), "ran empty", style),
+                _ if ran_out => (String::new(), "xrun", style),
                 Some(needs) if left < needs => {
                     (format!("{:.2} ms", needs - left), " too late", style)
                 }
