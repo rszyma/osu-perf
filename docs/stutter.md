@@ -30,7 +30,7 @@ The doctor (`osu-perf doctor`) has more than 20 checks, and suggests a fix for m
 | Where | Checks | Examples |
 |---|---|---|
 | System | 18 | CPU and GPU clocks, power, heat, timers, kernel preemption, gamemode, Wi-Fi power saving, night light, USB hubs |
-| Running osu! | 5 | thread priorities, CPU cores, audio buffer, environment variables, gamemode |
+| Running osu! | 6 | thread priorities, CPU cores, the GPU, audio buffer, environment variables, gamemode |
 | Measured while you play | 4 | direct scanout (the display reads the frames of osu! without an extra copy), timing of the patched compositor, sound that cuts out, silence at the start of hit sounds |
 
 During play, the live view records each late frame, says which part was slow, such as the CPU, the GPU, or the compositor,
@@ -99,6 +99,7 @@ Examples that we found during this project:
 | Graphics driver (Mesa) | it freed spare buffers too soon, and each new one could cost a frame | a patch: "Patched Mesa" in the launcher |
 | GPU driver | the GPU clocks down between frames, so each frame takes longer | a setting: the power level |
 | GPU driver (some AMD integrated GPUs) | at 45 Hz, the GPU of our laptop went to sleep between frames, and each frame took about 1.2 ms longer. The power level `high` does not prevent it | a debug switch of the driver (`amdgpu_gfxoff`), which needs root. The live view tells when the GPU sleeps |
+| Two graphics cards | osu! ran on the NVIDIA card, and the display was on the integrated GPU. Each frame was copied, which added more than 1 ms | run osu! on the GPU with the display. The doctor checks this while osu! runs |
 | Compositor | it started too early, which adds latency, or too late, which drops frames | a patch and a setting in the [patched compositor](compositor.md) |
 | Linux, CPU clocks | the CPU clocks up slowly for short bursts of work | a setting: the CPU governor |
 | Linux scheduler | on a busy CPU, osu! waits for other programs | a shorter time slice, which the patched osu! asks for |

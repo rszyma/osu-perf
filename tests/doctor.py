@@ -337,6 +337,44 @@ class DoctorTest(unittest.TestCase):
         files = {**OSU, **pinned, **x3d, **gamemode}
         self.check(files, "osu CPU cores", "info", "only 8 of 16 CPUs: 0-7", "on purpose", "gamemode's pin_cores")
 
+    def test_gpu(self):
+        inner, other = "0000:05:00.0", "0000:01:00.0"
+
+        def card(number, device, vendor, enabled):
+            return {
+                f"/sys/bus/pci/devices/{device}/vendor": f"{vendor}\n",
+                f"/sys/class/drm/card{number}/device": ("link", f"/sys/bus/pci/devices/{device}"),
+                f"/sys/class/drm/card{number}-DP-{number}/enabled": f"{enabled}\n",
+            }
+
+        def opened(fd, file, device="", client=0, engine=""):
+            info = f"pos:\t0\ndrm-pdev:\t{device}\ndrm-client-id:\t{client}\n{engine}\n" if device else "pos:\t0\n"
+            return {f"{PID}/fd/{fd}": ("link", file), f"{PID}/fdinfo/{fd}": info}
+
+        one = {**OSU, **card(1, inner, "0x1002", "enabled")}
+        two = {**one, **card(0, other, "0x10de", "disabled")}
+        engine = "drm-engine-capacity-gfx:\t9\ndrm-engine-gfx:\t{} ns"
+        busy = opened(20, "/dev/dri/renderD128", inner, 7, engine.format(300))
+        self.assertNotIn("osu GPU", self.results({**one, **busy}))
+        self.check(two, "osu GPU", "info", "does not tell")
+        self.check({**two, **busy}, "osu GPU", "ok", inner)
+
+        # The two files of one client on the inner GPU count once.
+        same = opened(21, "/dev/dri/renderD128", inner, 7, engine.format(300))
+        away = opened(22, "/dev/dri/renderD129", other, 8, engine.format(500))
+        result = self.check({**two, **busy, **same, **away}, "osu GPU", "warn", "another GPU (0000:01:00.0)")
+        self.assertNotIn("(it has", result["hint"])
+        prime = {f"{PID}/environ": "DRI_PRIME=1\0"}
+        self.check({**two, **away, **prime}, "osu GPU", "warn", "(it has DRI_PRIME)")
+        both = card(0, other, "0x10de", "enabled")
+        self.check({**two, **both, **away}, "osu GPU", "ok", other)
+
+        nvidia = opened(23, "/dev/nvidia0")
+        mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+        self.check({**two, **nvidia, mesa: "{}"}, "osu GPU", "warn", f"FILENAMES={mesa}")
+        cycles = "drm-cycles-rcs:\t900\ndrm-total-cycles-rcs:\t99999999"
+        self.check({**two, **opened(24, "/dev/dri/renderD129", other, 9, cycles)}, "osu GPU", "warn")
+
     def test_audio(self):
         self.check(OSU, "osu Audio", "info", "sound server")
         self.check({**OSU, **PLAYING}, "osu Audio", "ok", "period 48 frames (1.00 ms), buffer 96 frames (2.00 ms)")

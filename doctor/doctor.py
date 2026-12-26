@@ -176,6 +176,46 @@ class UsbDevice:
         return cls(path) if exists(f"{path}/speed") else None
 
 
+def gpus():
+    """{PCI name: whether it has a monitor that is on} of each GPU."""
+    found = {}
+    for card in paths("/sys/class/drm/card[0-9]*"):
+        name = os.path.basename(card)
+        if name[4:].isdigit() and exists(f"{card}/device"):
+            monitors = paths(f"/sys/class/drm/{name}-*/enabled")
+            found[os.path.basename(real_path(f"{card}/device"))] = any(read(path) == "enabled" for path in monitors)
+    return found
+
+
+def gpu_of(pid):
+    """The PCI name of the GPU which worked the most for the process, or "" if that is unknown.
+    See drm-usage-stats.rst in the kernel. The live view does the same (`busiest_gpu`)."""
+    clients, nvidia = {}, False
+    for path in paths(f"/proc/{pid}/fd/*"):
+        try:
+            file = os.readlink(ROOT + path)
+        except OSError:
+            continue
+        nvidia = nvidia or bool(re.fullmatch("/dev/nvidia[0-9]+", file))
+        if not file.startswith("/dev/dri/"):
+            continue
+        text = read(path.replace("/fd/", "/fdinfo/"))
+        time = sum(int(ns) for ns in re.findall(r"^drm-engine-\S+:\s*(\d+) ns$", text, re.MULTILINE))
+        # xe has only these, about 50 ns each.
+        time += 50 * sum(int(cycles) for cycles in re.findall(r"^drm-cycles-\S+:\s*(\d+)", text, re.MULTILINE))
+        # The process can have the same client open several times.
+        clients[find(r"^drm-pdev:\s*(\S+)", text), find(r"^drm-client-id:\s*(\d+)", text)] = time
+    times = Counter()
+    for (gpu, _), time in clients.items():
+        times[gpu] += time
+    busiest = max(times, key=times.get, default="")
+    if busiest and times[busiest]:
+        return busiest
+    # NVIDIA's own driver has no times.
+    cards = [gpu for gpu in gpus() if read(f"/sys/bus/pci/devices/{gpu}/vendor") == "0x10de"]
+    return cards[0] if nvidia and cards else ""
+
+
 @dataclass
 class Thread:
     name: str
@@ -1026,6 +1066,35 @@ def cpu_cores(facts):
     if mixed and fewest >= 8:
         return info(f"{detail}\nthis CPU has different kinds of cores, so this can be on purpose", hint)
     return warn(f"{detail}\nosu's threads and other programs share these, so a thread can wait for a free one", hint)
+
+
+# A frame from another GPU than the monitor's has to be copied, and the compositor often draws it again.
+@check("osu", "GPU")
+def gpu(facts):
+    monitors = gpus()
+    if len(monitors) < 2 or not any(monitors.values()):
+        return None
+    used = gpu_of(facts.pid)
+    if used not in monitors:
+        return info("this computer has several GPUs, and osu does not tell which one it uses")
+    if monitors[used]:
+        return ok(f"osu runs on a GPU with a monitor ({used})")
+    nvidia = ("__NV_PRIME_RENDER_OFFLOAD", "__EGL_VENDOR_LIBRARY_FILENAMES", "__GLX_VENDOR_LIBRARY_NAME")
+    chosen = [name for name in ("DRI_PRIME", *nvidia) if facts.environ.get(name)]
+    how = "start osu without prime-run, nvidia-offload or DRI_PRIME"
+    if chosen:
+        how += f" (it has {', '.join(chosen)})"
+    else:
+        folders = ("/usr/share/glvnd/egl_vendor.d", "/run/opengl-driver/share/glvnd/egl_vendor.d")
+        mesa = next((path for path in (f"{folder}/50_mesa.json" for folder in folders) if exists(path)), "")
+        if mesa and read(f"/sys/bus/pci/devices/{used}/vendor") == "0x10de":
+            how = f"start osu with __EGL_VENDOR_LIBRARY_FILENAMES={mesa}, if the other GPU uses Mesa"
+    return warn(
+        f"osu runs on another GPU ({used}) than the monitor ({', '.join(gpu for gpu in monitors if monitors[gpu])}).\n"
+        "Each frame is then copied between them, and direct scanout may not work.\n"
+        "Measured on one PC with an NVIDIA card: the compositor drew each frame again, which added more than 1 ms",
+        f"{how}.\nIf the monitor's GPU is too slow for osu, plug the monitor into the other one",
+    )
 
 
 # The playback devices which osu has open, and the parameters the cards got.
