@@ -2026,18 +2026,25 @@ impl View<'_> {
             lines.push(line);
         }
 
+        // It writes when a period is free. A sound server writes when it wants.
+        let first = ends.first().filter(|end| **end > 0 && !buffer.shared);
+        let period = first.map(|end| {
+            let inner = end - 1;
+            if inner >= 10 {
+                format!("└{:─^inner$}┘", " period ")
+            } else {
+                format!("└{}┘ period", "─".repeat(inner))
+            }
+        });
         let mut deadline = Line::new();
         let mut ahead = Line::new();
         if let (Some(limit), Some(mark)) = (limit, mark) {
             let at = WATERFALL_LEFT + mark;
             let text = format!("▲ deadline: past {limit:.2} ms the sound can crackle");
             if at + text.chars().count() <= self.width {
-                // It writes when a period is free. A sound server writes when it wants.
-                let first = ends.first().filter(|end| **end < mark && !buffer.shared);
-                if let Some(first) = first {
-                    let text = "osu! refills ▲";
-                    deadline.pad_to(WATERFALL_LEFT + first + 1 - text.chars().count());
-                    deadline.push(text, DIM);
+                if let Some(period) = period {
+                    deadline.pad_to(WATERFALL_LEFT);
+                    deadline.push(period, DIM);
                 }
                 deadline.pad_to(at);
                 deadline.push(text, PLAIN);
@@ -2049,6 +2056,10 @@ impl View<'_> {
             }
         } else {
             deadline.push("     how much the card needs is not known", DIM);
+            if let Some(period) = period {
+                deadline.pad_to(WATERFALL_LEFT);
+                deadline.push(period, DIM);
+            }
         }
         lines.push(deadline);
         if let Some(needs) = needs {

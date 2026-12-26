@@ -3047,9 +3047,9 @@ mod tests {
             };
             assert_eq!(right, from + mark);
             // The end of the first period, where osu! writes.
-            if deadline.contains("osu! refills") {
+            if deadline.contains('└') {
                 let first = cells.iter().position(|c| *c == '│').unwrap();
-                assert_eq!(arrow("osu! refills ▲") + 13, from + first);
+                assert_eq!((arrow("└"), arrow("┘")), (from, from + first));
             }
             (at.unwrap(), from, cells.len(), mark)
         };
@@ -3141,7 +3141,11 @@ mod tests {
             assert_eq!(mark, (27. - 27. / (periods * 2) as f32).round() as usize);
             let worst = find(&lines, "  worst ");
             assert_eq!(worst.matches('│').count(), periods - 1, "{worst}");
-            assert!(!lines.iter().any(|line| line.contains("osu! refills")));
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.contains('└') && line.contains("period"))
+            );
             assert!(!lines.iter().any(|line| line.starts_with("  average ")));
             find(&lines, "  usual peak ");
             find(&lines, "Sound server buffer drain");
