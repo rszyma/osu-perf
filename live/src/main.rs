@@ -42,7 +42,7 @@ Start it, play, then come back to this window: it records while the game has the
   --ready FILE    write to FILE when the panel starts, for scripts
 
 It works on each desktop and with each osu!, but not everywhere with everything:
-  our patched niri        the way of each frame. When it runs as another user, sudo asks for a password.
+  the patched niri        the way of each frame. When it runs as another user, sudo asks for a password.
   another desktop         the patched osu! tells about its frames itself, with its frame log and on Wayland.
                           With the official osu!, only the sound, the clocks and the settings.
 The output of `niri msg --json render-times` can also come through a pipe.";
