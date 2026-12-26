@@ -27,7 +27,7 @@ use crossterm::terminal::{
 use crossterm::{execute, queue, terminal};
 use session::{Frame, Session};
 use sources::Watch;
-use view::{Candles, DoctorPage, Selection, View};
+use view::{Candles, DoctorPage, Selection, View, Zoom};
 
 const USAGE: &str = "\
 usage: osu-perf doctor --live [FILE] [--record FILE] [--osu-log FILE] [--app APP_ID] [--print]
@@ -168,6 +168,7 @@ fn run(args: Args) -> Result<(), String> {
         session,
         selection: None,
         zoomed: false,
+        zoom: Zoom::default(),
         help: false,
         // Without keys to press, all of it.
         details: !interactive,
@@ -441,6 +442,7 @@ impl Loop {
         if ended.is_some() || (focused && !was_focused) {
             app.selection = None;
             app.zoomed = false;
+            app.zoom = Zoom::default();
             app.doctor = None;
         }
         if let Some(ended) = ended {
@@ -466,6 +468,7 @@ struct App {
     session: Session,
     selection: Option<Selection>,
     zoomed: bool,
+    zoom: Zoom,
     help: bool,
     details: bool,
     /// The first line of the doctor's page, if it is open.
@@ -486,6 +489,7 @@ impl App {
             session: &self.session,
             selection: self.selection,
             zoomed: self.zoomed,
+            zoom: self.zoom,
             help: self.help,
             details: self.details,
             doctor: self.doctor.map(|first| DoctorPage {
@@ -584,16 +588,85 @@ impl App {
                 if let Some(frame) = shown.filter(|f| self.frame_index(f.shown).is_some()) {
                     self.select(frame);
                     self.zoomed = true;
+                    self.zoom.doubled = 0;
                 }
             }
-            KeyCode::Esc if self.zoomed => self.zoomed = false,
+            KeyCode::Char('+' | '=') => self.zoom_in(),
+            KeyCode::Char('-') => self.zoom_out(),
+            KeyCode::Esc if self.zoomed || self.zoom.seconds.is_some() => {
+                self.zoomed = false;
+                self.zoom = Zoom::default();
+            }
             KeyCode::Esc => self.selection = None,
             _ => {}
         }
     }
 
+    /// About half the time in each column, around the selection.
+    fn zoom_in(&mut self) {
+        if self.selection.is_none() {
+            self.step(-1);
+        }
+        let Some(selection) = self.selection else {
+            return;
+        };
+        if self.zoomed {
+            self.zoom.doubled = self.zoom.doubled.saturating_sub(1);
+            return;
+        }
+        let candles = self.shown_candles();
+        if self.zoom.at.is_none() {
+            self.zoom.at = candles.column(selection.second);
+        }
+        let half = |seconds: &&u64| **seconds * 2 <= candles.seconds;
+        if let Some(seconds) = Candles::SECONDS.iter().rev().find(half) {
+            self.zoom.seconds = Some(*seconds);
+        } else if self.frame_index(selection.frame.shown).is_some() {
+            self.zoomed = true;
+            self.zoom.seconds = None;
+            self.zoom.doubled = Zoom::most_doubled(&self.session);
+        } else {
+            // Of old seconds, only a few frames are left.
+            self.zoom.seconds = self.zoom.seconds.or(Some(1));
+        }
+    }
+
+    fn zoom_out(&mut self) {
+        if self.selection.is_none() {
+            return;
+        }
+        let next = if self.zoomed {
+            if self.zoom.doubled < Zoom::most_doubled(&self.session) {
+                self.zoom.doubled += 1;
+                return;
+            }
+            self.zoomed = false;
+            self.zoom.doubled = 0;
+            Some(1)
+        } else {
+            let Some(seconds) = self.zoom.seconds else {
+                return;
+            };
+            let twice = |more: &&u64| **more >= seconds * 2;
+            Candles::SECONDS.iter().find(twice).copied()
+        };
+        let whole = Candles::new(&self.session, view::candle_columns(self.size.0));
+        self.zoom.seconds = next.filter(|seconds| *seconds < whole.seconds);
+        if self.zoom.seconds.is_none() {
+            self.zoom.at = None;
+        }
+    }
+
+    fn shown_candles(&self) -> Candles {
+        let second = self.selection.map(|selection| selection.second);
+        Candles::shown(&self.session, self.size.0, self.zoom, second)
+    }
+
     /// Selects the candle before or after, or the frame when zoomed in.
     fn step(&mut self, by: isize) {
+        if self.zoomed && self.zoom.doubled > 0 {
+            return self.step_frames(by);
+        }
         if self.zoomed {
             let index = self.selection.and_then(|s| self.frame_index(s.frame.shown));
             let next = index.and_then(|index| index.checked_add_signed(by));
@@ -602,7 +675,7 @@ impl App {
             }
             return;
         }
-        let candles = Candles::new(&self.session, view::candle_columns(self.size.0));
+        let candles = Candles::all(&self.session, self.size.0, self.zoom);
         if candles.list.is_empty() {
             return;
         }
@@ -619,11 +692,7 @@ impl App {
         while let Some(i) = column.filter(|i| *i < candles.list.len()) {
             if !candles.is_empty(i) {
                 let frames = candles.frames(&self.session, i, None);
-                let full = self.session.full();
-                let frame = frames
-                    .iter()
-                    .max_by_key(|f| (f.lost, f.full == full, f.latency_us(full)))
-                    .copied();
+                let frame = view::worst(&self.session, &frames);
                 if let Some(frame) = frame {
                     self.select(frame);
                 }
@@ -633,13 +702,41 @@ impl App {
         }
     }
 
+    /// Selects the worst frame of the column before or after, if a column has several frames.
+    fn step_frames(&mut self, by: isize) {
+        let index = self.selection.and_then(|s| self.frame_index(s.frame.shown));
+        let Some(index) = index else {
+            return;
+        };
+        let bin = |frame: &Frame| self.zoom.bin(&self.session, frame.shown);
+        let frames = &self.session.frames;
+        let selected = bin(&frames[index]);
+        let next = if by > 0 {
+            frames.range(index..).find(|frame| bin(frame) != selected)
+        } else {
+            frames
+                .range(..index)
+                .rev()
+                .find(|frame| bin(frame) != selected)
+        };
+        let Some(next) = next.map(bin) else {
+            return;
+        };
+        let start = frames.partition_point(|frame| bin(frame) < next);
+        let column = frames.range(start..).take_while(|frame| bin(frame) == next);
+        let column: Vec<Frame> = column.copied().collect();
+        if let Some(frame) = view::worst(&self.session, &column) {
+            self.select(frame);
+        }
+    }
+
     /// Selects a slower (-1) or faster (1) frame of the same candle. After its slowest frame comes
     /// the fastest of the next candle, so the numbers of the frames go on.
     fn rank(&mut self, by: isize) {
         let Some(selection) = self.selection else {
             return self.step(-1);
         };
-        let candles = Candles::new(&self.session, view::candle_columns(self.size.0));
+        let candles = Candles::all(&self.session, self.size.0, self.zoom);
         let Some(mut column) = candles.column(selection.second) else {
             return;
         };
@@ -687,7 +784,10 @@ impl App {
         });
         if let Some(frame) = next {
             self.select(*frame);
-            self.zoomed &= self.frame_index(frame.shown).is_some();
+            if self.zoomed && self.frame_index(frame.shown).is_none() {
+                self.zoomed = false;
+                self.zoom = Zoom::default();
+            }
         }
     }
 
@@ -696,6 +796,7 @@ impl App {
         if let Some(frame) = self.session.next_sound(shown, forward) {
             self.select(frame);
             self.zoomed = true;
+            self.zoom.seconds = None;
         }
     }
 
@@ -752,5 +853,93 @@ impl LastLatency {
             let text = format!("{} {latency:.3}\n", session.output.refresh_us);
             let _ = fs::write(path, text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::simulate::{Simulation, story};
+
+    #[test]
+    fn zooms_from_the_session_to_single_frames_and_back() {
+        let mut session = Session::default();
+        for line in Simulation::default().run(&story("mixed")).lines() {
+            session.add(input::parse(line).unwrap().unwrap());
+        }
+        session.finish();
+        let mut app = App {
+            session,
+            selection: None,
+            zoomed: false,
+            zoom: Zoom::default(),
+            help: false,
+            details: false,
+            doctor: None,
+            live: false,
+            checking: false,
+            check: false,
+            last_latency: LastLatency(None),
+            size: (100, 200),
+        };
+        let level = |app: &App| match app.zoomed {
+            true => (0, 1 << app.zoom.doubled),
+            false => (app.shown_candles().seconds, 0),
+        };
+        app.press(KeyCode::Char('n'));
+        let frame = app.selection.unwrap().frame;
+        assert!(frame.lost > 0);
+        let mut levels = vec![level(&app)];
+        loop {
+            app.press(KeyCode::Char('+'));
+            if levels.last() == Some(&level(&app)) {
+                break;
+            }
+            levels.push(level(&app));
+            assert_eq!(app.selection.unwrap().frame.shown, frame.shown);
+            // The stutter is there at every level: below the cursor, or in the refresh before.
+            let lines = app.view(true).draw();
+            let lines: Vec<_> = lines.iter().map(|line| line.render(100, false)).collect();
+            let cursor = lines.iter().find_map(|line| line.split_once('▼'));
+            let cursor = cursor.unwrap().0.chars().count();
+            let row = lines.iter().find(|line| line.starts_with("     stutter │"));
+            if let Some(row) = row {
+                let cell = row.chars().nth(cursor).unwrap();
+                assert!(cell.is_ascii_digit() || cell == '+', "{lines:#?}");
+            }
+        }
+        assert_eq!(levels.last(), Some(&(0, 1)));
+        assert!(levels.windows(2).all(|two| two[0] != two[1]));
+        assert!(levels.contains(&(1, 0)) && levels.contains(&(0, 2)));
+        for expected in levels.iter().rev().skip(1) {
+            app.press(KeyCode::Char('-'));
+            assert_eq!(level(&app), *expected);
+        }
+        app.press(KeyCode::Char('-'));
+        assert_eq!(level(&app), levels[0]);
+
+        // With several frames in a column, each step goes to another column, and back.
+        for _ in 0..levels.len() - 3 {
+            app.press(KeyCode::Char('+'));
+        }
+        assert!(app.zoomed && app.zoom.doubled > 0);
+        let bin = |app: &App| {
+            let shown = app.selection.unwrap().frame.shown;
+            app.zoom.bin(&app.session, shown)
+        };
+        let before = bin(&app);
+        app.press(KeyCode::Right);
+        assert!(bin(&app) > before);
+        app.press(KeyCode::Left);
+        assert_eq!(bin(&app), before);
+        app.press(KeyCode::Esc);
+        assert!(!app.zoomed && app.zoom.seconds.is_none() && app.selection.is_some());
+
+        // Without the old frames, a second is the end.
+        app.session.frames.clear();
+        for _ in 0..20 {
+            app.press(KeyCode::Char('+'));
+        }
+        assert_eq!(level(&app), (1, 0));
     }
 }

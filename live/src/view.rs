@@ -50,6 +50,47 @@ pub struct Selection {
     pub frame: Frame,
 }
 
+/// How much time a column has. The default is the whole session, or a frame in each column.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Zoom {
+    /// The seconds of a column, if the chart is only a part of the session.
+    pub seconds: Option<u64>,
+    /// The refreshes of a column in the chart of the frames are 2 to the power of this.
+    pub doubled: u32,
+    /// The column of the selection, which stays there.
+    pub at: Option<usize>,
+}
+
+impl Zoom {
+    fn refreshes(&self) -> u32 {
+        1 << self.doubled
+    }
+
+    fn place(&self, columns: usize) -> usize {
+        let at = self.at.unwrap_or(columns * 7 / 10);
+        // With something to see on both sides.
+        at.clamp(columns / 10, columns * 9 / 10)
+    }
+
+    /// The number of a column in the chart of the frames. It does not depend on the selection, so
+    /// that the same frames stay together.
+    pub fn bin(&self, session: &Session, time: u64) -> u64 {
+        time / (u64::from(session.output.refresh_us.max(1)) * u64::from(self.refreshes()))
+    }
+
+    /// The largest `doubled`, before a column has a second.
+    pub fn most_doubled(session: &Session) -> u32 {
+        (750_000 / session.output.refresh_us.max(1)).max(1).ilog2()
+    }
+}
+
+/// The frame to look at first.
+pub fn worst(session: &Session, frames: &[Frame]) -> Option<Frame> {
+    let full = session.full();
+    let key = |f: &&Frame| (f.lost, f.full == full, f.latency_us(full));
+    frames.iter().max_by_key(key).copied()
+}
+
 /// The doctor's results, in place of the panel.
 #[derive(Debug, Clone, Copy)]
 pub struct DoctorPage {
@@ -65,7 +106,9 @@ pub const DOCTOR_FRAME: usize = 4;
 pub struct View<'a> {
     pub session: &'a Session,
     pub selection: Option<Selection>,
+    /// Whether the chart is the one of the frames.
     pub zoomed: bool,
+    pub zoom: Zoom,
     pub help: bool,
     /// Whether the whole session shows all it knows, and not only the summary.
     pub details: bool,
@@ -108,22 +151,63 @@ pub struct Candles {
 }
 
 impl Candles {
+    pub const SECONDS: [u64; 16] = [
+        1, 2, 3, 5, 10, 15, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600,
+    ];
+
+    /// The whole session.
     pub fn new(session: &Session, columns: usize) -> Self {
-        const SECONDS: [u64; 16] = [
-            1, 2, 3, 5, 10, 15, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600,
-        ];
+        let span = session.span().map_or(1, |(first, last)| last - first + 1);
+        let fits = |seconds: &u64| span.div_ceil(*seconds) <= columns as u64;
+        let seconds = Self::SECONDS.into_iter().find(fits);
+        let seconds = seconds.unwrap_or(span.div_ceil(columns as u64));
+        Self::part(session, seconds, 0, usize::MAX)
+    }
+
+    /// The chart as it is on the screen.
+    pub fn shown(session: &Session, width: usize, zoom: Zoom, second: Option<u64>) -> Self {
+        let columns = candle_columns(width);
+        let whole = Self::new(session, columns);
+        let (Some(seconds), Some(second)) = (zoom.seconds, second) else {
+            return whole;
+        };
+        let Some((first, last)) = session.span() else {
+            return whole;
+        };
+        // As wide as the whole session, so that they match.
+        let columns = whole.list.len().max(ZOOM_COLUMNS).min(columns);
+        let count = (last - first + 1).div_ceil(seconds) as usize;
+        let column = (second.saturating_sub(first) / seconds) as usize;
+        let skip = column.saturating_sub(zoom.place(columns));
+        let skip = skip.min(count.saturating_sub(columns));
+        Self::part(session, seconds, skip, columns)
+    }
+
+    /// All columns with this many seconds, also the ones outside of the screen.
+    pub fn all(session: &Session, width: usize, zoom: Zoom) -> Self {
+        match zoom.seconds {
+            Some(seconds) => Self::part(session, seconds, 0, usize::MAX),
+            None => Self::new(session, candle_columns(width)),
+        }
+    }
+
+    /// Up to `columns` columns, after the first `skip` ones of the session.
+    fn part(session: &Session, seconds: u64, skip: usize, columns: usize) -> Self {
         let Some((first, last)) = session.span() else {
             return Self {
                 list: Vec::new(),
                 seconds: 1,
             };
         };
-        let span = last - first + 1;
-        let fits = |seconds: &u64| span.div_ceil(*seconds) <= columns as u64;
-        let seconds = SECONDS.into_iter().find(fits);
-        let seconds = seconds.unwrap_or(span.div_ceil(columns as u64));
+        let first = first + skip as u64 * seconds;
+        let span = (last + 1).saturating_sub(first);
+        let count = span.div_ceil(seconds).min(columns as u64);
+        let index = |time: u64| {
+            let column = time.checked_sub(first)? / seconds;
+            (column < count).then_some(column as usize)
+        };
 
-        let mut list: Vec<Candle> = (0..span.div_ceil(seconds))
+        let mut list: Vec<Candle> = (0..count)
             .map(|i| Candle {
                 first: first + i * seconds,
                 outside: true,
@@ -133,12 +217,16 @@ impl Candles {
             .collect();
         let full = session.full();
         for second in &session.seconds {
-            let candle = &mut list[((second.time - first) / seconds) as usize];
+            let Some(candle) = index(second.time).map(|i| &mut list[i]) else {
+                continue;
+            };
             candle.outside = false;
             candle.add(second, full);
         }
         for second in &session.outside_seconds {
-            let candle = &mut list[((second.time - first) / seconds) as usize];
+            let Some(candle) = index(second.time).map(|i| &mut list[i]) else {
+                continue;
+            };
             if candle.outside {
                 candle.add(second, full);
             }
@@ -156,10 +244,8 @@ impl Candles {
         }
         // Cuts are heard everywhere, so they do not go by the frames of the candle.
         for (time, sound) in session.sound().iter().flat_map(|sound| sound.samples()) {
-            let column = (time / 1_000_000).checked_sub(first);
-            let candle = column.and_then(|time| list.get_mut((time / seconds) as usize));
-            if let Some(candle) = candle {
-                candle.add_sound(sound);
+            if let Some(column) = index(time / 1_000_000) {
+                list[column].add_sound(sound);
             }
         }
         Self { list, seconds }
@@ -370,6 +456,11 @@ fn card_steps(buffer: &SoundBuffer) -> [SoundStep; 2] {
 }
 
 impl View<'_> {
+    fn candles(&self) -> Candles {
+        let second = self.selection.map(|selection| selection.second);
+        Candles::shown(self.session, self.width, self.zoom, second)
+    }
+
     pub fn draw(&self) -> Vec<Line> {
         let session = self.session;
         if self.help {
@@ -391,7 +482,7 @@ impl View<'_> {
             parts.push(part(9, self.waiting()));
             // What the menus tell already.
             if session.outside.frames > 0 && !session.niri_too_old {
-                let candles = Candles::new(session, candle_columns(self.width));
+                let candles = self.candles();
                 parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
                 parts.push(part(BUFFER, self.summary()));
                 if self.details {
@@ -409,7 +500,7 @@ impl View<'_> {
             parts.push(part(4, self.sound_of(&selection)));
             parts.push(part(BUFFER, self.buffer(Some(&selection))));
         } else {
-            let candles = Candles::new(session, candle_columns(self.width));
+            let candles = self.candles();
             parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
             // The steps belong to the selection. Without one, the causes say more.
             let (steps, causes) = if self.selection.is_some() {
@@ -901,12 +992,15 @@ impl View<'_> {
         let mut current = 0;
         if let Some(selection) = self.selection {
             current = if self.zoomed { 2 } else { 1 };
-            let candles = Candles::new(self.session, candle_columns(self.width));
+            let candles = self.candles();
             if let Some(column) = candles.column(selection.second) {
                 let first = candles.list[column].first;
                 let from = self.clock(first * 1_000_000);
                 let to = self.clock((first + candles.seconds) * 1_000_000);
                 names[1] = format!("{from} to {to}");
+            }
+            if self.zoom.doubled > 0 {
+                names[2] = format!("{} frames per column", self.zoom.refreshes());
             }
         }
         let mut line = Line::plain(" ");
@@ -1124,13 +1218,15 @@ impl View<'_> {
     fn padded_stutter(&self, candles: &Candles) -> Vec<Line> {
         let mut lines = self.stutter(candles);
         if let Some(selection) = self.selection {
-            let columns = candles.list.iter().filter(|candle| candle.stutters > 0);
-            let heights = columns.map(|candle| {
+            // Also the ones outside of the screen, which can come in with the next key.
+            let all = Candles::all(self.session, self.width, self.zoom);
+            let columns = all.list.iter().filter(|candle| candle.stutters > 0);
+            let heights = columns.take(300).map(|candle| {
                 let selection = Some(Selection {
                     second: candle.first,
                     ..selection
                 });
-                View { selection, ..*self }.stutter(candles).len()
+                View { selection, ..*self }.stutter(&all).len()
             });
             let height = heights.max().unwrap_or(0).max(lines.len());
             lines.resize(height, Line::new());
@@ -1696,7 +1792,7 @@ impl View<'_> {
         if self.zoomed {
             return None;
         }
-        let candles = Candles::new(self.session, candle_columns(self.width));
+        let candles = self.candles();
         let column = candles.column(selection.second)?;
         let candle = &candles.list[column];
         let shown = selection.frame.shown;
@@ -1813,19 +1909,31 @@ impl View<'_> {
         let of_session = Candles::new(session, candle_columns(self.width)).list.len();
         let room = self.width.saturating_sub(LEFT + 14).max(20);
         let columns = of_session.max(ZOOM_COLUMNS).min(room);
-        let center = columns * 7 / 10;
+        let center = self.zoom.place(columns);
         let selected = selection.frame.shown as i64;
-        let unit = i64::from(selection.frame.refresh_us.max(1));
+        let refreshes_each = self.zoom.refreshes();
+        let single = refreshes_each == 1;
+        let unit = i64::from(match single {
+            true => selection.frame.refresh_us.max(1),
+            false => session.output.refresh_us.max(1) * refreshes_each,
+        });
+        let column_of = |time: i64| {
+            let distance = if single {
+                ((time - selected) as f64 / unit as f64).round() as i64
+            } else {
+                time.div_euclid(unit) - selected.div_euclid(unit)
+            };
+            distance + center as i64
+        };
 
-        let mut cells: Vec<Option<Frame>> = vec![None; columns];
+        let mut cells: Vec<Vec<Frame>> = vec![Vec::new(); columns];
         // The refreshes which had to show the frame before them again.
         let mut late = vec![false; columns];
         let mut filled = 0;
         let from = (selected - (center as i64 + 1) * unit).max(0) as u64;
         let start = session.frames.partition_point(|frame| frame.shown < from);
         for frame in session.frames.range(start..) {
-            let distance = frame.shown as i64 - selected;
-            let column = (distance as f64 / unit as f64).round() as i64 + center as i64;
+            let column = column_of(frame.shown as i64);
             // Without a gap, there is a break before the frame, and nothing is known about it.
             let known = if frame.gap > 0 { filled } else { column };
             for i in known.max(0)..column.min(columns as i64) {
@@ -1836,16 +1944,23 @@ impl View<'_> {
                 break;
             }
             if column >= 0 {
-                cells[column as usize] = Some(*frame);
+                cells[column as usize].push(*frame);
             }
         }
+        let frames_in = cells;
+        let cells: Vec<Option<Frame>> = frames_in.iter().map(|f| worst(session, f)).collect();
 
         let what = if full {
             "  Latency of each frame, from the osu! update to the screen"
         } else {
             "  Latency of each frame, from when it is ready to the screen"
         };
-        let text = format!("   one column is one refresh, {refresh:.2} ms");
+        let text = if single {
+            format!("   one column is one refresh, {refresh:.2} ms")
+        } else {
+            let ms = unit as f32 / 1000.;
+            format!("   one column is {refreshes_each} refreshes, {ms:.0} ms, with the worst frame")
+        };
         let mut lines = vec![Line::styled(what, BOLD).with(text, DIM)];
         let mut cursor = Line::new();
         cursor.pad_to(LEFT + center);
@@ -1897,15 +2012,15 @@ impl View<'_> {
         }
         // Marks at round times, which move with the frames.
         let wall = session.wall.unix_us(selection.frame.shown) as i64;
-        let steps = [10, 20, 50, 100, 200, 500, 1000, 2000].map(|ms| ms * 1000);
+        let steps =
+            [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 15_000].map(|ms| ms * 1000);
         // Far enough apart for their times.
         let step = steps.into_iter().find(|step| *step >= 15 * unit);
         let step = step.unwrap_or(5_000_000);
         let first = (wall - center as i64 * unit).div_euclid(step) + 1;
         let marks: Vec<(usize, u64)> = (first..)
-            .map(|i| i * step - wall)
-            .map(|from| ((from as f64 / unit as f64).round() as i64, selected + from))
-            .map(|(column, time)| ((column + center as i64) as usize, time as u64))
+            .map(|i| selected + i * step - wall)
+            .map(|time| (column_of(time).max(0) as usize, time as u64))
             .take_while(|(column, _)| *column < columns)
             .collect();
         let mut line = Line::styled(format!("{:>LEFT$}", "┼"), DIM);
@@ -1914,25 +2029,44 @@ impl View<'_> {
             line.push(if mark { "┬" } else { "─" }, DIM);
         }
         lines.push(line);
-        let mut line = Line::plain(format!("{:>12} │", "new frame"));
-        for (frame, late) in cells.iter().zip(&late) {
-            match (frame, late) {
-                (Some(_), _) => line.push("█", PLAIN),
-                (None, true) => line.push("·", DIM),
-                (None, false) => line.push(" ", PLAIN),
+        let mut line = Line::plain(format!(
+            "{:>12} │",
+            if single { "new frame" } else { "stutter" }
+        ));
+        for ((frame, frames), late) in cells.iter().zip(&frames_in).zip(&late) {
+            let stay = frames.iter().filter(|frame| frame.lost > 0);
+            let stay = stay.map(|frame| frame.stay).max();
+            match (frame, stay) {
+                (Some(_), _) if single => line.push("█", PLAIN),
+                (Some(frame), Some(stay)) => {
+                    let style = if frame.in_map {
+                        color(stay_color(stay))
+                    } else {
+                        DIM
+                    };
+                    let cell = char::from_digit(stay.into(), 10).unwrap_or('+');
+                    line.push(cell, style);
+                }
+                (Some(_), None) => line.push("·", DIM),
+                (None, _) if *late => line.push("·", DIM),
+                (None, _) => line.push(" ", PLAIN),
             }
         }
-        let label = "  · no new frame of the game";
-        if line.width() + label.len() <= self.width {
+        let label = if single {
+            "  · no new frame of the game"
+        } else {
+            "  how long the worst one was, in refreshes, + is over 9"
+        };
+        if line.width() + label.chars().count() <= self.width {
             line.push(label, DIM);
         }
         lines.push(line);
         // Few frames show a press first, so they are hard to find without marks.
         if session.press_times.to_sound.count() > 0 {
             let mut line = Line::plain(format!("{:>12} │", "key press"));
-            for frame in &cells {
-                let presses = frame.map(|frame| session.presses_of(&frame));
-                let presses = presses.unwrap_or_default();
+            for frames in &frames_in {
+                let presses = frames.iter().flat_map(|frame| session.presses_of(frame));
+                let presses: Vec<KeyPress> = presses.collect();
                 match presses.iter().any(|press| press.sound.is_some()) {
                     true => line.push("●", PLAIN),
                     false if !presses.is_empty() => line.push("○", DIM),
@@ -1948,11 +2082,11 @@ impl View<'_> {
         }
         if self.shows_composited() {
             let mut line = Line::plain(format!("{:>12} │", "scanout"));
-            for frame in &cells {
-                match frame {
-                    Some(frame) if !frame.direct_scanout => line.push("◆", color(Color::Warn)),
-                    Some(_) => line.push("·", DIM),
-                    None => line.push(" ", PLAIN),
+            for frames in &frames_in {
+                if frames.iter().any(|frame| !frame.direct_scanout) {
+                    line.push("◆", color(Color::Warn));
+                } else {
+                    line.push(if frames.is_empty() { " " } else { "·" }, DIM);
                 }
             }
             let label = "  · direct scanout (good)   ◆ composited (bad)";
@@ -1988,7 +2122,7 @@ impl View<'_> {
                 (sound.levels_in(shown..shown), " around this frame")
             }
             Some(selection) => {
-                let candles = Candles::new(self.session, candle_columns(self.width));
+                let candles = self.candles();
                 let levels = candles.column(selection.second).and_then(|column| {
                     let first = candles.list[column].first;
                     sound.levels_in(first * 1_000_000..(first + candles.seconds) * 1_000_000)
@@ -2302,7 +2436,7 @@ impl View<'_> {
             return lines;
         }
 
-        let candles = Candles::new(session, candle_columns(self.width));
+        let candles = self.candles();
         let Some(column) = candles.column(selection.second) else {
             return Vec::new();
         };
@@ -2769,13 +2903,13 @@ impl View<'_> {
         let text = if !self.session.has_frames() {
             "  d doctor   Ctrl+Q quit"
         } else if self.zoomed {
-            "  ←→ frame   n next stutter   s next hit sound   Esc back to the column   d doctor   ? all keys   Ctrl+Q quit"
+            "  ←→ frame   +- zoom   n next stutter   s next hit sound   Esc back to the column   d doctor   ? all keys   Ctrl+Q quit"
         } else if self.selection.is_some() {
-            "  ←→ column   ↑↓ frame in it   n next stutter   Enter frames   Esc back to the whole session   d doctor   ? keys   Ctrl+Q quit"
+            "  ←→ column   ↑↓ frame in it   +- zoom   n next stutter   Enter frames   Esc back to the whole session   d doctor   ? keys   Ctrl+Q quit"
         } else {
             let details = if self.details { "less" } else { "details" };
             let text = format!(
-                "  ←→ pick a column   n next stutter   Enter frames   Tab {details}   d doctor and settings   ? keys   Ctrl+Q quit"
+                "  ←→ pick a column   +- zoom   n next stutter   Enter frames   Tab {details}   d doctor and settings   ? keys   Ctrl+Q quit"
             );
             return Line::styled(text, DIM);
         };
@@ -3021,6 +3155,10 @@ fn help() -> Vec<Line> {
         (
             "↑ ↓",
             "a faster or slower frame, then on to the previous or next column",
+        ),
+        (
+            "+ -",
+            "less or more time in a column, from single frames to the whole session",
         ),
         ("n N", "the next or previous stutter"),
         (

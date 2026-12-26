@@ -2202,7 +2202,7 @@ fn usual_stay(frames: &[Frame], commit_rate: f32) -> u16 {
 
 #[cfg(test)]
 #[path = "../examples/simulate.rs"]
-mod simulate;
+pub mod simulate;
 
 #[cfg(test)]
 mod tests {
@@ -2281,6 +2281,7 @@ mod tests {
                 session: &session,
                 selection: None,
                 zoomed: false,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -2340,6 +2341,7 @@ mod tests {
                 session: &session,
                 selection: None,
                 zoomed: false,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -2725,6 +2727,7 @@ mod tests {
             session: &session,
             selection: None,
             zoomed: false,
+            zoom: view::Zoom::default(),
             help: false,
             details: true,
             doctor: None,
@@ -2928,6 +2931,7 @@ mod tests {
                 session: &session,
                 selection: Some(view::Selection { second, frame }),
                 zoomed,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -3008,6 +3012,7 @@ mod tests {
                 session,
                 selection,
                 zoomed,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -3116,6 +3121,7 @@ mod tests {
                             session: &session,
                             selection: Some(view::Selection { second, frame }),
                             zoomed: false,
+                            zoom: view::Zoom::default(),
                             help: false,
                             details: true,
                             doctor: None,
@@ -3184,6 +3190,7 @@ mod tests {
                 session: &session,
                 selection,
                 zoomed: false,
+                zoom: view::Zoom::default(),
                 help: false,
                 details,
                 doctor: None,
@@ -3231,6 +3238,7 @@ mod tests {
                 session,
                 selection: None,
                 zoomed: false,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -3304,6 +3312,7 @@ mod tests {
                 session: &session,
                 selection,
                 zoomed,
+                zoom: view::Zoom::default(),
                 help: false,
                 details: true,
                 doctor: None,
@@ -3378,6 +3387,7 @@ mod tests {
             session,
             selection: None,
             zoomed: false,
+            zoom: view::Zoom::default(),
             help: false,
             details: true,
             doctor: None,
