@@ -1057,10 +1057,10 @@ impl View<'_> {
         if self.shows_composited() {
             lines.push(strip(
                 "scanout",
-                "✓ direct scanout (good)   ✗ composited (bad)",
+                "· direct scanout (good)   ◆ composited (bad)",
                 &|candle| match candle.composited {
-                    0 => ('✓', DIM),
-                    _ => ('✗', color(Color::Warn)),
+                    0 => ('·', DIM),
+                    _ => ('◆', color(Color::Warn)),
                 },
             ));
         }
@@ -1950,12 +1950,12 @@ impl View<'_> {
             let mut line = Line::plain(format!("{:>12} │", "scanout"));
             for frame in &cells {
                 match frame {
-                    Some(frame) if !frame.direct_scanout => line.push("✗", color(Color::Warn)),
-                    Some(_) => line.push("✓", DIM),
+                    Some(frame) if !frame.direct_scanout => line.push("◆", color(Color::Warn)),
+                    Some(_) => line.push("·", DIM),
                     None => line.push(" ", PLAIN),
                 }
             }
-            let label = "  ✓ direct scanout (good)   ✗ composited (bad)";
+            let label = "  · direct scanout (good)   ◆ composited (bad)";
             if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
