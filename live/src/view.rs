@@ -1985,20 +1985,33 @@ impl View<'_> {
         };
         let scanout = match summary.composited {
             0 => "all frames direct scanout".to_owned(),
-            drawn => format!("{} composited", plural(drawn, "frame")),
+            drawn => {
+                let why = if session.is_on_other_gpu(summary) {
+                    "\nprobably because osu! runs on another GPU than the monitor"
+                } else {
+                    ""
+                };
+                format!("{} composited{why}", plural(drawn, "frame"))
+            }
         };
         items.push(match &session.without_niri {
             None => (
                 "niri",
                 format!("{mode}, {start}, {scanout}"),
-                session.drawn_too_early().is_some(),
+                session.drawn_too_early().is_some() || session.is_on_other_gpu(summary),
             ),
             Some(game) => {
                 let place = desktop(game);
-                let text = format!(
+                let mut text = format!(
                     "{place} does not tell what it does with each frame, only the patched niri does"
                 );
-                ("desktop", text, false)
+                let clocks = session.latest_clocks();
+                let other_gpu = clocks.is_some_and(|clocks| clocks.monitor_gpu.is_some());
+                if other_gpu {
+                    text +=
+                        "\nmaybe no direct scanout, as osu! runs on another GPU than the monitor";
+                }
+                ("desktop", text, other_gpu)
             }
         });
         let now = session.latest_clocks();

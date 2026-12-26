@@ -179,6 +179,7 @@ pub struct Clocks {
     pub cpu_driver: Option<String>,
     pub governor: Option<String>,
     pub energy_preference: Option<String>,
+    /// Of the GPU which osu! renders on, like all `gpu_*`, or of the monitor's if that is unknown.
     pub gpu_mhz: Option<u32>,
     /// Whether an AMD GPU slept at this moment (GFXOFF).
     pub gpu_asleep: Option<bool>,
@@ -193,9 +194,19 @@ pub struct Clocks {
     pub on_battery: Option<bool>,
     /// amdgpu's power_dpm_force_performance_level.
     pub gpu_level: Option<String>,
+    /// The GPU with the monitor, if osu! renders on another one. The desktop draws there.
+    pub monitor_gpu: Option<MonitorGpu>,
     /// OSU_FRAMEWORK_KEY_DELAY of the game, in milliseconds.
     pub click_delay_ms: Option<f32>,
     pub sound: Option<SoundBuffer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorGpu {
+    pub device: Option<String>,
+    pub mhz: Option<u32>,
+    pub temperature: Option<u32>,
 }
 
 /// The buffer of the sound card, from which it plays. Counts in samples per channel.

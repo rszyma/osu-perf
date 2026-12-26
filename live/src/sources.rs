@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::Event;
-use crate::input::{self, Clocks, Game, Input, SoundBuffer, Suspect, SuspectsLine};
+use crate::input::{self, Clocks, Game, Input, MonitorGpu, SoundBuffer, Suspect, SuspectsLine};
 
 /// Starts `niri msg`, which prints a line per second. Its errors come as lines too.
 ///
@@ -231,7 +231,7 @@ fn read_new(path: &Path, position: &mut Option<u64>) -> io::Result<Vec<String>> 
 /// milliseconds, so that the samples do not all come at the same time after a frame.
 pub fn sample_clocks(focused: Arc<AtomicBool>, events: Sender<Event>) {
     thread::spawn(move || {
-        let gpu = find_gpu();
+        let mut gpus = Gpus::new(Path::new("/sys/class/drm"));
         let mut pid = None;
         let mut sound = SoundProbe::default();
         for shift in (0..8).cycle() {
@@ -245,11 +245,12 @@ pub fn sample_clocks(focused: Arc<AtomicBool>, events: Sender<Event>) {
                 continue;
             }
             pid = pid.filter(|pid| is_osu(*pid)).or_else(find_osu);
+            gpus.follow(Path::new("/proc"), pid);
             let clocks = Clocks {
                 sound: sound.sample(Path::new("/proc/asound"), |card, device, thread| {
                     pid.is_some_and(|pid| plays_on(pid, card, device, thread))
                 }),
-                ..read_clocks(pid, gpu.as_deref())
+                ..read_clocks(pid, &gpus)
             };
             let line = clocks.to_line();
             if events.send(Event::Line(line)).is_err() {
@@ -410,7 +411,8 @@ pub fn run_doctor(events: Sender<Event>) {
     });
 }
 
-fn read_clocks(pid: Option<u32>, gpu: Option<&Path>) -> Clocks {
+fn read_clocks(pid: Option<u32>, gpus: &Gpus) -> Clocks {
+    let (gpu, monitor) = gpus.used();
     let cpus = pid.map(game_cpus).unwrap_or_default();
     let cpufreq = |cpu: u32, file: &str| {
         read(Path::new(&format!(
@@ -423,7 +425,7 @@ fn read_clocks(pid: Option<u32>, gpu: Option<&Path>) -> Clocks {
         .map(|khz| khz / 1000)
         .collect();
     let any = cpus.first().copied().unwrap_or(0);
-    let gpu_mhz = gpu.and_then(gpu_mhz);
+    let mhz_now = gpu.and_then(gpu_mhz);
     let gpu_level = gpu.and_then(|gpu| read(&gpu.join("device/power_dpm_force_performance_level")));
     Clocks {
         monotonic_us: monotonic_us(),
@@ -431,14 +433,19 @@ fn read_clocks(pid: Option<u32>, gpu: Option<&Path>) -> Clocks {
         cpu_driver: cpufreq(any, "scaling_driver"),
         governor: cpufreq(any, "scaling_governor"),
         energy_preference: cpufreq(any, "energy_performance_preference"),
-        gpu_mhz: gpu_mhz.filter(|mhz| *mhz > 0),
-        gpu_asleep: gpu_mhz.filter(|_| gpu_level.is_some()).map(|mhz| mhz == 0),
+        gpu_mhz: mhz_now.filter(|mhz| *mhz > 0),
+        gpu_asleep: mhz_now.filter(|_| gpu_level.is_some()).map(|mhz| mhz == 0),
         gpu_device: gpu.and_then(pci_name),
         gpu_memory_mhz: gpu.and_then(gpu_memory_mhz),
         cpu_temperature: cpu_temperature(Path::new("/sys/class/hwmon")),
         on_battery: on_battery(Path::new("/sys/class/power_supply")),
-        gpu_temperature: gpu.and_then(|gpu| temperature_in(&gpu.join("device/hwmon"), |_| true)),
+        gpu_temperature: gpu.and_then(gpu_temperature),
         gpu_level,
+        monitor_gpu: monitor.map(|gpu| MonitorGpu {
+            device: pci_name(gpu),
+            mhz: gpu_mhz(gpu),
+            temperature: gpu_temperature(gpu),
+        }),
         click_delay_ms: pid.and_then(click_delay),
         sound: None,
     }
@@ -718,18 +725,145 @@ fn click_delay(pid: u32) -> Option<f32> {
     })
 }
 
-/// The card with a monitor whose clock can be read.
-fn find_gpu() -> Option<PathBuf> {
-    let entries: Vec<_> = fs::read_dir("/sys/class/drm").ok()?.flatten().collect();
-    let cards = entries.iter().filter_map(|entry| {
+/// The GPUs which osu! and the monitor use.
+struct Gpus {
+    cards: Vec<PathBuf>,
+    /// The first one is the one to use if the GPU of the game is unknown.
+    with_monitor: Vec<PathBuf>,
+    game: Option<PathBuf>,
+    pid: Option<u32>,
+    /// How often to look again. amdgpu can hold up the game for a moment while it is asked, so this
+    /// ends as soon as the answer is clear.
+    tries: u32,
+}
+
+impl Gpus {
+    const TRIES: u32 = 10;
+    /// Programs also open the GPUs which they do not use, for a short time.
+    const CLEAR: u64 = 100_000_000;
+
+    fn new(drm: &Path) -> Self {
+        let entries = fs::read_dir(drm).into_iter().flatten().flatten();
+        let is_card = |name: &str| {
+            let number = name.strip_prefix("card");
+            number.is_some_and(|number| number.parse::<u32>().is_ok())
+        };
+        let cards = entries.filter(|entry| entry.file_name().to_str().is_some_and(is_card));
+        Self {
+            cards: cards.map(|entry| entry.path()).collect(),
+            with_monitor: gpus_with_monitor(drm),
+            game: None,
+            pid: None,
+            tries: 0,
+        }
+    }
+
+    /// Finds the GPU of the game, if there is more than one.
+    fn follow(&mut self, proc: &Path, pid: Option<u32>) {
+        if self.pid != pid {
+            self.pid = pid;
+            self.game = None;
+            self.tries = Self::TRIES;
+        }
+        let Some(pid) = pid.filter(|_| self.tries > 0 && self.cards.len() > 1) else {
+            return;
+        };
+        self.tries -= 1;
+        let process = proc.join(pid.to_string());
+        if let Some((device, time)) = busiest_gpu(&process) {
+            let is_it = |card: &&PathBuf| pci_name(card).as_ref() == Some(&device);
+            self.game = self.cards.iter().find(is_it).cloned();
+            if time >= Self::CLEAR {
+                self.tries = 0;
+            }
+        } else if uses_nvidia(&process) {
+            let is_nvidia = |card: &&PathBuf| {
+                read(&card.join("device/vendor")).is_some_and(|vendor| vendor == "0x10de")
+            };
+            self.game = self.cards.iter().find(is_nvidia).cloned();
+        }
+    }
+
+    /// The GPU of the game, or the one with the monitor if that is unknown, and the one with the
+    /// monitor if it is another one.
+    fn used(&self) -> (Option<&Path>, Option<&Path>) {
+        let monitor = self.with_monitor.first().map(PathBuf::as_path);
+        match self.game.as_deref() {
+            // With a monitor on both, it is unknown which one shows the game.
+            Some(game) if self.with_monitor.iter().any(|card| card == game) => (Some(game), None),
+            Some(game) => (Some(game), monitor),
+            // Not the numbers of another GPU for the first seconds.
+            None if self.tries > 0 && self.pid.is_some() && self.cards.len() > 1 => (None, None),
+            None => (monitor, None),
+        }
+    }
+}
+
+/// The PCI name of the GPU which worked the most for the process, and for how many nanoseconds.
+/// See drm-usage-stats.rst in the kernel. NVIDIA's own driver does not tell.
+fn busiest_gpu(process: &Path) -> Option<(String, u64)> {
+    // The process can have the same client open several times.
+    let mut clients: HashMap<(String, String), u64> = HashMap::new();
+    for entry in fs::read_dir(process.join("fd")).ok()?.flatten() {
+        let is_gpu = fs::read_link(entry.path()).is_ok_and(|file| file.starts_with("/dev/dri"));
+        let info = is_gpu.then(|| read(&process.join("fdinfo").join(entry.file_name())));
+        let Some(info) = info.flatten() else {
+            continue;
+        };
+        let (mut device, mut client, mut time) = (None, String::new(), 0);
+        for line in info.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            let number = || value.split(' ').next()?.parse::<u64>().ok();
+            if key == "drm-pdev" {
+                device = Some(value.to_owned());
+            } else if key == "drm-client-id" {
+                client = value.to_owned();
+            } else if key.starts_with("drm-engine-") && value.ends_with(" ns") {
+                time += number().unwrap_or(0);
+            } else if key.starts_with("drm-cycles-") {
+                // xe has only these, about 50 ns each.
+                time += number().unwrap_or(0) * 50;
+            }
+        }
+        if let Some(device) = device {
+            clients.insert((device, client), time);
+        }
+    }
+    let mut times: HashMap<String, u64> = HashMap::new();
+    for ((device, _), time) in clients {
+        *times.entry(device).or_default() += time;
+    }
+    let used = times.into_iter().filter(|(_, time)| *time > 0);
+    used.max_by_key(|(_, time)| *time)
+}
+
+/// Whether the process has a GPU open through NVIDIA's own driver.
+fn uses_nvidia(process: &Path) -> bool {
+    let files = fs::read_dir(process.join("fd")).into_iter().flatten();
+    files.flatten().any(|entry| {
+        let file = fs::read_link(entry.path()).unwrap_or_default();
+        let number = file
+            .to_str()
+            .and_then(|file| file.strip_prefix("/dev/nvidia"));
+        number.is_some_and(|number| number.parse::<u32>().is_ok())
+    })
+}
+
+/// The cards with a monitor, first those whose clock can be read.
+fn gpus_with_monitor(drm: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(drm).into_iter().flatten().flatten();
+    let cards = entries.filter_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
         let (card, _) = name.split_once('-')?;
         let enabled = read(&entry.path().join("enabled"))? == "enabled";
-        enabled.then(|| Path::new("/sys/class/drm").join(card))
+        enabled.then(|| drm.join(card))
     });
-    let cards: Vec<_> = cards.collect();
-    let with_clock = cards.iter().find(|card| gpu_mhz(card).is_some());
-    with_clock.or(cards.first()).cloned()
+    let mut cards: Vec<_> = cards.collect();
+    cards.sort_by_key(|card| gpu_mhz(card).is_none());
+    cards
 }
 
 fn pci_name(card: &Path) -> Option<String> {
@@ -754,6 +888,10 @@ fn gpu_mhz(card: &Path) -> Option<u32> {
     let mut clocks = monitors.filter_map(|monitor| read(&monitor.path().join("freq1_input")));
     let hz: u64 = clocks.next()?.parse().ok()?;
     Some((hz / 1_000_000) as u32)
+}
+
+fn gpu_temperature(card: &Path) -> Option<u32> {
+    temperature_in(&card.join("device/hwmon"), |_| true)
 }
 
 /// amdgpu only.
@@ -793,6 +931,91 @@ mod tests {
         }
         assert_eq!(cpu_temperature(&root), Some(93));
         assert_eq!(cpu_temperature(&root.join("missing")), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn follows_the_gpu_of_the_game() {
+        let root = std::env::temp_dir().join(format!("osu-perf-gpus-{}", std::process::id()));
+        let (drm, proc) = (root.join("drm"), root.join("proc"));
+        let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+        let (inner, other) = ("0000:05:00.0", "0000:01:00.0");
+        for (card, device, vendor) in [("card0", other, "0x10de"), ("card1", inner, "0x1002")] {
+            let pci = root.join("devices").join(device);
+            fs::create_dir_all(&pci).unwrap();
+            fs::write(pci.join("vendor"), format!("{vendor}\n")).unwrap();
+            fs::create_dir_all(drm.join(card)).unwrap();
+            link(pci, drm.join(card).join("device")).unwrap();
+        }
+        fs::create_dir_all(drm.join("card1-eDP-1")).unwrap();
+        fs::write(drm.join("card1-eDP-1/enabled"), "enabled\n").unwrap();
+        let open = |pid: u32, fd: u32, file: &str, info: &str| {
+            let process = proc.join(pid.to_string());
+            fs::create_dir_all(process.join("fd")).unwrap();
+            fs::create_dir_all(process.join("fdinfo")).unwrap();
+            link(file.into(), process.join(format!("fd/{fd}"))).unwrap();
+            fs::write(process.join(format!("fdinfo/{fd}")), info).unwrap();
+        };
+        let info = |device: &str, client: u32, engine: &str| {
+            format!("pos:\t0\ndrm-pdev:\t{device}\ndrm-client-id:\t{client}\n{engine}\n")
+        };
+        let gfx = |ns: u64| format!("drm-engine-capacity-gfx:\t9\ndrm-engine-gfx:\t{ns} ns");
+        let render = "/dev/dri/renderD128";
+        // On the other GPU. The two files of one client on the inner GPU count once.
+        open(1, 3, render, &info(inner, 7, &gfx(300_000_000)));
+        open(1, 4, render, &info(inner, 7, &gfx(300_000_000)));
+        open(
+            1,
+            5,
+            "/dev/dri/renderD129",
+            &info(other, 8, &gfx(500_000_000)),
+        );
+        // On the GPU with the monitor.
+        open(2, 3, render, &info(inner, 9, &gfx(300_000_000)));
+        // With NVIDIA's own driver, which has no times.
+        open(3, 3, "/dev/nvidia0", "pos:\t0\n");
+        open(3, 4, render, &info(inner, 10, ""));
+        // Nothing is known yet.
+        open(4, 3, render, &info(inner, 11, ""));
+        // xe has cycles.
+        let cycles = "drm-cycles-rcs:\t9000000\ndrm-total-cycles-rcs:\t99999999999";
+        open(5, 3, render, &info(other, 12, cycles));
+
+        let mut gpus = Gpus::new(&drm);
+        assert_eq!(gpus.cards.len(), 2);
+        let (outer_card, inner_card) = (drm.join("card0"), drm.join("card1"));
+        let (outer_card, inner_card) = (outer_card.as_path(), inner_card.as_path());
+        let both = (Some(outer_card), Some(inner_card));
+        assert_eq!(gpus.used(), (Some(inner_card), None));
+        gpus.follow(&proc, Some(1));
+        assert_eq!((gpus.used(), gpus.tries), (both, 0));
+        gpus.follow(&proc, Some(2));
+        assert_eq!((gpus.used(), gpus.tries), ((Some(inner_card), None), 0));
+        gpus.follow(&proc, Some(3));
+        assert_eq!(gpus.used(), both);
+        gpus.follow(&proc, Some(5));
+        assert_eq!((gpus.used(), gpus.tries), (both, 0));
+        gpus.follow(&proc, Some(4));
+        assert_eq!(gpus.used(), (None, None));
+        for _ in 0..Gpus::TRIES {
+            gpus.follow(&proc, Some(4));
+        }
+        assert_eq!(gpus.used(), (Some(inner_card), None));
+
+        // With a monitor on both.
+        gpus.with_monitor.push(outer_card.to_owned());
+        gpus.follow(&proc, Some(1));
+        assert_eq!(gpus.used(), (Some(outer_card), None));
+        gpus.with_monitor.pop();
+        gpus.follow(&proc, None);
+
+        // With one GPU, there is nothing to ask.
+        gpus.cards.pop();
+        gpus.follow(&proc, Some(1));
+        assert_eq!(
+            (gpus.used(), gpus.tries),
+            ((Some(inner_card), None), Gpus::TRIES)
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 

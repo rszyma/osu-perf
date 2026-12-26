@@ -891,6 +891,14 @@ impl Session {
         results
     }
 
+    /// Whether most of the frames were composited, and osu! runs on another GPU than the monitor, which
+    /// is the likely reason then.
+    pub fn is_on_other_gpu(&self, summary: &Summary) -> bool {
+        let clocks = self.latest_clocks();
+        let other = clocks.is_some_and(|clocks| clocks.monitor_gpu.is_some());
+        other && summary.composited * 2 > summary.frames
+    }
+
     fn check_scanout(&self) -> Option<Check> {
         if self.without_niri.is_some() {
             return None;
@@ -913,6 +921,12 @@ impl Session {
         // A few are normal while the window opens or the focus changes.
         let bad = composited * 100 > frames;
         let hint = "something was over osu!, such as a notification, or osu! was not in fullscreen; the row \"composited\" of the chart shows when";
+        let other_gpu = "osu! runs on another GPU than the monitor, which is probably why: see \"GPU\" in the doctor";
+        let hint = if self.is_on_other_gpu(summary) {
+            other_gpu
+        } else {
+            hint
+        };
         Some(result("Compositor", bad, detail, hint))
     }
 
@@ -2419,6 +2433,33 @@ mod tests {
             let latency = session.typical_latency().unwrap();
             assert!((3.7..3.9).contains(&latency), "{latency}");
         }
+    }
+
+    #[test]
+    fn tells_if_frames_are_composited_because_of_two_gpus() {
+        let recording = Simulation::default().run(&story("smooth"));
+        let gpu = "\"monitor_gpu\":{\"device\":\"0000:05:00.0\"},\"gpu_level\"";
+        let other = recording.replace("\"gpu_level\"", gpu);
+        let reason = "probably because osu! runs on another GPU than the monitor";
+        // Direct scanout can still work.
+        assert!(!panel(&play(&other)).contains("another GPU"));
+        let drawn =
+            |text: &str| text.replace("\"direct_scanout\":true", "\"direct_scanout\":false");
+        assert!(!panel(&play(&drawn(&recording))).contains("another GPU"));
+        let session = play(&drawn(&other));
+        assert!(panel(&session).contains(reason), "{}", panel(&session));
+        assert!(
+            session
+                .check_scanout()
+                .unwrap()
+                .hint
+                .contains("another GPU")
+        );
+
+        // Another compositor does not tell, so it is a guess.
+        let guess = "maybe no direct scanout, as osu! runs on another GPU";
+        assert!(panel(&play(&without_niri(&other, None))).contains(guess));
+        assert!(!panel(&play(&without_niri(&recording, None))).contains(guess));
     }
 
     #[test]
