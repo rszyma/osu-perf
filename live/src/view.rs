@@ -317,6 +317,51 @@ impl Candle {
     }
 }
 
+/// The same lines with the chart stretched around the cursor, or squeezed if `factor` is below 1. It is
+/// for a moment between two levels of zoom, so it does not need the frames.
+pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
+    let mut lines = lines.to_vec();
+    let cells: Vec<_> = lines.iter().map(Line::cells).collect();
+    let mark = |row: &Vec<(char, Style)>| row.get(LEFT - 1).map(|(c, _)| *c);
+    let find = |c: char| cells.iter().position(|row| mark(row) == Some(c));
+    let (Some(first), Some(bottom)) = (find('┤'), find('┼')) else {
+        return lines;
+    };
+    let columns = cells[bottom].len() - LEFT;
+    let cursor = cells[..first].iter().rev();
+    let cursor = cursor
+        .take(1)
+        .find_map(|row| row.iter().position(|(c, _)| *c == '▼'));
+    let center = cursor.map_or(columns * 7 / 10, |at| at.saturating_sub(LEFT)) as f32;
+    for (line, cells) in lines.iter_mut().zip(&cells).skip(first) {
+        if cells.is_empty() {
+            break;
+        }
+        // The times do not fit in between.
+        if !matches!(mark(cells), Some('┤' | '│' | '┼')) {
+            *line = Line::plain(" ");
+            continue;
+        }
+        let mut row = Line::new();
+        for (c, style) in &cells[..LEFT] {
+            row.push(*c, *style);
+        }
+        for i in 0..columns {
+            let from = (center + (i as f32 - center) / factor).round();
+            let cell = (from >= 0. && (from as usize) < columns)
+                .then(|| cells.get(LEFT + from as usize))
+                .flatten();
+            let (c, style) = cell.copied().unwrap_or((' ', PLAIN));
+            row.push(c, style);
+        }
+        for (c, style) in cells.iter().skip(LEFT + columns) {
+            row.push(*c, *style);
+        }
+        *line = row;
+    }
+    lines
+}
+
 /// How many columns the candles can use.
 pub fn candle_columns(width: usize) -> usize {
     if width >= LEFT + 40 + LABELS {

@@ -117,6 +117,14 @@ impl Line {
         self.push(" ".repeat(column.saturating_sub(width)), PLAIN);
     }
 
+    /// Each character with its style.
+    pub fn cells(&self) -> Vec<(char, Style)> {
+        let parts = self.0.iter();
+        parts
+            .flat_map(|(style, text)| text.chars().map(|c| (c, *style)))
+            .collect()
+    }
+
     pub fn width(&self) -> usize {
         self.0.iter().map(|(_, text)| width(text)).sum()
     }

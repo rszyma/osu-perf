@@ -27,6 +27,7 @@ use crossterm::terminal::{
 use crossterm::{execute, queue, terminal};
 use session::{Frame, Session};
 use sources::Watch;
+use text::Line;
 use view::{Candles, DoctorPage, Selection, View, Zoom};
 
 const USAGE: &str = "\
@@ -345,6 +346,7 @@ impl Loop {
         received: &mpsc::Receiver<Event>,
     ) -> io::Result<()> {
         const REDRAW: Duration = Duration::from_secs(1);
+        const ZOOM_STEP: Duration = Duration::from_millis(60);
         let mut drawn: Option<Instant> = None;
         let mut dirty = false;
         let mut queued = None;
@@ -390,12 +392,29 @@ impl Loop {
                     if quit {
                         return Ok(());
                     }
+                    let zooms = matches!(key.code, KeyCode::Char('+' | '=' | '-'));
+                    let before =
+                        (zooms && drawn.is_some()).then(|| (app.level(), app.view(true).draw()));
                     app.press(key.code);
                     if std::mem::take(&mut app.check) {
                         app.run_doctor(events);
                     }
                     // While a key is held, only the last of the waiting presses needs to be drawn.
                     queued = received.try_recv().ok();
+                    if let Some((level, lines)) = before.filter(|(level, _)| *level != app.level())
+                    {
+                        let closer = app.level() < level;
+                        // About half the time in a column, in three equal steps.
+                        for step in [1., 2.] {
+                            if queued.is_some() {
+                                break;
+                            }
+                            let factor = f32::powf(2., if closer { step } else { -step } / 3.);
+                            app.print(&view::stretched(&lines, factor))?;
+                            // The next key does not wait for the end.
+                            queued = received.recv_timeout(ZOOM_STEP).ok();
+                        }
+                    }
                     dirty = true;
                     now = !matches!(queued, Some(Event::Key(_)));
                 }
@@ -504,13 +523,25 @@ impl App {
         }
     }
 
+    /// The time of a column, as something to compare.
+    fn level(&self) -> u64 {
+        match (self.zoomed, self.zoom.seconds) {
+            (true, _) => self.zoom.doubled.into(),
+            (false, Some(seconds)) => 100 + seconds,
+            (false, None) => u64::MAX,
+        }
+    }
+
     fn draw(&mut self) -> io::Result<()> {
         let (width, height) = terminal::size()?;
         self.size = (width.into(), height.into());
+        self.print(&self.view(true).draw())
+    }
+
+    fn print(&self, lines: &[Line]) -> io::Result<()> {
         let colors = std::env::var_os("NO_COLOR").is_none();
         let mut out = io::stdout().lock();
         queue!(out, BeginSynchronizedUpdate, MoveTo(0, 0))?;
-        let lines = self.view(true).draw();
         for (row, line) in lines.iter().take(self.size.1).enumerate() {
             // Not after the line: the cursor can still be on its last cell.
             queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
@@ -934,6 +965,28 @@ mod tests {
         assert_eq!(bin(&app), before);
         app.press(KeyCode::Esc);
         assert!(!app.zoomed && app.zoom.seconds.is_none() && app.selection.is_some());
+
+        // In between, only the chart changes, and the cursor stays.
+        let lines = app.view(true).draw();
+        for factor in [1.3, 0.7] {
+            let between = view::stretched(&lines, factor);
+            assert_eq!(between.len(), lines.len());
+            let mut changed = 0;
+            for (old, new) in lines.iter().zip(&between) {
+                let (old, new) = (old.render(300, false), new.render(300, false));
+                if new.trim().is_empty() || old == new {
+                    continue;
+                }
+                changed += 1;
+                // The texts on the right stay where they are.
+                assert_eq!(
+                    old.find("  one refresh").is_some(),
+                    new.ends_with("  one refresh")
+                );
+                assert!(old.chars().take(14).eq(new.chars().take(14)));
+            }
+            assert!(changed > 3, "{changed}");
+        }
 
         // Without the old frames, a second is the end.
         app.session.frames.clear();
