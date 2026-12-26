@@ -224,6 +224,9 @@ pub struct SoundBuffer {
     pub reads_ahead: u32,
     /// The least that was left in it since the sample before.
     pub left: i64,
+    /// How much was left on average since then. None in recordings from before it was measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub average: Option<f32>,
     /// How often the sound started again since then, normally because nothing was left. It can be more
     /// often, as this is only looked up some times per second.
     pub cuts: u32,
@@ -239,6 +242,17 @@ impl SoundBuffer {
     /// What is left when osu! writes in time: it does after each period.
     pub fn room(&self) -> i64 {
         i64::from(self.buffer.saturating_sub(self.period))
+    }
+
+    /// Whether the card can have read further than osu! wrote.
+    pub fn too_little(&self) -> bool {
+        self.left <= self.reads_ahead.into()
+    }
+
+    /// Whether it is the same buffer, so that what was left can be compared.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let settings = |sound: &Self| (sound.shared, sound.rate, sound.period, sound.buffer);
+        settings(self) == settings(other)
     }
 
     /// Whether the card can read further than osu! wrote, also when osu! writes in time. It then plays

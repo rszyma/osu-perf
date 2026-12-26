@@ -459,6 +459,8 @@ struct SoundProbe {
     cuts: u32,
     /// The least that was left since then.
     left: Option<i64>,
+    /// What was left each time it looked, times how long it waited before, and these times together.
+    looks: (f32, f32),
     last_cut: Option<Instant>,
 }
 
@@ -507,6 +509,8 @@ impl SoundProbe {
         let mut sound = now.sound.clone();
         sound.cuts = std::mem::take(&mut self.cuts);
         sound.left = self.left.take().unwrap_or(sound.buffer.into());
+        let (sum, weight) = std::mem::take(&mut self.looks);
+        sound.average = (weight > 0.).then(|| (sum / weight * 10.).round() / 10.);
         self.playing = Some(now);
         Some(sound)
     }
@@ -522,6 +526,7 @@ impl SoundProbe {
 
     /// Counts when the sound started again.
     fn watch(&mut self) {
+        let weight = self.pause().as_secs_f32();
         let Some(playing) = &mut self.playing else {
             return;
         };
@@ -539,8 +544,15 @@ impl SoundProbe {
             self.last_cut = Some(Instant::now());
             playing.started = started;
         }
-        if let Some(free) = field(&status, "avail_max").and_then(|free| free.parse::<i64>().ok()) {
-            let left = i64::from(playing.sound.buffer) - free;
+        let left = |name: &str| {
+            let free = field(&status, name)?.parse::<i64>().ok()?;
+            Some(i64::from(playing.sound.buffer) - free)
+        };
+        if let Some(now) = left("avail") {
+            self.looks.0 += now.max(0) as f32 * weight;
+            self.looks.1 += weight;
+        }
+        if let Some(left) = left("avail_max") {
             self.left = Some(self.left.map_or(left, |least| least.min(left)));
         }
     }
@@ -1113,6 +1125,8 @@ mod tests {
         assert_eq!((sound.card, sound.device, sound.shared), (1, 0, false));
         assert_eq!((sound.rate, sound.period, sound.buffer), (44100, 64, 128));
         assert_eq!((sound.left, sound.ran_out()), (40, false));
+        // Of the 128, 40 are free when it looks, but there were once more.
+        assert_eq!(sound.average, Some(88.));
         play("card1/pcm0p", "RUNNING", 7, "9.9", 88);
         assert!(sample().unwrap().ran_out());
         assert!(!sample().unwrap().ran_out());

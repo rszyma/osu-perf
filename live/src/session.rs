@@ -638,9 +638,81 @@ pub struct SoundSummary {
     /// a second are heard as one crackle.
     pub seconds: u32,
     pub crackles: u32,
+    /// All samples, and when each one ended in microseconds.
+    samples: Vec<(u64, SoundBuffer)>,
+}
+
+/// How full the sound buffer was, in milliseconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundLevels {
+    /// How many samples there are, about one per second.
+    pub seconds: u32,
+    /// None in recordings from before it was measured.
+    pub average: Option<f32>,
+    /// The lowest of each second: the typical one, and the lowest of all.
+    pub usual_low: f32,
+    pub lowest: f32,
+    /// In how many seconds less was left than the card needs, or it ran out.
+    pub too_little: u32,
+    pub cut_outs: u32,
+}
+
+impl SoundLevels {
+    fn of<'a>(samples: impl Iterator<Item = &'a SoundBuffer>) -> Option<Self> {
+        let samples: Vec<_> = samples.collect();
+        let mut lows: Vec<f32> = samples
+            .iter()
+            .map(|sound| sound.ms(sound.left).max(0.))
+            .collect();
+        lows.sort_by(f32::total_cmp);
+        let averages: Vec<f32> = samples
+            .iter()
+            .filter_map(|sound| Some(sound.average? * 1000. / sound.rate.max(1) as f32))
+            .collect();
+        let too_little = samples
+            .iter()
+            .filter(|sound| sound.ran_out() || sound.too_little());
+        Some(Self {
+            seconds: samples.len() as u32,
+            average: (!averages.is_empty())
+                .then(|| averages.iter().sum::<f32>() / averages.len() as f32),
+            lowest: *lows.first()?,
+            // Of an even number, the lower one, so that it was really measured.
+            usual_low: lows[(lows.len() - 1) / 2],
+            too_little: too_little.count() as u32,
+            cut_outs: samples.iter().map(|sound| sound.cut_outs()).sum(),
+        })
+    }
 }
 
 impl SoundSummary {
+    pub fn samples(&self) -> impl Iterator<Item = (u64, &SoundBuffer)> {
+        self.samples.iter().map(|(time, sound)| (*time, sound))
+    }
+
+    /// Of the samples with the newest settings, as others can not be compared.
+    pub fn levels(&self) -> Option<SoundLevels> {
+        let samples = self.samples().map(|(_, sound)| sound);
+        SoundLevels::of(samples.filter(|sound| sound.is_like(&self.buffer)))
+    }
+
+    /// The same for a time in microseconds. A sample tells about the second before it, so if none
+    /// is in this time, the next one counts.
+    pub fn levels_in(&self, range: Range<u64>) -> Option<SoundLevels> {
+        const LONGEST: u64 = 1_100_000;
+        let from = self
+            .samples
+            .partition_point(|(time, _)| *time < range.start);
+        let to = self.samples.partition_point(|(time, _)| *time < range.end);
+        let next = self.samples.get(from);
+        let to = match next {
+            Some((time, _)) if to <= from && *time < range.end + LONGEST => from + 1,
+            _ => to.max(from),
+        };
+        let samples = self.samples[from..to].iter().map(|(_, sound)| sound);
+        SoundLevels::of(samples.filter(|sound| sound.is_like(&self.buffer)))
+    }
+
     pub fn crackles_text(&self) -> String {
         let length = match self.seconds {
             seconds @ ..90 => format!("{seconds} s"),
@@ -1062,17 +1134,21 @@ impl Session {
         self.sound.as_ref()
     }
 
-    fn add_sound(&mut self, sound: &SoundBuffer) {
+    fn add_sound(&mut self, time: u64, sound: &SoundBuffer) {
         let left = sound.ms(sound.left).max(0.);
         let summary = self.sound.get_or_insert_with(|| SoundSummary {
             left,
             ..SoundSummary::default()
         });
+        if !summary.samples.is_empty() && !summary.buffer.is_like(sound) {
+            summary.left = left;
+        }
         summary.left = summary.left.min(left);
         summary.ran_out += sound.cut_outs();
         summary.seconds += 1;
         summary.crackles += u32::from(sound.ran_out());
         summary.buffer = sound.clone();
+        summary.samples.push((time, sound.clone()));
     }
 
     /// The warnings about what can keep the game from writing its sound in time.
@@ -1216,7 +1292,7 @@ impl Session {
             Input::Game(game) => self.add_game(game),
             Input::Clocks(clocks) => {
                 if let Some(sound) = &clocks.sound {
-                    self.add_sound(sound);
+                    self.add_sound(clocks.monotonic_us, sound);
                 }
                 if self.focused {
                     if let Some(asleep) = clocks.gpu_asleep {
@@ -2616,7 +2692,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_what_was_left_in_the_sound_buffer() {
+    fn shows_what_was_used_of_the_sound_buffer() {
         let recording = Simulation::default().run(&story("menus"));
         let mut samples = 0;
         let lines = recording.lines().map(|line| {
@@ -2643,11 +2719,11 @@ mod tests {
         let lines = view.draw().into_iter().map(|line| line.render(200, false));
         let row = lines
             .into_iter()
-            .find(|line| line.contains("buffer left │"));
+            .find(|line| line.contains("buffer drain │"));
         let row = row.unwrap();
         let (_, cells) = row.split_once('│').unwrap();
-        assert!(cells.starts_with("█x███████▁████"), "{cells}");
-        assert!(cells.contains("of 1.33 ms"), "{cells}");
+        assert!(cells.starts_with("▄x▄▄▄▄▄▄▄█▄▄▄▄"), "{cells}");
+        assert!(cells.contains("of 2.67 ms"), "{cells}");
     }
 
     #[test]
@@ -2655,11 +2731,12 @@ mod tests {
         let recording = Simulation::default().run(&story("smooth"));
         let block = |recording: &str| {
             let text = panel(&play(recording));
-            let from = text.find("  Sound").unwrap_or(text.len());
-            let end = text[from..]
-                .find("\n\n")
-                .map_or(text.len(), |end| from + end);
-            text[from..end].to_owned()
+            let blocks = text.split("\n\n").filter(|block| {
+                ["  Sound", "  Key presses"]
+                    .iter()
+                    .any(|name| block.starts_with(name))
+            });
+            blocks.collect::<Vec<_>>().join("\n\n")
         };
         let sound = |text: &str| recording.replace("\"period\":64,\"buffer\":128", text);
 
@@ -2675,19 +2752,13 @@ mod tests {
         assert!(row(&text, "Key delay").contains("1.00"), "{text}");
         assert!(row(&text, "waits for update").contains('░'), "{text}");
         assert!(
-            row(&text, "waits for next write").contains("0.67        1.33"),
+            row(&text, "waits for next write").contains("≈0.67       ≈1.33"),
             "{text}"
         );
         assert!(row(&text, "osu! judges it").contains('█'), "{text}");
         assert!(row(&text, "audio thread starts").contains('█'), "{text}");
         let buffer = row(&text, "waits in the buffer");
-        assert!(buffer.contains("1.33        1.33"), "{text}");
-        let (before, after) = buffer.split_once('┃').unwrap();
-        assert!(before.ends_with('░') && after.starts_with('░'), "{text}");
-        assert!(
-            text.contains("needs 0.67, at worst 0.85 were left\n"),
-            "{text}"
-        );
+        assert!(buffer.contains("≈1.33       ≈1.33"), "{text}");
         assert!(text.contains("up to 0.9 ms of silence"), "{text}");
         // Each press counts once, although two sounds start.
         let session = play(&recording);
@@ -2711,11 +2782,7 @@ mod tests {
         // As much as the card needs, but nothing to spare.
         let tight = "\"period\":32,\"buffer\":64,\"reads_ahead\":32";
         let text = block(&sound(tight).replace("\"left\":41", "\"left\":20"));
-        assert!(row(&text, "waits in the buffer").ends_with("░┃"), "{text}");
-        assert!(
-            text.contains("were left: too little, can crackle"),
-            "{text}"
-        );
+        assert!(text.contains("too far in"), "{text}");
         assert!(
             text.contains("→ in the launcher, set Period size"),
             "{text}"
@@ -2723,7 +2790,10 @@ mod tests {
 
         // A card which does not tell what it needs, and which ran out.
         let text = block(&recording.replace("\"restarted\":false", "\"cuts\":1"));
-        assert!(!text.contains('┃') && !text.contains("needs"), "{text}");
+        assert!(
+            !text.contains('┃') && text.contains("needs is not known"),
+            "{text}"
+        );
         assert!(text.contains("the sound cut out"), "{text}");
 
         // An osu! which does not log when sounds start: the presses, and the way through the card.
@@ -2811,14 +2881,17 @@ mod tests {
         let mut session = Session::default();
         let mut check = |period, buffer, reads_ahead| {
             session.sound = None;
-            session.add_sound(&SoundBuffer {
-                rate: 44_100,
-                period,
-                buffer,
-                reads_ahead,
-                left: 30,
-                ..SoundBuffer::default()
-            });
+            session.add_sound(
+                0,
+                &SoundBuffer {
+                    rate: 44_100,
+                    period,
+                    buffer,
+                    reads_ahead,
+                    left: 30,
+                    ..SoundBuffer::default()
+                },
+            );
             session.check_sound().unwrap()
         };
         let tight = check(32, 64, 32);
@@ -2897,6 +2970,192 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_sound_buffer_in_its_place() {
+        // The lowest level is another one each second, and once the sound cuts out.
+        let mut samples = 0;
+        let recording = Simulation::default().run(&story("mixed"));
+        let lines = recording.lines().map(|line| {
+            samples += u32::from(line.starts_with("{\"clocks\""));
+            let left = match samples {
+                9 => "\"cuts\":1,\"left\":0".to_owned(),
+                _ => format!("\"left\":{}", 28 + samples * 7 % 35),
+            };
+            let line = line.replace("\"left\":41", &left);
+            line.replace("\"buffer\":128", "\"buffer\":128,\"reads_ahead\":32")
+        });
+        let recording = lines.collect::<Vec<_>>().join("\n");
+        let session = play(&recording);
+        let draw = |session: &Session, selection, zoomed, width| {
+            let view = view::View {
+                session,
+                selection,
+                zoomed,
+                help: false,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width,
+                height: 200,
+            };
+            let lines = view.draw().into_iter();
+            lines
+                .map(|line| line.render(width, false))
+                .collect::<Vec<_>>()
+        };
+        // The line of the block, where its bars start, how long they are, and their mark.
+        let place = |lines: &[String]| {
+            let at = lines.iter().position(|line| line.starts_with("  worst "));
+            let line = &lines[at.unwrap()];
+            let bar = |c: &char| "█░▓│┃x".contains(*c);
+            let from = line.chars().position(|c| bar(&c)).unwrap();
+            let cells: Vec<char> = line.chars().skip(from).take_while(bar).collect();
+            let mark = cells.iter().position(|c| *c == '┃').unwrap();
+            // What must stay full is only after the deadline.
+            assert!(!cells[mark..].contains(&'█') && !cells[..mark].contains(&'▓'));
+            // Which way the sound goes, at both ends of the bars.
+            let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
+            assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
+            let deadline = &lines[at.unwrap() + 1];
+            let arrow = |text: &str| {
+                let at = deadline.find(text).unwrap();
+                deadline[..at].chars().count()
+            };
+            let right = if deadline.contains("▲ deadline") {
+                arrow("▲ deadline")
+            } else {
+                arrow("deadline ▲") + 9
+            };
+            assert_eq!(right, from + mark);
+            // The end of the first period, where osu! writes.
+            if deadline.contains("osu! refills") {
+                let first = cells.iter().position(|c| *c == '│').unwrap();
+                assert_eq!(arrow("osu! refills ▲") + 13, from + first);
+            }
+            (at.unwrap(), from, cells.len(), mark)
+        };
+        let find = |lines: &[String], name: &str| {
+            let line = lines.iter().find(|line| line.contains(name));
+            line.unwrap_or_else(|| panic!("no {name}: {lines:#?}"))
+                .clone()
+        };
+        for width in [80, 120, 200] {
+            let whole = place(&draw(&session, None, false, width));
+            let candles = view::Candles::new(&session, view::candle_columns(width));
+            let mut scales = std::collections::BTreeSet::new();
+            let mut verdicts = std::collections::BTreeSet::new();
+            let mut frames_at = std::collections::BTreeSet::new();
+            for (column, candle) in candles.list.iter().enumerate() {
+                let Some(frame) = candles.frames(&session, column, None).first().copied() else {
+                    continue;
+                };
+                let second = candle.first;
+                let selection = view::Selection { second, frame };
+                let lines = draw(&session, Some(selection), false, width);
+                assert_eq!(place(&lines), whole, "{lines:#?}");
+                verdicts.insert(find(&lines, "Sound buffer drain in this column"));
+                scales.extend(
+                    lines
+                        .iter()
+                        .filter_map(|line| line.split("  0  ").nth(1).map(str::to_owned)),
+                );
+                let lines = draw(&session, Some(selection), true, width);
+                let at = place(&lines);
+                assert_eq!((at.1, at.2, at.3), (whole.1, whole.2, whole.3));
+                frames_at.insert(at.0);
+            }
+            assert!(verdicts.len() >= 3, "{verdicts:?}");
+            assert_eq!((scales.len(), frames_at.len()), (1, 1), "{scales:?}");
+
+            // In a small terminal, it is there for all columns or for none.
+            for height in 10..70 {
+                let shown = candles
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(column, candle)| {
+                        let frame = *candles.frames(&session, column, None).first()?;
+                        let second = candle.first;
+                        let view = view::View {
+                            session: &session,
+                            selection: Some(view::Selection { second, frame }),
+                            zoomed: false,
+                            help: false,
+                            doctor: None,
+                            interactive: true,
+                            last_latency: None,
+                            width,
+                            height,
+                        };
+                        let mut lines = view.draw().into_iter();
+                        Some(lines.any(|line| line.render(width, false).starts_with("  worst ")))
+                    });
+                let shown: std::collections::BTreeSet<bool> = shown.collect();
+                assert_eq!(shown.len(), 1, "{width} x {height}");
+            }
+        }
+
+        // The average, the worst, and the cut.
+        let lines = draw(&session, None, false, 200);
+        let sound = session.sound().unwrap();
+        let levels = sound.levels().unwrap();
+        assert!(levels.usual_low > 0.6 && levels.lowest == 0.);
+        assert!((levels.average.unwrap() - 88.5 / 48.).abs() < 0.001);
+        assert!(find(&lines, "  worst ").contains("2.67 ms"));
+        assert!(find(&lines, "  worst ").contains("░░x"));
+        assert!(find(&lines, "  average ").contains("0.82 ms"));
+        assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
+
+        // Another size, as many as 8 periods, and the sound server. Without a measured average.
+        for periods in 2..=8 {
+            let other = recording
+                .replace("\"buffer\":128", &format!("\"buffer\":{}", periods * 64))
+                .replace(",\"average\":88.5", "")
+                .replace("\"shared\":false", "\"shared\":true");
+            let lines = draw(&play(&other), None, false, 80);
+            let (_, _, _, mark) = place(&lines);
+            assert_eq!(mark, (27. - 27. / (periods * 2) as f32).round() as usize);
+            let worst = find(&lines, "  worst ");
+            assert_eq!(worst.matches('│').count(), periods - 1, "{worst}");
+            assert!(!lines.iter().any(|line| line.contains("osu! refills")));
+            assert!(!lines.iter().any(|line| line.starts_with("  average ")));
+            find(&lines, "  usual peak ");
+            find(&lines, "Sound server buffer drain");
+        }
+    }
+
+    #[test]
+    fn compares_only_the_same_sound_buffer() {
+        let mut session = Session::default();
+        let mut add = |second: u64, buffer, left, average| {
+            let sound = SoundBuffer {
+                rate: 48_000,
+                period: buffer / 2,
+                buffer,
+                reads_ahead: 32,
+                left,
+                average,
+                ..SoundBuffer::default()
+            };
+            session.add_sound(second * 1_000_000, &sound);
+        };
+        add(1, 64, 10, None);
+        add(2, 192, 96, Some(144.));
+        add(3, 192, 48, Some(96.));
+        add(4, 192, 24, None);
+        let sound = session.sound().unwrap();
+        let levels = sound.levels().unwrap();
+        assert_eq!((levels.seconds, levels.too_little), (3, 1));
+        assert_eq!((levels.average, levels.usual_low), (Some(2.5), 1.));
+        assert_eq!((levels.lowest, sound.left), (0.5, 0.5));
+        let lowest = |from, to| sound.levels_in(from..to).map(|levels| levels.lowest);
+        assert_eq!(lowest(2_000_000, 4_000_000), Some(1.));
+        // The next sample tells about the second before it, but not about more.
+        assert_eq!(lowest(2_500_000, 2_500_000), Some(1.));
+        assert_eq!(lowest(1_000_000, 2_000_000), None);
+        assert_eq!(lowest(4_500_000, 4_500_000), None);
+    }
+
+    #[test]
     fn shows_the_menus_before_the_first_map() {
         let session = play(&Simulation::default().run(&[Story::Menu; 6]));
         assert_eq!(session.summary.frames, 0);
@@ -2920,7 +3179,7 @@ mod tests {
         let whole = draw(None, false);
         for text in [
             "Waiting for a map",
-            "buffer left │",
+            "buffer drain │",
             "Settings",
             "pick a column",
         ] {

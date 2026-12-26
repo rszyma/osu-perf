@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, KeyPress, LateReason, NIRI,
-    PressTimes, RENDERS, STEPS, Second, Session, SoundSummary, Summary, UPDATES, WAITS_FOR_NIRI,
+    PressTimes, RENDERS, STEPS, Second, Session, SoundLevels, Summary, UPDATES, WAITS_FOR_NIRI,
     WAITS_FOR_SCREEN, Why, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
@@ -85,9 +85,8 @@ pub struct Candle {
     /// Of its last frame, or of the column before it, in microseconds.
     refresh_us: u32,
     composited: u32,
-    /// The least that was left in the sound buffer: the milliseconds, and the share of what is left when
-    /// osu! writes in time.
-    buffer_left: Option<(f32, f32)>,
+    /// The largest share of the sound buffer that was used up.
+    buffer_used: Option<f32>,
     /// Whether less was left than the card reads ahead.
     read_ahead: bool,
     /// How often the sound cut out.
@@ -151,17 +150,12 @@ impl Candles {
             }
             refresh_us = Some(candle.refresh_us);
         }
-        // Cuts are heard everywhere, so they do not go by the frames of the candle. A second with frames
-        // of a map and others is in both lists.
-        let in_maps = &session.seconds;
-        let only_outside = session.outside_seconds.iter().filter(|second| {
-            let same = in_maps.binary_search_by_key(&second.time, |second| second.time);
-            same.is_err()
-        });
-        for second in in_maps.iter().chain(only_outside) {
-            let clocks = second.clocks.as_ref();
-            if let Some(sound) = clocks.and_then(|clocks| clocks.sound.as_ref()) {
-                list[((second.time - first) / seconds) as usize].add_sound(sound);
+        // Cuts are heard everywhere, so they do not go by the frames of the candle.
+        for (time, sound) in session.sound().iter().flat_map(|sound| sound.samples()) {
+            let column = (time / 1_000_000).checked_sub(first);
+            let candle = column.and_then(|time| list.get_mut((time / seconds) as usize));
+            if let Some(candle) = candle {
+                candle.add_sound(sound);
             }
         }
         Self { list, seconds }
@@ -201,9 +195,9 @@ impl Candle {
         self.cut_outs += sound.cut_outs();
         let left = sound.left.max(0);
         self.read_ahead |= sound.reads_ahead > 0 && left <= sound.reads_ahead.into();
-        let share = left as f32 / sound.room().max(1) as f32;
-        if self.buffer_left.is_none_or(|(_, least)| share < least) {
-            self.buffer_left = Some((sound.ms(left), share));
+        let share = 1. - left as f32 / sound.buffer.max(1) as f32;
+        if self.buffer_used.is_none_or(|most| share > most) {
+            self.buffer_used = Some(share);
         }
     }
 
@@ -262,45 +256,20 @@ impl Scale {
         (ms / self.end * self.columns as f32).round() as usize
     }
 
-    /// Adds the bar of a step, and how much longer the step can take. The mark is in milliseconds from
-    /// the start of the bar.
-    #[allow(clippy::too_many_arguments)]
-    fn bar(
-        &self,
-        line: &mut Line,
-        start: f32,
-        typical: f32,
-        slow: f32,
-        mark: Option<f32>,
-        cell: &str,
-        style: Style,
-    ) {
+    /// Adds the bar of a step, and how much longer the step can take. ▶ if it is longer than the scale.
+    fn bar(&self, line: &mut Line, start: f32, typical: f32, slow: f32, cell: &str, style: Style) {
         let columns = self.columns;
         let from = self.column(start).min(columns - 1);
         let to = self.column(start + typical).clamp(from + 1, columns);
-        line.pad_to(WATERFALL_LEFT + from);
-        // Only a bar which is too short ends at or before its mark, also when both round to one column.
-        let at = mark.map(|mark| {
-            let at = self.column(start + mark).max(from);
-            if mark < typical {
-                at.min(to - 1)
-            } else {
-                at.max(to)
-            }
-        });
-        match at {
-            Some(at) if at < to => {
-                line.push(cell.repeat(at - from), style);
-                line.push("┃", PLAIN);
-                line.push(cell.repeat(to - at - 1), style);
-            }
-            _ => line.push(cell.repeat(to - from), style),
-        }
-        if let Some(at) = at.filter(|at| *at >= to) {
-            line.pad_to(WATERFALL_LEFT + at);
-            line.push("┃", PLAIN);
+        if self.column(start + typical) > columns {
+            let from = self.column(start).min(columns);
+            line.pad_to(WATERFALL_LEFT + from);
+            line.push(cell.repeat(columns - from), style);
+            line.push("▶", style);
             return;
         }
+        line.pad_to(WATERFALL_LEFT + from);
+        line.push(cell.repeat(to - from), style);
         let longest = self.column(start + slow);
         line.push("━".repeat(longest.min(columns).saturating_sub(to)), style);
         if longest > columns {
@@ -316,6 +285,8 @@ struct SoundStep {
     /// The slowest 1 %, or this press if `exact`.
     other: f32,
     exact: bool,
+    /// Not measured, but known from the settings of the sound card.
+    calculated: bool,
     cell: &'static str,
     style: Style,
 }
@@ -327,6 +298,7 @@ impl SoundStep {
             typical,
             other,
             exact: false,
+            calculated: false,
             cell,
             style,
         }
@@ -338,15 +310,42 @@ fn needs(buffer: &SoundBuffer) -> Option<f32> {
     (buffer.reads_ahead > 0).then(|| buffer.ms(buffer.reads_ahead.into()))
 }
 
+/// Whether the buffer always had enough sound for the card.
+fn verdict(buffer: &SoundBuffer, levels: &SoundLevels) -> (String, Style) {
+    let seconds = |count: u32| match levels.seconds {
+        1 => String::new(),
+        all => format!(
+            " in {} of {} seconds",
+            thousands(count.into()),
+            thousands(all.into())
+        ),
+    };
+    if levels.cut_outs > 0 {
+        let cuts = plural(levels.cut_outs, "time");
+        let text = format!("⚠ the sound cut out {}{cuts}", at_least(levels.cut_outs));
+        return (text, color(Color::Worst));
+    }
+    if needs(buffer).is_none() {
+        return ("it never ran out".to_owned(), color(Color::Good));
+    }
+    if levels.too_little > 0 {
+        let text = format!("⚠ too far{}, can crackle", seconds(levels.too_little));
+        return (text, color(Color::Warn));
+    }
+    ("never too far".to_owned(), color(Color::Good))
+}
+
 /// A sound comes at any time between two writes, and then waits for what was left in the buffer.
 fn card_steps(buffer: &SoundBuffer) -> [SoundStep; 2] {
     let (period, room) = (buffer.ms(buffer.period.into()), buffer.ms(buffer.room()));
-    let too_little = buffer.too_tight();
-    let style = if too_little { color(Color::Warn) } else { DIM };
-    [
+    let mut steps = [
         SoundStep::new("waits for next write", period / 2., period, "░", DIM),
-        SoundStep::new("waits in the buffer", room, room, "░", style),
-    ]
+        SoundStep::new("waits in the buffer", room, room, "░", DIM),
+    ];
+    for step in &mut steps {
+        step.calculated = true;
+    }
+    steps
 }
 
 impl View<'_> {
@@ -363,6 +362,8 @@ impl View<'_> {
             least: lines.len(),
             lines,
         };
+        // More than the parts whose length depends on the column, so that it is there for all columns or none.
+        const BUFFER: u8 = 7;
         let mut parts = vec![part(9, self.header())];
         let in_map = session.summary.frames > 0;
         if !in_map && self.selection.is_none() {
@@ -371,24 +372,33 @@ impl View<'_> {
             if session.outside.frames > 0 && !session.niri_too_old {
                 let candles = Candles::new(session, candle_columns(self.width));
                 parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
+                parts.push(part(BUFFER, self.buffer(None)));
                 parts.push(part(3, self.settings()));
             } else if session.without_niri.is_some() && session.app.is_some() {
+                parts.push(part(BUFFER, self.buffer(None)));
                 parts.push(part(4, self.sound_steps()));
                 parts.push(part(3, self.settings()));
             }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
-            parts.push(part(7, self.steps(&selection)));
-            parts.push(part(5, self.sound_of(&selection)));
+            parts.push(part(BUFFER, self.buffer(Some(&selection))));
+            parts.push(part(6, self.steps(&selection)));
+            parts.push(part(4, self.sound_of(&selection)));
         } else {
             let candles = Candles::new(session, candle_columns(self.width));
             parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
+            // Right below the chart, so that it stays in its place from column to column.
+            parts.push(part(BUFFER, self.buffer(self.selection.as_ref())));
             // The steps belong to the selection. Without one, the causes say more.
-            let steps = if self.selection.is_some() { 7 } else { 5 };
+            let (steps, causes) = if self.selection.is_some() {
+                (6, 5)
+            } else {
+                (5, 6)
+            };
             // The largest cause and its tip come first.
             parts.push(Part {
                 least: 3,
-                ..part(6, self.stutter(&candles))
+                ..part(causes, self.stutter(&candles))
             });
             parts.push(part(
                 steps,
@@ -398,7 +408,7 @@ impl View<'_> {
                 },
             ));
             if let Some(selection) = &self.selection {
-                parts.push(part(5, self.sound_of(selection)));
+                parts.push(part(4, self.sound_of(selection)));
             } else {
                 parts.push(part(4, self.sound_steps()));
                 parts.push(part(3, self.settings()));
@@ -899,7 +909,7 @@ impl View<'_> {
                     cell(candle)
                 };
                 // The sound matters as much outside of maps.
-                let dim = candle.outside && name != "buffer left";
+                let dim = candle.outside && name != "buffer drain";
                 line.push(cell, if dim { DIM } else { style });
             }
             if LEFT + candles.list.len() + LABELS <= self.width {
@@ -948,18 +958,18 @@ impl View<'_> {
             ));
         }
         if let Some(sound) = self.session.sound() {
-            let full = sound.buffer.ms(sound.buffer.room());
-            let mut label = format!("least per second, of {full:.2} ms, x: it ran out");
+            let full = sound.buffer.ms(sound.buffer.buffer.into());
+            let mut label = format!("most per second, of {full:.2} ms, x: it ran out");
             if candles.list.iter().any(|candle| candle.read_ahead) {
-                let ahead = sound.buffer.ms(sound.buffer.reads_ahead.into());
-                label += &format!(", yellow: the card needs {ahead:.2}");
+                let limit = full - sound.buffer.ms(sound.buffer.reads_ahead.into());
+                label += &format!(", yellow: over {limit:.2}");
             }
             lines.push(strip(
-                "buffer left",
+                "buffer drain",
                 &label,
-                &|candle| match candle.buffer_left {
+                &|candle| match candle.buffer_used {
                     _ if candle.cut_outs > 0 => ('x', color(Color::Worst)),
-                    Some((_, share)) => {
+                    Some(share) => {
                         let style = if candle.read_ahead {
                             color(Color::Warn)
                         } else {
@@ -1021,8 +1031,6 @@ impl View<'_> {
                 let cuts = plural(candle.cut_outs, "time");
                 let text = format!(", the sound cut out {}{cuts}", at_least(candle.cut_outs));
                 line.push(text, color(Color::Worst));
-            } else if let Some((left, _)) = candle.buffer_left {
-                line.push(format!(", at least {left:.2} ms of sound left"), PLAIN);
             }
             lines.push(line);
             &of_candle
@@ -1425,7 +1433,7 @@ impl View<'_> {
                 Some(i) if i < NIRI => ("█", color(Color::Osu)),
                 Some(_) => ("█", color(Color::Niri)),
             };
-            scale.bar(&mut line, start(step), typical, slow, None, cell, style);
+            scale.bar(&mut line, start(step), typical, slow, cell, style);
             lines.push(line);
         }
         lines
@@ -1841,6 +1849,169 @@ impl View<'_> {
         lines
     }
 
+    /// How far the sound buffer drained: in the whole session, in the column, or in the second of the frame.
+    /// Its lines and its scale do not depend on what is selected, so that one can compare.
+    fn buffer(&self, selection: Option<&Selection>) -> Vec<Line> {
+        let Some(sound) = self.session.sound() else {
+            return Vec::new();
+        };
+        let Some(all) = sound.levels() else {
+            return Vec::new();
+        };
+        let buffer = &sound.buffer;
+        let needs = needs(buffer);
+        let (levels, place) = match selection {
+            None => (Some(all.clone()), ""),
+            Some(selection) if self.zoomed => {
+                let shown = selection.frame.shown;
+                (sound.levels_in(shown..shown), " around this frame")
+            }
+            Some(selection) => {
+                let candles = Candles::new(self.session, candle_columns(self.width));
+                let levels = candles.column(selection.second).and_then(|column| {
+                    let first = candles.list[column].first;
+                    sound.levels_in(first * 1_000_000..(first + candles.seconds) * 1_000_000)
+                });
+                (levels, " in this column")
+            }
+        };
+
+        let whose = if buffer.shared {
+            "Sound server buffer drain"
+        } else {
+            "Sound buffer drain"
+        };
+        let mut title = Line::styled(format!("  {whose}{place}"), BOLD);
+        let (text, style) = match &levels {
+            Some(levels) => verdict(buffer, levels),
+            None => ("not measured here".to_owned(), DIM),
+        };
+        title.push(format!("   {text}"), style);
+
+        let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
+        let columns = columns.clamp(WATERFALL, SUMMARY);
+        let size = buffer.ms(buffer.buffer.into()).max(0.01);
+        let column = |ms: f32| ((ms / size * columns as f32).round() as usize).min(columns);
+        // What the card needs must stay, so the rest is what may be used.
+        let limit = needs.map(|needs| size - needs);
+        let mark = limit.map(|limit| column(limit).clamp(1, columns - 2));
+
+        // The end of each period but the last, which is the end of the buffer.
+        let period = buffer.period.max(1);
+        let ends = (1..).map(|count| count * period);
+        let ends = ends.take_while(|end| *end < buffer.buffer);
+        let ends: Vec<usize> = ends.map(|end| column(buffer.ms(end.into()))).collect();
+
+        // The sound moves to the right: a period at a time comes in on the left, and the card takes
+        // it out on the right, in parts which have nothing to do with the period.
+        let mut names = Line::styled(format!("  █ sound   ░ free   of {size:.2} ms"), DIM);
+        let adds = if buffer.shared {
+            "sound server adds →".to_owned()
+        } else {
+            format!("osu! adds {:.2} ms →", buffer.ms(period.into()))
+        };
+        let takes = ["card takes small bits →", "card →"];
+        let room = columns.saturating_sub(adds.chars().count() + 2);
+        let takes = takes.into_iter().find(|text| text.chars().count() <= room);
+        names.pad_to(WATERFALL_LEFT);
+        names.push(adds, DIM);
+        if let Some(takes) = takes {
+            names.pad_to(WATERFALL_LEFT + columns - takes.chars().count());
+            names.push(takes, DIM);
+        }
+        let mut lines = vec![title, names];
+
+        // The same rows for the whole session. Old recordings only have the lowest level of each second.
+        let averages = all.average.is_some();
+        for worst in [false, true] {
+            let (name, left) = match &levels {
+                _ if worst => ("worst", levels.as_ref().map(|levels| levels.lowest)),
+                _ if averages => ("average", levels.as_ref().and_then(|levels| levels.average)),
+                _ => ("usual peak", levels.as_ref().map(|levels| levels.usual_low)),
+            };
+            let mut line = Line::plain(format!("  {name:<24}"));
+            let Some(left) = left else {
+                line.push(format!("{:>8}", "-"), DIM);
+                lines.push(line);
+                continue;
+            };
+            let ran_out = left <= 0.;
+            let too_much = needs.is_some_and(|needs| left <= needs);
+            let style = match (ran_out, too_much) {
+                (true, _) => color(Color::Worst),
+                (_, true) => color(Color::Warn),
+                _ => PLAIN,
+            };
+            let used = (size - left).max(0.);
+            line.push(format!("{used:>8.2} ms"), style);
+            line.pad_to(WATERFALL_LEFT);
+            let mut to = column(used);
+            // Rounding does not hide on which side of the mark it is.
+            if let Some(mark) = mark {
+                to = if too_much {
+                    to.max(mark + 2)
+                } else {
+                    to.min(mark)
+                };
+            }
+            for at in 0..columns {
+                match at {
+                    at if Some(at) == mark => line.push("┃", PLAIN),
+                    at if ran_out && at == columns - 1 => line.push("x", style),
+                    at if ends.contains(&at) => line.push("│", PLAIN),
+                    // Played already. After the mark, the card needed it.
+                    at if at < to => {
+                        let needed = mark.is_some_and(|mark| at > mark);
+                        line.push("░", if needed { style } else { DIM });
+                    }
+                    // The card can have read this part already, so it must stay full.
+                    at if mark.is_some_and(|mark| at > mark) => line.push("▓", PLAIN),
+                    _ => line.push("█", PLAIN),
+                }
+            }
+            lines.push(line);
+        }
+
+        let mut deadline = Line::new();
+        let mut ahead = Line::new();
+        if let (Some(limit), Some(mark)) = (limit, mark) {
+            let at = WATERFALL_LEFT + mark;
+            let text = format!("▲ deadline: past {limit:.2} ms the sound can crackle");
+            if at + text.chars().count() <= self.width {
+                // It writes when a period is free. A sound server writes when it wants.
+                let first = ends.first().filter(|end| **end < mark && !buffer.shared);
+                if let Some(first) = first {
+                    let text = "osu! refills ▲";
+                    deadline.pad_to(WATERFALL_LEFT + first + 1 - text.chars().count());
+                    deadline.push(text, DIM);
+                }
+                deadline.pad_to(at);
+                deadline.push(text, PLAIN);
+                ahead.pad_to(at);
+            } else {
+                let text = format!("past {limit:.2} ms the sound can crackle: deadline ▲");
+                deadline.pad_to((at + 1).saturating_sub(text.chars().count()));
+                deadline.push(text, PLAIN);
+            }
+        } else {
+            deadline.push("     how much the card needs is not known", DIM);
+        }
+        lines.push(deadline);
+        if let Some(needs) = needs {
+            let text = format!("▓ must stay full: the card reads {needs:.2} ms ahead");
+            let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
+            // In a narrow terminal, below the end of the text above.
+            ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));
+            ahead.push(text, DIM);
+            lines.push(ahead);
+        }
+        if selection.is_none() && buffer.too_tight() && !buffer.shared {
+            let tip = format!("       → {}", buffer.next_step_text());
+            lines.push(Line::styled(tip, color(Color::Tip)));
+        }
+        lines
+    }
+
     /// The way of a hit sound from the key press to the sound card, or as much of it as is known.
     fn sound_steps(&self) -> Vec<Line> {
         let session = self.session;
@@ -1870,7 +2041,7 @@ impl View<'_> {
                 lines.extend(self.sound_waterfall(title, steps, None, &sound.buffer));
             }
         }
-        lines.extend(self.sound_notes(sound));
+        lines.extend(self.sound_notes());
         lines
     }
 
@@ -2023,6 +2194,20 @@ impl View<'_> {
         Some((steps, slow_osu + buffer.ms(buffer.room())))
     }
 
+    /// The end of the scale of the steps, in milliseconds. It is the same for all columns and frames, so
+    /// that they can be compared.
+    fn sound_scale(&self, buffer: &SoundBuffer) -> f32 {
+        let session = self.press_steps(&self.session.press_times, buffer);
+        let end = match session {
+            Some((steps, slowest)) => {
+                let typical: f32 = steps.iter().map(|step| step.typical).sum();
+                slowest.clamp(typical, typical * 2.5)
+            }
+            None => card_steps(buffer).iter().map(|step| step.other).sum(),
+        };
+        (end * 2.).ceil().max(1.) / 2.
+    }
+
     /// With the slowest 1 % of all steps together, if they are not of one press.
     fn sound_waterfall(
         &self,
@@ -2031,7 +2216,6 @@ impl View<'_> {
         slowest: Option<f32>,
         buffer: &SoundBuffer,
     ) -> Vec<Line> {
-        let needs = needs(buffer);
         let one_press = steps.iter().any(|step| step.exact);
         let root = if steps.len() > card_steps(buffer).len() {
             "press to sound card"
@@ -2042,15 +2226,20 @@ impl View<'_> {
         if !one_press {
             legend += "   ━ longer in the slowest 1 %";
         }
-        if needs.is_some() {
-            legend += "   ┃ the card needs this much";
-        }
+        legend += "   ▶ off the scale   ≈ calculated";
         let other = if one_press {
             "this press"
         } else {
             "slowest 1 %"
         };
-        let names = format!("  {:<24}{:>10}{:>12}", "", "typical", other);
+        let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
+        let scale = Scale {
+            end: self.sound_scale(buffer),
+            columns: columns.clamp(WATERFALL, SUMMARY),
+        };
+        let mut names = format!("  {:<24}{:>10}{:>12}   ", "", "typical", other);
+        let end = format!("{:.1} ms", scale.end);
+        names += &format!("0{end:>0$}", scale.columns - 1);
         let mut lines = vec![
             Line::styled(title, BOLD).with(legend, DIM),
             Line::styled(names, DIM),
@@ -2064,61 +2253,31 @@ impl View<'_> {
             slowest.unwrap_or(others).max(typical)
         };
         // The bars are the press, or what is typical and the slowest after it.
-        let (total, longest) = if one_press {
-            (other, other)
-        } else {
-            (typical, other)
-        };
-        let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
-        let scale = Scale {
-            end: longest.min(total * 2.5).max(0.01),
-            columns: columns.clamp(WATERFALL, SUMMARY),
-        };
+        let total = if one_press { other } else { typical };
         let mut line = self.step_line("", root, typical, Some(other));
-        scale.bar(&mut line, 0., total, longest, None, "█", PLAIN);
+        scale.bar(&mut line, 0., total, other, "█", PLAIN);
         lines.push(line);
         let mut start = 0.;
         let last = steps.len() - 1;
         for (i, step) in steps.into_iter().enumerate() {
             let prefix = if i == last { "└─ " } else { "├─ " };
-            let mut line = self.step_line(prefix, step.name, step.typical, Some(step.other));
-            let mark = needs.filter(|_| i == last);
+            let mut line = if step.calculated {
+                let name = format!("{prefix}{}", step.name);
+                let [typical, other] = [step.typical, step.other].map(|ms| format!("≈{ms:.2}"));
+                Line::plain(format!("  {name:<24}{typical:>10}{other:>12}"))
+            } else {
+                self.step_line(prefix, step.name, step.typical, Some(step.other))
+            };
             let length = if one_press { step.other } else { step.typical };
-            scale.bar(
-                &mut line, start, length, step.other, mark, step.cell, step.style,
-            );
+            scale.bar(&mut line, start, length, step.other, step.cell, step.style);
             start += length;
             lines.push(line);
         }
         lines
     }
 
-    /// Whether the buffer has enough sound for the card, and what the steps leave out.
-    fn sound_notes(&self, sound: &SoundSummary) -> Vec<Line> {
-        let buffer = &sound.buffer;
-        let needs = needs(buffer);
-        let mut text = format!("at worst {:.2} were left", sound.left);
-        if let Some(needs) = needs {
-            text = format!("needs {needs:.2}, {text}");
-        }
-        let mut lines = Vec::new();
-        if sound.ran_out > 0 {
-            let cuts = plural(sound.ran_out, "time");
-            let text = format!(
-                "⚠ {text}: the sound cut out {}{cuts}",
-                at_least(sound.ran_out)
-            );
-            lines.push(Line::styled(format!("     {text}"), color(Color::Worst)));
-        } else if buffer.too_tight() || needs.is_some_and(|needs| sound.left <= needs) {
-            let text = format!("     ⚠ {text}: too little, can crackle");
-            lines.push(Line::styled(text, color(Color::Warn)));
-        } else {
-            lines.push(Line::styled(format!("     {text}"), DIM));
-        }
-        if buffer.too_tight() {
-            let tip = format!("       → {}", buffer.next_step_text());
-            lines.push(Line::styled(tip, color(Color::Tip)));
-        }
+    /// What the steps leave out.
+    fn sound_notes(&self) -> Vec<Line> {
         let silence = self
             .session
             .hit_sounds
@@ -2140,8 +2299,7 @@ impl View<'_> {
         } else {
             format!("     not included: the sound chip, the headphones, {silence}")
         };
-        lines.push(Line::styled(text, DIM));
-        lines
+        vec![Line::styled(text, DIM)]
     }
 
     fn presses(&self) -> Vec<Line> {
@@ -2295,7 +2453,10 @@ impl View<'_> {
                 text.insert_str(0, "sound server, ");
             }
             text += &match sound.ran_out {
-                0 => format!("at least {:.2} ms left", sound.left),
+                0 => format!(
+                    "drained by up to {:.2} ms",
+                    buffer.ms(buffer.buffer.into()) - sound.left
+                ),
                 n => format!(
                     "{}, cut out {}{}",
                     sound.crackles_text(),
