@@ -985,6 +985,29 @@ mod tests {
         assert!(bin(&app) > before);
         app.press(KeyCode::Left);
         assert_eq!(bin(&app), before);
+        // The sound is the one of the whole column: as many presses as its frames have.
+        let mut with_presses = 0;
+        for _ in 0..12 {
+            app.press(KeyCode::Right);
+            let here = bin(&app);
+            let frames = app.session.frames.iter();
+            let frames = frames.filter(|f| app.zoom.bin(&app.session, f.shown) == here);
+            let presses = frames.flat_map(|frame| app.session.presses_of(frame));
+            let count = presses.filter(|press| press.sound.is_some()).count();
+            let lines = app.view(true).draw();
+            let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+            if count > 0 {
+                with_presses += 1;
+                let title = format!("  Sound of {count} key press");
+                assert!(lines.iter().any(|l| l.starts_with(&title)), "{lines:#?}");
+            }
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("  Audio buffer in this column"))
+            );
+        }
+        assert!(with_presses > 0);
         app.press(KeyCode::Esc);
         assert!(!app.zoomed && app.zoom.seconds.is_none() && app.selection.is_some());
 

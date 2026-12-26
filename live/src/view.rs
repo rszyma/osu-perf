@@ -2195,6 +2195,10 @@ impl View<'_> {
         let buffer = &sound.buffer;
         let (levels, place) = match selection {
             None => (Some(all.clone()), ""),
+            Some(selection) if self.zoomed && self.zoom.doubled > 0 => (
+                sound.levels_in(self.bin_range(selection)),
+                " in this column",
+            ),
             Some(selection) if self.zoomed => {
                 let shown = selection.frame.shown;
                 (sound.levels_in(shown..shown), " around this frame")
@@ -2457,6 +2461,14 @@ impl View<'_> {
         lines
     }
 
+    /// The time of the selected column in the chart of the frames, if a column has several.
+    fn bin_range(&self, selection: &Selection) -> std::ops::Range<u64> {
+        let refresh = u64::from(self.session.output.refresh_us.max(1));
+        let unit = refresh * u64::from(self.zoom.refreshes());
+        let bin = self.zoom.bin(self.session, selection.frame.shown);
+        bin * unit..(bin + 1) * unit
+    }
+
     fn sound_of_selection(&self, selection: &Selection) -> Vec<Line> {
         let session = self.session;
         let times = &session.press_times;
@@ -2465,7 +2477,7 @@ impl View<'_> {
             return Vec::new();
         };
         let buffer = &sound.buffer;
-        if self.zoomed {
+        if self.zoomed && self.zoom.doubled == 0 {
             let presses = session.presses_of(&selection.frame);
             let to_sound = |press: &&KeyPress| {
                 let sound = press.sound.map(|(judge, start)| judge + start);
@@ -2514,13 +2526,21 @@ impl View<'_> {
             return lines;
         }
 
-        let candles = self.candles();
-        let Some(column) = candles.column(selection.second) else {
-            return Vec::new();
+        let presses: Vec<KeyPress> = if self.zoomed {
+            // The same as in the row of the key presses.
+            let range = self.bin_range(selection);
+            let start = session.frames.partition_point(|f| f.shown < range.start);
+            let frames = session.frames.range(start..);
+            let frames = frames.take_while(|frame| frame.shown < range.end);
+            frames.flat_map(|frame| session.presses_of(frame)).collect()
+        } else {
+            let candles = self.candles();
+            let Some(column) = candles.column(selection.second) else {
+                return Vec::new();
+            };
+            let first = candles.list[column].first;
+            session.presses_in(first * 1_000_000..(first + candles.seconds) * 1_000_000)
         };
-        let first = candles.list[column].first;
-        let range = first * 1_000_000..(first + candles.seconds) * 1_000_000;
-        let presses = session.presses_in(range);
         let times = PressTimes::of(&presses);
         let count = times.to_sound.count();
         match self.press_steps(&times, buffer) {
