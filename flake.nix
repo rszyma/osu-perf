@@ -131,6 +131,11 @@
           grep -q 'needs programs which come with Nix' error
         '';
 
+        # The numbers in the docs, such as the count of checks and the default buffer.
+        docs = pkgs.runCommand "osu-perf-docs-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          python3 -B ${./tests/docs.py} ${self} 2>&1 | tee $out
+        '';
+
         # In a VM with an emulated sound card.
         card = pkgs.testers.runNixOSTest (
           import ./tests/card.nix { inherit (self.packages.${system}) osu-perf; }

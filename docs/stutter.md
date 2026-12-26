@@ -1,14 +1,18 @@
 # Stutter, delay and sound problems
 
 This page helps you find out why osu!lazer stutters on Linux, reacts late or has sound problems.
-The tools are part of [osu-perf](../README.md), a launcher for osu!. Most checks work with the official osu!, on any desktop. [How to start it](getting-started.md)
+The tools are part of [osu-perf](../README.md), a launcher for osu!.
+Most checks work with the official osu!, on any desktop.
+[How to start it](getting-started.md)
 
 With the [patched osu! and the patched compositor](compositor.md), you get some extra checks, because both report what they do in each frame:
 
 - The patched compositor reports when each frame reached the screen, also with the official osu!.
-- The patched osu! reports its own steps, such as the game update, the drawing and the GPU. So the live view can say which step made a frame late.
+- The patched osu! reports its own steps, such as the game update, the drawing and the GPU.
+  So the live view can say which step made a frame late.
 
-The live view starts on any desktop. What it can show depends on what you use:
+The live view starts on any desktop.
+What it can show depends on what you use:
 
 | | Official osu! | Patched osu! |
 |---|---|---|
@@ -16,7 +20,8 @@ The live view starts on any desktop. What it can show depends on what you use:
 | Other Wayland desktops, such as KDE and GNOME | sound, clocks and temperatures, no latency | the latency, late frames and their causes, sound. What the desktop does with a frame is one step |
 | X11 | sound, clocks and temperatures, no latency | the same as the official osu! |
 
-On other Wayland desktops, the patched osu! needs frame pacing for this, and the desktop has to tell when it shows a frame ([`wp_presentation`](https://wayland.app/protocols/presentation-time)). We did not test it on KDE and GNOME yet.
+On other Wayland desktops, the patched osu! needs frame pacing for this, and the desktop has to tell when it shows a frame ([`wp_presentation`](https://wayland.app/protocols/presentation-time)).
+We did not test it on KDE and GNOME yet.
 
 ## Find the reason
 
@@ -25,14 +30,21 @@ The doctor (`osu-perf doctor`) has more than 20 checks, and suggests a fix for m
 | Where | Checks | Examples |
 |---|---|---|
 | System | 18 | CPU and GPU clocks, power, heat, timers, kernel preemption, gamemode, Wi-Fi power saving, night light, USB hubs |
-| Running osu! | 4 | thread priorities, CPU cores, audio buffer, environment variables |
+| Running osu! | 5 | thread priorities, CPU cores, audio buffer, environment variables, gamemode |
 | Measured while you play | 4 | direct scanout (the display reads the frames of osu! without an extra copy), timing of the patched compositor, sound that cuts out, silence at the start of hit sounds |
 
 During play, the live view records each late frame, says which part was slow, such as the CPU, the GPU, or the compositor,
 and suggests what is wrong.
-With the patched osu!, it also says if a thread of the game had to wait because something else used the CPU, if .NET paused the game to clean up its memory,
-or if the thread slept, for example to wait for a driver.
-It cannot explain every stutter: some stay "unknown", and then the kernel traces of the doctor can help.
+With the patched osu!, it also says why a step was slow:
+
+- something else used the CPU, and the game had to wait
+- .NET paused the game to clean up its memory
+- a thread of the game slept, for example to wait for a driver
+
+With any osu!, the live view shows how much sound was left in the buffer of the sound card.
+It marks each time that the sound cut out.
+If that happened in your last play, the launcher tells it next to "Buffer", with what to try.
+The live view cannot explain every stutter: some stay "unknown", and then the kernel traces of the doctor can help.
 
 | Command | What it does |
 |---|---|
@@ -40,7 +52,8 @@ It cannot explain every stutter: some stay "unknown", and then the kernel traces
 | `osu-perf doctor --live` | shows the latency, the late frames, and their causes while you play |
 | `osu-perf doctor --watch-sound` | traces the sound card to find why the sound cut out (needs root) |
 
-Without an installation, this runs the doctor alone, which downloads much less than the launcher. Put arguments such as `--live` after `--`:
+Without an installation, this runs the doctor alone, which downloads much less than the launcher.
+Put arguments such as `--live` after `--`:
 
 ```console
 nix run github:rszyma/osu-perf-launcher#doctor
@@ -49,7 +62,9 @@ nix run github:rszyma/osu-perf-launcher#doctor -- --live
 
 The first `--live` compiles the live view, which takes a bigger download.
 
-**No Nix?** The doctor also runs as a plain script, on any Linux distribution with Python. Only `--live` and `--watch-sound` need Nix:
+**No Nix?**
+The doctor also runs as a plain script, on any Linux distribution with Python.
+Only `--live` and `--watch-sound` need Nix:
 
 ```console
 curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf-launcher/main/doctor/doctor.py
@@ -69,7 +84,8 @@ It can also show a single frame, and which step made it late:
 
 ## Why stutters happen
 
-In our experience, most stutters come from software and can be fixed there. The cause is a bug, or a default that does not fit games.
+In our experience, most stutters come from software and can be fixed there.
+The cause is a bug, or a default that does not fit games.
 Often, a setting that fixes it already exists, but is off by default.
 
 Examples that we found during this project:
@@ -79,14 +95,17 @@ Examples that we found during this project:
 | osu! | garbage collections paused all threads for about 4.5 ms | a setting of .NET, which the patched osu! uses |
 | Graphics driver (Mesa) | it freed spare buffers too soon, and each new one could cost a frame | a patch: "Patched Mesa" in the launcher |
 | GPU driver | the GPU clocks down between frames, so each frame takes longer | a setting: the power level |
+| GPU driver (some AMD integrated GPUs) | at 45 Hz, the GPU of our laptop went to sleep between frames, and each frame took about 1.2 ms longer. The power level `high` does not prevent it | a debug switch of the driver (`amdgpu_gfxoff`), which needs root. The live view tells when the GPU sleeps |
 | Compositor | it started too early, which adds latency, or too late, which drops frames | a patch and a setting in the [patched compositor](compositor.md) |
 | Linux, CPU clocks | the CPU clocks up slowly for short bursts of work | a setting: the CPU governor |
 | Linux scheduler | on a busy CPU, osu! waits for other programs | a shorter time slice, which the patched osu! asks for |
-| Linux, clock (TSC) | on 12 of 16 boots of our laptop, the kernel measured the fast clock of the CPU wrongly and used a slow one, so each look at the time took about a microsecond | kernel parameters, which depend on the computer |
+| Linux, clock (TSC) | on 12 of 16 boots of our laptop, the kernel measured the fast clock of the CPU wrongly and used a slow one. Each look at the time then took about a microsecond | kernel parameters, which depend on the computer |
+| Wi-Fi driver (rtw88, for some Realtek cards) | with power saving on, it blocked a CPU for about 3.3 ms each time it woke the card. The sound of osu! cut out 24 times in 7 minutes on our laptop, with a buffer of 1.5 ms. Frames can come late too | a setting: turn off Wi-Fi power saving while you play. After that, the sound cut out once in 2 minutes |
 | Night light (gammastep, redshift) | reported by a player: it can stop direct scanout, so the compositor draws each frame again | turn it off while you play |
 | gamemode | it can limit osu! to a few CPU cores | a setting: `pin_cores=no` |
 
-A computer that is too hot, or too slow for the game, also stutters. A low frame rate helps with both.
+A computer that is too hot, or too slow for the game, also stutters.
+A low frame rate helps with both.
 
 ## Frame pacing stutters more on a badly configured system
 
@@ -94,5 +113,6 @@ A computer that is too hot, or too slow for the game, also stutters. A low frame
 If something holds osu! up for a millisecond or two, the frame can miss its refresh, and you see the previous one again.
 At 1000 fps, a slightly older frame would be ready instead, so the same delay is harder to see.
 
-After late frames, osu! starts to draw earlier. This hides small delays, but not a CPU that stays at a low clock or a driver that drops frames.
+After late frames, osu! starts to draw earlier.
+This hides small delays, but not a CPU that stays at a low clock or a driver that drops frames.
 Most of these problems can be fixed, and the [doctor](#find-the-reason) looks for them.
