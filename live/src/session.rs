@@ -658,7 +658,7 @@ pub struct SoundLevels {
 }
 
 impl SoundLevels {
-    fn of<'a>(samples: impl Iterator<Item = &'a SoundBuffer>) -> Option<Self> {
+    pub fn of<'a>(samples: impl Iterator<Item = &'a SoundBuffer>) -> Option<Self> {
         let samples: Vec<_> = samples.collect();
         let mut lows: Vec<f32> = samples
             .iter()
@@ -2791,7 +2791,7 @@ mod tests {
         // A card which does not tell what it needs, and which ran out.
         let text = block(&recording.replace("\"restarted\":false", "\"cuts\":1"));
         assert!(
-            !text.contains('┃') && text.contains("needs is not known"),
+            !text.contains("deadline") && !text.contains("the sound can crackle"),
             "{text}"
         );
         assert!(text.contains("the sound cut out"), "{text}");
@@ -2995,7 +2995,8 @@ mod tests {
                 interactive: true,
                 last_latency: None,
                 width,
-                height: 200,
+                // Too low for the course of the whole session, which has the same bars then.
+                height: if selection.is_some() { 200 } else { 36 },
             };
             let lines = view.draw().into_iter();
             lines
@@ -3109,6 +3110,26 @@ mod tests {
         );
         assert!(find(&lines, "  average ").contains("0.82 ms"));
         assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
+
+        // With enough room, the whole session shows its course: the deadline, and the cut to the top.
+        let view = view::View {
+            session: &session,
+            selection: None,
+            zoomed: false,
+            help: false,
+            doctor: None,
+            interactive: true,
+            last_latency: None,
+            width: 200,
+            height: 200,
+        };
+        let lines = view.draw().into_iter().map(|line| line.render(200, false));
+        let lines: Vec<String> = lines.collect();
+        assert!(!lines.iter().any(|line| line.starts_with("  worst ")));
+        let empty = find(&lines, "empty: the sound");
+        assert_eq!(empty.matches(['│', '┃']).count(), 1, "{empty}");
+        assert!(find(&lines, "deadline: past it").contains("2.00 ms ┤"));
+        assert!(find(&lines, "osu! refills").contains("1.33 ms ┤"));
 
         // Another size, as many as 8 periods, and the sound server. Without a measured average.
         for periods in 2..=8 {
