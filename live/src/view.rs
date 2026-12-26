@@ -2,9 +2,9 @@
 
 use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
-    Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, LateReason, NIRI, RENDERS, STEPS,
-    Second, Session, SoundSummary, Summary, UPDATES, WAITS_FOR_NIRI, WAITS_FOR_SCREEN, Why,
-    at_least,
+    Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, KeyPress, LateReason, NIRI,
+    PressTimes, RENDERS, STEPS, Second, Session, SoundSummary, Summary, UPDATES, WAITS_FOR_NIRI,
+    WAITS_FOR_SCREEN, Why, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -293,6 +293,46 @@ impl Scale {
     }
 }
 
+/// A step of a key press on its way to the sound card, in milliseconds.
+struct SoundStep {
+    name: &'static str,
+    typical: f32,
+    /// The slowest 1 %, or this press if `exact`.
+    other: f32,
+    exact: bool,
+    cell: &'static str,
+    style: Style,
+}
+
+impl SoundStep {
+    fn new(name: &'static str, typical: f32, other: f32, cell: &'static str, style: Style) -> Self {
+        Self {
+            name,
+            typical,
+            other,
+            exact: false,
+            cell,
+            style,
+        }
+    }
+}
+
+/// How much of the buffer the card needs, in milliseconds, if that is known.
+fn needs(buffer: &SoundBuffer) -> Option<f32> {
+    (buffer.reads_ahead > 0).then(|| buffer.ms(buffer.reads_ahead.into()))
+}
+
+/// A sound comes at any time between two writes, and then waits for what was left in the buffer.
+fn card_steps(buffer: &SoundBuffer) -> [SoundStep; 2] {
+    let (period, room) = (buffer.ms(buffer.period.into()), buffer.ms(buffer.room()));
+    let too_little = buffer.too_tight();
+    let style = if too_little { color(Color::Warn) } else { DIM };
+    [
+        SoundStep::new("waits for next write", period / 2., period, "░", DIM),
+        SoundStep::new("waits in the buffer", room, room, "░", style),
+    ]
+}
+
 impl View<'_> {
     pub fn draw(&self) -> Vec<Line> {
         let session = self.session;
@@ -323,6 +363,7 @@ impl View<'_> {
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
             parts.push(part(7, self.steps(&selection)));
+            parts.push(part(5, self.sound_of(&selection)));
         } else {
             let candles = Candles::new(session, candle_columns(self.width));
             parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
@@ -340,7 +381,9 @@ impl View<'_> {
                     None => self.all_steps(),
                 },
             ));
-            if self.selection.is_none() {
+            if let Some(selection) = &self.selection {
+                parts.push(part(5, self.sound_of(selection)));
+            } else {
                 parts.push(part(4, self.sound_steps()));
                 parts.push(part(3, self.settings()));
             }
@@ -354,6 +397,7 @@ impl View<'_> {
             let lines: usize = parts.iter().map(|part| part.lines.len()).sum();
             lines + parts.len() - 1
         };
+        let missing = height(&parts).saturating_sub(self.height);
         while height(&parts) > self.height {
             let Some(least) = (0..parts.len()).min_by_key(|i| parts[*i].priority) else {
                 break;
@@ -368,6 +412,14 @@ impl View<'_> {
                 break;
             }
             parts.remove(least);
+        }
+        if self.interactive
+            && missing > 0
+            && height(&parts) < self.height
+            && let Some(keys) = parts.last_mut()
+        {
+            let text = format!("  not everything fits: make the terminal {missing} rows higher");
+            keys.lines.insert(0, Line::styled(text, color(Color::Tip)));
         }
         let mut lines = Vec::new();
         for (i, part) in parts.into_iter().enumerate() {
@@ -1743,111 +1795,250 @@ impl View<'_> {
         let Some(sound) = session.sound().filter(|_| session.is_osu()) else {
             return self.presses();
         };
-        let buffer = &sound.buffer;
-        if buffer.shared {
+        if sound.buffer.shared {
             let mut lines = self.presses();
             let text = "   goes through the sound server, so its latency is not known";
             lines.push(Line::styled("  Sound", BOLD).with(text, DIM));
             return lines;
         }
-
-        // A sound comes at any time between two writes, and then waits for what was left in the buffer.
-        let (period, room) = (buffer.ms(buffer.period.into()), buffer.ms(buffer.room()));
+        let count = thousands(session.press_times.to_sound.count().into());
+        let title = format!("  Sound of {count} key presses, ms");
         let mut lines = Vec::new();
-        let mut steps = Vec::new();
-        let slow = |histogram: &Histogram| histogram.quantile(0.99).unwrap_or(0.);
-        let (title, root, slowest_total) = match (
-            session.presses.quantile(0.5),
-            session.judges.quantile(0.5),
-            session.starts_sound.quantile(0.5),
-            session.press_to_sound.quantile(0.5),
-        ) {
-            (Some(press), Some(judge), Some(start), Some(both)) => {
-                // Only the patched niri tells when a key was pressed.
-                let (niri, slow_niri) = match session.through_niri.quantile(0.5) {
-                    Some(niri) => (niri, slow(&session.through_niri).max(niri)),
-                    None => (0., 0.),
-                };
-                if slow_niri > 0. {
-                    let style = color(Color::Niri);
-                    steps.push(("through niri", niri, slow_niri, "█", style));
-                }
-                let slow_press = slow(&session.presses).max(press);
-                let clocks = session.latest_clocks();
-                let delay = clocks.and_then(|clocks| clocks.click_delay_ms);
-                match delay.filter(|delay| *delay > 0. && *delay <= press) {
-                    Some(delay) => {
-                        steps.push(("Key delay", delay, delay, "░", DIM));
-                        let (rest, slow) = (press - delay, slow_press - delay);
-                        steps.push(("waits for update", rest, slow, "░", DIM));
-                    }
-                    None => steps.push(("press to update", press, slow_press, "░", DIM)),
-                }
-                let osu = color(Color::Osu);
-                let slow_judge = slow(&session.judges).max(judge);
-                steps.push(("osu! judges it", judge, slow_judge, "█", osu));
-                let slow_start = slow(&session.starts_sound).max(start);
-                steps.push(("audio thread starts", start, slow_start, "█", osu));
-                // They are rarely slow at the same time.
-                let slow_osu = slow(&session.press_to_sound) + period / 2.;
-                let slow_osu = slow_osu.max(both + period).max(both + slow_niri) + niri;
-                let count = thousands(session.press_to_sound.count().into());
-                let title = format!("  Sound of {count} key presses, ms");
-                (title, "press to sound card", slow_osu + room)
+        match self.press_steps(&session.press_times, &sound.buffer) {
+            Some((steps, slowest)) => {
+                lines.extend(self.sound_waterfall(title, steps, Some(slowest), &sound.buffer));
             }
-            _ => {
+            None => {
                 lines = self.presses();
                 if !lines.is_empty() {
                     lines.push(Line::new());
                 }
-                (
-                    "  Sound, ms".to_owned(),
-                    "played to sound card",
-                    period + room,
-                )
+                let steps = card_steps(&sound.buffer).into();
+                let title = "  Sound, ms".to_owned();
+                lines.extend(self.sound_waterfall(title, steps, None, &sound.buffer));
             }
-        };
-        steps.push(("waits for next write", period / 2., period, "░", DIM));
-        let too_little = buffer.too_tight();
-        let style = if too_little { color(Color::Warn) } else { DIM };
-        steps.push(("waits in the buffer", room, room, "░", style));
+        }
+        lines.extend(self.sound_notes(sound));
+        lines
+    }
 
-        let needs = (buffer.reads_ahead > 0).then(|| buffer.ms(buffer.reads_ahead.into()));
-        let mut legend = "   █ work   ░ waiting   ━ longer in the slowest 1 %".to_owned();
+    /// The same for the key presses of the selected column, or of the selected frame.
+    fn sound_of(&self, selection: &Selection) -> Vec<Line> {
+        let session = self.session;
+        let times = &session.press_times;
+        let sound = session.sound().filter(|sound| !sound.buffer.shared);
+        let Some(sound) = sound.filter(|_| times.to_sound.count() > 0) else {
+            return Vec::new();
+        };
+        let buffer = &sound.buffer;
+        if self.zoomed {
+            let presses = session.presses_of(&selection.frame);
+            let to_sound = |press: &&KeyPress| {
+                let sound = press.sound.map(|(judge, start)| judge + start);
+                (sound.is_some(), press.to_update + sound.unwrap_or(0))
+            };
+            let Some(press) = presses.iter().max_by_key(to_sound) else {
+                let text = "   this frame is not the first one after a key press";
+                return vec![Line::styled("  Sound of a key press", BOLD).with(text, DIM)];
+            };
+            let mut which = format!("at {}", self.clock_millis(press.arrived));
+            if presses.len() > 1 {
+                which = format!("the slowest of {}, {which}", presses.len());
+            }
+            let Some((judge, start)) = press.sound else {
+                let wait = press.to_update as f32 / 1000.;
+                let text = format!("   {which}: {wait:.2} ms to the update, but no hit sound");
+                return vec![Line::styled("  Sound of a key press", BOLD).with(text, DIM)];
+            };
+            let Some((mut steps, _)) = self.press_steps(times, buffer) else {
+                return Vec::new();
+            };
+            let ms = |us: u32| us as f32 / 1000.;
+            let delay = steps.iter().find(|step| step.name == "Key delay");
+            let delay = delay.map_or(0., |step| step.typical);
+            // Without the time of niri, its step says nothing here.
+            steps.retain(|step| step.name != "through niri" || press.through_niri.is_some());
+            for step in &mut steps {
+                step.other = match step.name {
+                    "through niri" => ms(press.through_niri.unwrap_or(0)),
+                    "Key delay" => delay.min(ms(press.to_update)),
+                    "waits for update" => (ms(press.to_update) - delay).max(0.),
+                    "press to update" => ms(press.to_update),
+                    "osu! judges it" => ms(judge),
+                    "audio thread starts" => ms(start),
+                    _ => step.typical,
+                };
+                step.exact = true;
+            }
+            let title = "  Sound of a key press, ms".to_owned();
+            let mut lines = self.sound_waterfall(title, steps, None, buffer);
+            let half = buffer.ms(buffer.period.into()) / 2.;
+            let text = format!(
+                "     {which}. The two waits for the sound card are calculated, and can differ by {half:.2} ms"
+            );
+            lines.push(Line::styled(text, DIM));
+            return lines;
+        }
+
+        let candles = Candles::new(session, candle_columns(self.width));
+        let Some(column) = candles.column(selection.second) else {
+            return Vec::new();
+        };
+        let first = candles.list[column].first;
+        let range = first * 1_000_000..(first + candles.seconds) * 1_000_000;
+        let presses = session.presses_in(range);
+        let times = PressTimes::of(&presses);
+        let count = times.to_sound.count();
+        match self.press_steps(&times, buffer) {
+            Some((steps, slowest)) => {
+                let presses = if count == 1 { "press" } else { "presses" };
+                let title = format!("  Sound of {count} key {presses} in this column, ms");
+                self.sound_waterfall(title, steps, Some(slowest), buffer)
+            }
+            None => {
+                let text = "   no key press in this column played a hit sound";
+                vec![Line::styled("  Sound", BOLD).with(text, DIM)]
+            }
+        }
+    }
+
+    /// The steps from the key press to the sound card, and the slowest 1 % of all together.
+    fn press_steps(
+        &self,
+        times: &PressTimes,
+        buffer: &SoundBuffer,
+    ) -> Option<(Vec<SoundStep>, f32)> {
+        let slow = |histogram: &Histogram| histogram.quantile(0.99).unwrap_or(0.);
+        let press = times.to_update.quantile(0.5)?;
+        let judge = times.judges.quantile(0.5)?;
+        let start = times.starts_sound.quantile(0.5)?;
+        let both = times.to_sound.quantile(0.5)?;
+        let mut steps = Vec::new();
+        // Only the patched niri tells when a key was pressed.
+        let (niri, slow_niri) = match times.through_niri.quantile(0.5) {
+            Some(niri) => (niri, slow(&times.through_niri).max(niri)),
+            None => (0., 0.),
+        };
+        if slow_niri > 0. {
+            let style = color(Color::Niri);
+            steps.push(SoundStep::new("through niri", niri, slow_niri, "█", style));
+        }
+        let slow_press = slow(&times.to_update).max(press);
+        let clocks = self.session.latest_clocks();
+        let delay = clocks.and_then(|clocks| clocks.click_delay_ms);
+        match delay.filter(|delay| *delay > 0. && *delay <= press) {
+            Some(delay) => {
+                steps.push(SoundStep::new("Key delay", delay, delay, "░", DIM));
+                let (rest, slow) = (press - delay, slow_press - delay);
+                steps.push(SoundStep::new("waits for update", rest, slow, "░", DIM));
+            }
+            None => steps.push(SoundStep::new(
+                "press to update",
+                press,
+                slow_press,
+                "░",
+                DIM,
+            )),
+        }
+        let osu = color(Color::Osu);
+        let slow_judge = slow(&times.judges).max(judge);
+        steps.push(SoundStep::new(
+            "osu! judges it",
+            judge,
+            slow_judge,
+            "█",
+            osu,
+        ));
+        let slow_start = slow(&times.starts_sound).max(start);
+        steps.push(SoundStep::new(
+            "audio thread starts",
+            start,
+            slow_start,
+            "█",
+            osu,
+        ));
+        steps.extend(card_steps(buffer));
+        // They are rarely slow at the same time.
+        let period = buffer.ms(buffer.period.into());
+        let slow_osu = slow(&times.to_sound) + period / 2.;
+        let slow_osu = slow_osu.max(both + period).max(both + slow_niri) + niri;
+        Some((steps, slow_osu + buffer.ms(buffer.room())))
+    }
+
+    /// With the slowest 1 % of all steps together, if they are not of one press.
+    fn sound_waterfall(
+        &self,
+        title: String,
+        steps: Vec<SoundStep>,
+        slowest: Option<f32>,
+        buffer: &SoundBuffer,
+    ) -> Vec<Line> {
+        let needs = needs(buffer);
+        let one_press = steps.iter().any(|step| step.exact);
+        let root = if steps.len() > card_steps(buffer).len() {
+            "press to sound card"
+        } else {
+            "played to sound card"
+        };
+        let mut legend = "   █ work   ░ waiting".to_owned();
+        if !one_press {
+            legend += "   ━ longer in the slowest 1 %";
+        }
         if needs.is_some() {
             legend += "   ┃ the card needs this much";
         }
-        lines.push(Line::styled(title, BOLD).with(legend, DIM));
-        let names = format!("  {:<24}{:>10}{:>12}", "", "typical", "slowest 1 %");
-        lines.push(Line::styled(names, DIM));
+        let other = if one_press {
+            "this press"
+        } else {
+            "slowest 1 %"
+        };
+        let names = format!("  {:<24}{:>10}{:>12}", "", "typical", other);
+        let mut lines = vec![
+            Line::styled(title, BOLD).with(legend, DIM),
+            Line::styled(names, DIM),
+        ];
 
-        let total: f32 = steps.iter().map(|step| step.1).sum();
-        let slowest_total = slowest_total.max(total);
+        let typical: f32 = steps.iter().map(|step| step.typical).sum();
+        let others: f32 = steps.iter().map(|step| step.other).sum();
+        let other = if one_press {
+            others
+        } else {
+            slowest.unwrap_or(others).max(typical)
+        };
+        // The bars are the press, or what is typical and the slowest after it.
+        let (total, longest) = if one_press {
+            (other, other)
+        } else {
+            (typical, other)
+        };
         let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
         let scale = Scale {
-            end: slowest_total.min(total * 2.5).max(0.01),
+            end: longest.min(total * 2.5).max(0.01),
             columns: columns.clamp(WATERFALL, SUMMARY),
         };
-        let mut line = self.step_line("", root, total, Some(slowest_total));
-        scale.bar(&mut line, 0., total, slowest_total, None, "█", PLAIN);
+        let mut line = self.step_line("", root, typical, Some(other));
+        scale.bar(&mut line, 0., total, longest, None, "█", PLAIN);
         lines.push(line);
         let mut start = 0.;
         let last = steps.len() - 1;
-        for (i, (name, typical, slow, cell, style)) in steps.into_iter().enumerate() {
+        for (i, step) in steps.into_iter().enumerate() {
             let prefix = if i == last { "└─ " } else { "├─ " };
-            let mut line = self.step_line(prefix, name, typical, Some(slow));
+            let mut line = self.step_line(prefix, step.name, step.typical, Some(step.other));
             let mark = needs.filter(|_| i == last);
-            scale.bar(&mut line, start, typical, slow, mark, cell, style);
-            start += typical;
+            let length = if one_press { step.other } else { step.typical };
+            scale.bar(
+                &mut line, start, length, step.other, mark, step.cell, step.style,
+            );
+            start += length;
             lines.push(line);
         }
-        lines.extend(self.sound_notes(sound, needs));
         lines
     }
 
     /// Whether the buffer has enough sound for the card, and what the steps leave out.
-    fn sound_notes(&self, sound: &SoundSummary, needs: Option<f32>) -> Vec<Line> {
+    fn sound_notes(&self, sound: &SoundSummary) -> Vec<Line> {
         let buffer = &sound.buffer;
+        let needs = needs(buffer);
         let mut text = format!("at worst {:.2} were left", sound.left);
         if let Some(needs) = needs {
             text = format!("needs {needs:.2}, {text}");
@@ -1881,12 +2072,12 @@ impl View<'_> {
         } else {
             format!("and up to {silence:.1} ms of silence at the start of your hit sounds")
         };
-        let keyboard = if self.session.through_niri.count() > 0 {
+        let keyboard = if self.session.press_times.through_niri.count() > 0 {
             "the keyboard"
         } else {
             "the way of the press to osu!"
         };
-        let text = if self.session.press_to_sound.count() > 0 {
+        let text = if self.session.press_times.to_sound.count() > 0 {
             format!("     not included: {keyboard}, the sound chip, the headphones, {silence}")
         } else {
             format!("     not included: the sound chip, the headphones, {silence}")
@@ -1896,7 +2087,7 @@ impl View<'_> {
     }
 
     fn presses(&self) -> Vec<Line> {
-        let presses = &self.session.presses;
+        let presses = &self.session.press_times.to_update;
         if !self.session.is_osu() {
             return Vec::new();
         }

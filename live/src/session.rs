@@ -2,6 +2,7 @@
 //! stutter and its causes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Range;
 
 use crate::input::{
     Check, Clocks, Game, Input, LateFrame, NiriFrame, NiriOutput, NiriPress, OsuFrame, OsuLine,
@@ -23,6 +24,8 @@ pub const WAITS_FOR_SCREEN: usize = 6;
 const SECOND: u64 = 1_000_000;
 /// How many frames to keep with all their steps: about 90 minutes at 180 Hz.
 const MAX_FRAMES: usize = 1_000_000;
+/// How many key presses to keep: some hours.
+const MAX_PRESSES: usize = 100_000;
 /// How many frames after a stutter each second keeps for good.
 const MAX_NOTABLE: usize = 8;
 /// Stutter so soon after a break comes from what loads then.
@@ -306,6 +309,11 @@ impl Frame {
         })
     }
 
+    /// When its update started, in microseconds of the monotonic clock.
+    fn updated(&self) -> u64 {
+        self.shown.saturating_sub(self.starts[0].into())
+    }
+
     /// From the osu! update (or, if not `full`, from when the frame was ready) to the screen, in
     /// microseconds.
     pub fn latency_us(&self, full: bool) -> u32 {
@@ -372,6 +380,52 @@ impl Histogram {
             seen += count;
             (seen >= target).then(|| (*bin as f32 + 0.5) * BIN_US as f32 / 1000.)
         })
+    }
+}
+
+/// A key or button press on its way to the sound card, in microseconds.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyPress {
+    /// When osu! got it.
+    pub arrived: u64,
+    /// How long it took from the kernel through niri to osu!.
+    pub through_niri: Option<u32>,
+    pub to_update: u32,
+    /// From the start of the update until osu! judged the hit and played its sound, and then until the
+    /// audio thread started it. None if no sound was played.
+    pub sound: Option<(u32, u32)>,
+}
+
+/// How long the steps of the presses took.
+#[derive(Debug, Default)]
+pub struct PressTimes {
+    pub through_niri: Histogram,
+    pub to_update: Histogram,
+    pub judges: Histogram,
+    pub starts_sound: Histogram,
+    /// The steps from `to_update` on together.
+    pub to_sound: Histogram,
+}
+
+impl PressTimes {
+    pub fn of(presses: &[KeyPress]) -> Self {
+        let mut times = Self::default();
+        for press in presses {
+            times.to_update.add(press.to_update);
+            if let Some(took) = press.through_niri {
+                times.through_niri.add(took);
+            }
+            times.add_sound(press);
+        }
+        times
+    }
+
+    fn add_sound(&mut self, press: &KeyPress) {
+        if let Some((judge, start)) = press.sound {
+            self.judges.add(judge);
+            self.starts_sound.add(start);
+            self.to_sound.add(press.to_update + judge + start);
+        }
     }
 }
 
@@ -741,23 +795,14 @@ pub struct Session {
     pub rates: BTreeMap<u32, u32>,
     /// Without the frames right after a break or a start.
     pub spread: Spread,
-    /// Waits of the button presses until their update, in microseconds.
-    pub presses: Histogram,
     pub slowest_press: Option<f32>,
-    /// When the first press of each update arrived which did not play a sound yet, in nanoseconds.
-    silent_presses: BTreeMap<u64, u64>,
-    /// How long osu! took from the update of a press until it judged the hit and played its sound, and
-    /// then until the audio thread started it, in microseconds.
-    pub judges: Histogram,
-    pub starts_sound: Histogram,
-    /// Both, and the wait of the press for its update.
-    pub press_to_sound: Histogram,
-    /// The presses which niri sent to the game, and those which arrived there, in microseconds.
-    /// They wait for each other.
+    /// The first press of each update, by the start of the update in nanoseconds.
+    key_presses: BTreeMap<u64, KeyPress>,
+    pub press_times: PressTimes,
+    /// The presses which niri sent to the game, and those which arrived there: when, in microseconds,
+    /// and their update. They wait for each other.
     sent_presses: VecDeque<NiriPress>,
-    arrived_presses: VecDeque<u64>,
-    /// How long presses took from the kernel through niri to osu!, in microseconds.
-    pub through_niri: Histogram,
+    arrived_presses: VecDeque<(u64, u64)>,
     made: (u64, u64),
     /// The refreshes which niri missed in maps, and its count of them so far for each output.
     niri_missed: u64,
@@ -1504,23 +1549,31 @@ impl Session {
                 && self.is_in_map(update / 1000)
             {
                 let wait = (update.saturating_sub(arrived) / 1000) as u32;
-                self.presses.add(wait);
-                self.arrived_presses.push_back(arrived / 1000);
+                self.press_times.to_update.add(wait);
+                self.arrived_presses.push_back((arrived / 1000, update));
+                let press = KeyPress {
+                    arrived: arrived / 1000,
+                    through_niri: None,
+                    to_update: wait,
+                    sound: None,
+                };
+                let first = self.key_presses.entry(update).or_insert(press);
+                if press.arrived < first.arrived {
+                    *first = press;
+                }
                 let wait = wait as f32 / 1000.;
                 self.slowest_press = Some(self.slowest_press.unwrap_or(0.).max(wait));
-                let first = self.silent_presses.entry(update).or_insert(arrived);
-                *first = arrived.min(*first);
             }
         }
         for played in line.played {
             if let (Some(update), Some(called), Some(started)) =
                 (played.update, played.called, played.started)
-                && let Some(arrived) = self.silent_presses.remove(&update)
+                && let Some(press) = self.key_presses.get_mut(&update)
+                && press.sound.is_none()
             {
                 let us = |from: u64, to: u64| (to.saturating_sub(from) / 1000) as u32;
-                self.judges.add(us(update, called));
-                self.starts_sound.add(us(called, started));
-                self.press_to_sound.add(us(arrived, started));
+                press.sound = Some((us(update, called), us(called, started)));
+                self.press_times.add_sound(press);
             }
         }
         if let Some((niri, _)) = self.commits {
@@ -1528,9 +1581,11 @@ impl Session {
         }
         // They can only wait for frames of niri from the last seconds.
         let old = time.saturating_sub(20 * SECOND);
-        self.arrived_presses.retain(|arrived| *arrived >= old);
+        self.arrived_presses.retain(|(arrived, _)| *arrived >= old);
         self.osu_frames = self.osu_frames.split_off(&old);
-        self.silent_presses = self.silent_presses.split_off(&(old * 1000));
+        while self.key_presses.len() > MAX_PRESSES {
+            self.key_presses.pop_first();
+        }
         while self.misses.front().is_some_and(|(_, end)| *end < old) {
             self.misses.pop_front();
         }
@@ -1544,15 +1599,38 @@ impl Session {
         }
     }
 
+    /// The presses whose updates started in this time, in microseconds.
+    pub fn presses_in(&self, updates: Range<u64>) -> Vec<KeyPress> {
+        let range = updates.start * 1000..updates.end * 1000;
+        self.key_presses
+            .range(range)
+            .map(|(_, press)| *press)
+            .collect()
+    }
+
+    /// The presses which this frame was the first one to show. Most updates have no frame.
+    pub fn presses_of(&self, frame: &Frame) -> Vec<KeyPress> {
+        let i = self
+            .frames
+            .partition_point(|other| other.shown < frame.shown);
+        let before = i.checked_sub(1).map(|i| &self.frames[i]);
+        let before = before.filter(|before| frame.gap > 0 && before.full);
+        match before {
+            _ if !frame.full => Vec::new(),
+            Some(before) => self.presses_in(before.updated() + 1..frame.updated() + 1),
+            None => self.presses_in(frame.updated()..frame.updated() + 1),
+        }
+    }
+
     /// Finds the presses of niri which arrived in osu! until `until`, the time of the last line of niri.
     fn match_presses(&mut self, until: u64) {
         // The game can be busy when a press comes, but a longer way is another press.
         const LONGEST: u64 = 100_000;
-        let ready = |arrived: &u64| *arrived <= until;
-        let count = self.arrived_presses.iter().take_while(|a| ready(a)).count();
+        let ready = |(arrived, _): &&(u64, u64)| *arrived <= until;
+        let count = self.arrived_presses.iter().take_while(ready).count();
         // Two keys can be sent before osu! reads the first one, so begin with the last.
         let mut end = self.sent_presses.len();
-        for arrived in self.arrived_presses.drain(..count).rev() {
+        for (arrived, update) in self.arrived_presses.drain(..count).rev() {
             let sent = self.sent_presses.iter().take(end);
             let Some(i) = sent.rev().position(|press| press.sent_us <= arrived) else {
                 break;
@@ -1563,7 +1641,11 @@ impl Session {
             }
             end -= i + 1;
             let took = arrived.saturating_sub(press.pressed_us);
-            self.through_niri.add(took as u32);
+            self.press_times.through_niri.add(took as u32);
+            let press = self.key_presses.get_mut(&update);
+            if let Some(press) = press.filter(|press| press.arrived == arrived) {
+                press.through_niri = Some(took as u32);
+            }
         }
         // Keeps the last one, which tells which presses of the next line are new.
         let old = until.saturating_sub(20 * SECOND);
@@ -2313,7 +2395,7 @@ mod tests {
         assert_eq!((session.summary.frames, session.seconds.len()), (0, 0));
         assert_eq!(session.outside_seconds.len(), 6);
         assert!(session.outside.frames > 900);
-        assert_eq!(session.presses.count(), 0);
+        assert_eq!(session.press_times.to_update.count(), 0);
     }
 
     #[test]
@@ -2588,10 +2670,16 @@ mod tests {
         assert!(text.contains("up to 0.9 ms of silence"), "{text}");
         // Each press counts once, although two sounds start.
         let session = play(&recording);
-        assert_eq!(session.judges.count(), session.presses.count());
+        assert_eq!(
+            session.press_times.judges.count(),
+            session.press_times.to_update.count()
+        );
 
         // Two sounds of one update are one press, and each press came through niri.
-        assert_eq!(session.through_niri.count(), session.presses.count());
+        assert_eq!(
+            session.press_times.through_niri.count(),
+            session.press_times.to_update.count()
+        );
         assert!(row(&text, "through niri").contains("0.12"), "{text}");
         // A niri which does not tell the presses.
         let old = recording.replace("\"recent_presses\"", "\"other\"");
@@ -2719,6 +2807,66 @@ mod tests {
         for (period, buffer, reads_ahead) in [(16, 64, 32), (32, 96, 32), (32, 64, 0)] {
             assert_eq!(check(period, buffer, reads_ahead).status, "ok");
         }
+    }
+
+    #[test]
+    fn shows_the_sound_of_a_column_and_of_a_frame() {
+        let session = play(&Simulation::default().run(&story("smooth")));
+        let draw_in = |height, second, frame, zoomed| {
+            let view = view::View {
+                session: &session,
+                selection: Some(view::Selection { second, frame }),
+                zoomed,
+                help: false,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width: 200,
+                height,
+            };
+            let lines = view.draw();
+            let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+            lines.join("\n")
+        };
+        let draw = |second, frame, zoomed| draw_in(100, second, frame, zoomed);
+        let candles = view::Candles::new(&session, 100);
+        let second = candles.list[3].first;
+        let frames = candles.frames(&session, 3, None);
+        let column = draw(second, frames[0], false);
+        // Every 45th of 180 frames has a press.
+        assert!(
+            column.contains("Sound of 4 key presses in this column"),
+            "{column}"
+        );
+        assert!(column.contains("waits in the buffer"), "{column}");
+        assert!(!column.contains("rows higher"), "{column}");
+        let rows = column.lines().count();
+        assert_eq!(draw_in(rows, second, frames[0], false), column);
+        let small = draw_in(rows - 3, second, frames[0], false);
+        assert!(small.contains("make the terminal 3 rows higher"), "{small}");
+        assert!(small.lines().count() <= rows - 3);
+
+        let with: Vec<_> = frames
+            .iter()
+            .filter(|frame| !session.presses_of(frame).is_empty())
+            .collect();
+        assert_eq!(with.len(), 4);
+        let text = draw(second, *with[0], true);
+        let press = session.presses_of(with[0])[0];
+        assert!(text.contains("Sound of a key press, ms"), "{text}");
+        let row = |name: &str| text.lines().find(|line| line.contains(name)).unwrap();
+        let (judge, _) = press.sound.unwrap();
+        let judge = format!("{:.2}", judge as f32 / 1000.);
+        assert!(row("osu! judges it").contains(&judge), "{text}");
+        assert!(row("through niri").contains("0.10"), "{text}");
+        let without = frames
+            .iter()
+            .find(|frame| session.presses_of(frame).is_empty());
+        let text = draw(second, *without.unwrap(), true);
+        assert!(
+            text.contains("not the first one after a key press"),
+            "{text}"
+        );
     }
 
     #[test]
