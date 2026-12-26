@@ -1716,12 +1716,17 @@ impl Session {
         }
     }
 
+    /// The ones of these presses which played a sound, with the times of it. The others hit nothing.
+    pub fn hits_of(&self, frame: &Frame) -> Vec<(KeyPress, (u32, u32))> {
+        let presses = self.presses_of(frame).into_iter();
+        presses
+            .filter_map(|press| Some((press, press.sound?)))
+            .collect()
+    }
+
     /// The next frame, or the one before, which was the first to show a press with a sound.
     pub fn next_sound(&self, shown: Option<u64>, forward: bool) -> Option<Frame> {
-        let with_sound = |frame: &&Frame| {
-            let presses = self.presses_of(frame);
-            presses.iter().any(|press| press.sound.is_some())
-        };
+        let with_sound = |frame: &&Frame| !self.hits_of(frame).is_empty();
         let from = shown.unwrap_or(0);
         if forward {
             let start = self.frames.partition_point(|frame| frame.shown <= from);
@@ -2980,7 +2985,7 @@ mod tests {
             .find(|frame| session.presses_of(frame).is_empty());
         let text = draw(second, *without.unwrap(), true);
         assert!(text.contains("press s for the next one"), "{text}");
-        let marks = text.lines().find(|line| line.contains("key press │"));
+        let marks = text.lines().find(|line| line.contains("     hits │"));
         assert!(marks.unwrap().contains('●'), "{text}");
 
         let next = session.next_sound(Some(with[0].shown), true).unwrap();

@@ -992,14 +992,19 @@ mod tests {
             let here = bin(&app);
             let frames = app.session.frames.iter();
             let frames = frames.filter(|f| app.zoom.bin(&app.session, f.shown) == here);
-            let presses = frames.flat_map(|frame| app.session.presses_of(frame));
-            let count = presses.filter(|press| press.sound.is_some()).count();
+            let count: usize = frames.map(|f| app.session.hits_of(f).len()).sum();
             let lines = app.view(true).draw();
             let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
             if count > 0 {
                 with_presses += 1;
                 let title = format!("  Sound of {count} key press");
                 assert!(lines.iter().any(|l| l.starts_with(&title)), "{lines:#?}");
+            } else {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l == "  Sound   no hits in this column")
+                );
             }
             assert!(
                 lines

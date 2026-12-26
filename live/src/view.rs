@@ -2141,19 +2141,13 @@ impl View<'_> {
         lines.push(line);
         // Few frames show a press first, so they are hard to find without marks.
         if session.press_times.to_sound.count() > 0 {
-            let mut line = Line::plain(format!("{:>12} │", "key press"));
+            let mut line = Line::plain(format!("{:>12} │", "hits"));
             for frames in &frames_in {
-                let presses = frames.iter().flat_map(|frame| session.presses_of(frame));
-                let presses: Vec<KeyPress> = presses.collect();
-                match presses.iter().any(|press| press.sound.is_some()) {
-                    true => line.push("●", PLAIN),
-                    false if !presses.is_empty() => line.push("○", DIM),
-                    false => line.push(" ", PLAIN),
-                }
+                let is_hit = frames.iter().any(|f| !session.hits_of(f).is_empty());
+                line.push(if is_hit { "●" } else { " " }, PLAIN);
             }
-            let label = " hitsound   ○ no hitsound";
-            if line.width() + 3 + label.chars().count() <= self.width {
-                line.push("  ●", PLAIN);
+            let label = "  ● key press with a hitsound";
+            if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
             lines.push(line);
@@ -2478,24 +2472,17 @@ impl View<'_> {
         };
         let buffer = &sound.buffer;
         if self.zoomed && self.zoom.doubled == 0 {
-            let presses = session.presses_of(&selection.frame);
-            let to_sound = |press: &&KeyPress| {
-                let sound = press.sound.map(|(judge, start)| judge + start);
-                (sound.is_some(), press.to_update + sound.unwrap_or(0))
-            };
-            let Some(press) = presses.iter().max_by_key(to_sound) else {
-                let text = "   none came right before this frame, press s for the next one";
+            let hits = session.hits_of(&selection.frame);
+            let to_sound =
+                |(press, (judge, start)): &(KeyPress, (u32, u32))| press.to_update + judge + start;
+            let Some((press, (judge, start))) = hits.iter().copied().max_by_key(to_sound) else {
+                let text = "   no hit right before this frame, press s for the next one";
                 return vec![Line::styled("  Sound of a key press", BOLD).with(text, DIM)];
             };
             let mut which = format!("at {}", self.clock_millis(press.arrived));
-            if presses.len() > 1 {
-                which = format!("the slowest of {}, {which}", presses.len());
+            if hits.len() > 1 {
+                which = format!("the slowest of {}, {which}", hits.len());
             }
-            let Some((judge, start)) = press.sound else {
-                let wait = press.to_update as f32 / 1000.;
-                let text = format!("   {which}: {wait:.2} ms to the update, but no hit sound");
-                return vec![Line::styled("  Sound of a key press", BOLD).with(text, DIM)];
-            };
             let Some((mut steps, _)) = self.press_steps(times, buffer) else {
                 return Vec::new();
             };
@@ -2527,19 +2514,24 @@ impl View<'_> {
         }
 
         let presses: Vec<KeyPress> = if self.zoomed {
-            // The same as in the row of the key presses.
+            // The same as in the row of the hits.
             let range = self.bin_range(selection);
             let start = session.frames.partition_point(|f| f.shown < range.start);
             let frames = session.frames.range(start..);
             let frames = frames.take_while(|frame| frame.shown < range.end);
-            frames.flat_map(|frame| session.presses_of(frame)).collect()
+            let hits = frames.flat_map(|frame| session.hits_of(frame));
+            hits.map(|(press, _)| press).collect()
         } else {
             let candles = self.candles();
             let Some(column) = candles.column(selection.second) else {
                 return Vec::new();
             };
             let first = candles.list[column].first;
-            session.presses_in(first * 1_000_000..(first + candles.seconds) * 1_000_000)
+            let range = first * 1_000_000..(first + candles.seconds) * 1_000_000;
+            let mut presses = session.presses_in(range);
+            // The others have no way to the sound card.
+            presses.retain(|press| press.sound.is_some());
+            presses
         };
         let times = PressTimes::of(&presses);
         let count = times.to_sound.count();
@@ -2550,13 +2542,7 @@ impl View<'_> {
                 self.sound_waterfall(title, steps, Some(slowest), buffer)
             }
             None => {
-                let text = match presses.len() as u32 {
-                    0 => "   no key press in this column".to_owned(),
-                    count => format!(
-                        "   {} in this column, but no hit sound",
-                        plural(count, "key press")
-                    ),
-                };
+                let text = "   no hits in this column";
                 vec![Line::styled("  Sound", BOLD).with(text, DIM)]
             }
         }
