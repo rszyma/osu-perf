@@ -392,24 +392,33 @@ impl Loop {
                     if quit {
                         return Ok(());
                     }
-                    let zooms = matches!(key.code, KeyCode::Char('+' | '=' | '-'));
-                    let before =
-                        (zooms && drawn.is_some()).then(|| (app.level(), app.view(true).draw()));
+                    let zooms = [
+                        KeyCode::Char('+'),
+                        KeyCode::Char('='),
+                        KeyCode::Char('-'),
+                        KeyCode::Enter,
+                        KeyCode::Esc,
+                    ];
+                    let is_chart = app.doctor.is_none() && !app.help;
+                    let before = (zooms.contains(&key.code) && is_chart && drawn.is_some())
+                        .then(|| (app.level(), app.zoomed, app.zoom));
                     app.press(key.code);
                     if std::mem::take(&mut app.check) {
                         app.run_doctor(events);
                     }
                     // While a key is held, only the last of the waiting presses needs to be drawn.
                     queued = received.try_recv().ok();
-                    if let Some((level, lines)) = before.filter(|(level, _)| *level != app.level())
-                    {
-                        let closer = app.level() < level;
-                        // About half the time in a column, in three equal steps.
+                    let level = app.level();
+                    if let Some((old, zoomed, zoom)) = before.filter(|before| before.0 != level) {
+                        let lines = app.draw_before(zoomed, zoom);
+                        // Enter and Esc can skip many levels. With more, one sees only blocks.
+                        let whole = (old as f32 / level as f32).clamp(1. / 8., 8.);
+                        // In three equal steps, and the last one is the new chart.
                         for step in [1., 2.] {
                             if queued.is_some() {
                                 break;
                             }
-                            let factor = f32::powf(2., if closer { step } else { -step } / 3.);
+                            let factor = whole.powf(step / 3.);
                             app.print(&view::stretched(&lines, factor))?;
                             // The next key does not wait for the end.
                             queued = received.recv_timeout(ZOOM_STEP).ok();
@@ -523,13 +532,22 @@ impl App {
         }
     }
 
-    /// The time of a column, as something to compare.
+    /// The time of a column, in microseconds.
     fn level(&self) -> u64 {
-        match (self.zoomed, self.zoom.seconds) {
-            (true, _) => self.zoom.doubled.into(),
-            (false, Some(seconds)) => 100 + seconds,
-            (false, None) => u64::MAX,
+        if self.zoomed {
+            u64::from(self.session.output.refresh_us.max(1)) << self.zoom.doubled
+        } else {
+            self.shown_candles().seconds * 1_000_000
         }
+    }
+
+    /// The panel as it was before the zoom, but with the selection of now.
+    fn draw_before(&mut self, zoomed: bool, zoom: Zoom) -> Vec<Line> {
+        let now = (self.zoomed, self.zoom);
+        (self.zoomed, self.zoom) = (zoomed, zoom);
+        let lines = self.view(true).draw();
+        (self.zoomed, self.zoom) = now;
+        lines
     }
 
     fn draw(&mut self) -> io::Result<()> {

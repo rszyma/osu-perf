@@ -351,6 +351,8 @@ pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
             let cell = (from >= 0. && (from as usize) < columns)
                 .then(|| cells.get(LEFT + from as usize))
                 .flatten();
+            // The line of the cursor stays a line.
+            let cell = cell.filter(|(c, _)| *c != '┊' || i as f32 == center);
             let (c, style) = cell.copied().unwrap_or((' ', PLAIN));
             row.push(c, style);
         }
