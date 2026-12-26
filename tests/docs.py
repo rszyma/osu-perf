@@ -8,6 +8,8 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # no __pycache__ in the repository
+
 ROOT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else ".").resolve()
 OSU_BUFFER = 20  # ms, without a period size
 

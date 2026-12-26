@@ -14,6 +14,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
+sys.dont_write_bytecode = True  # no __pycache__ in the repository
+
 CPU = "/sys/devices/system/cpu"
 USB = "/sys/bus/usb/devices"
 PID = "/proc/1000"
