@@ -1626,6 +1626,22 @@ impl Session {
         }
     }
 
+    /// The next frame, or the one before, which was the first to show a press with a sound.
+    pub fn next_sound(&self, shown: Option<u64>, forward: bool) -> Option<Frame> {
+        let with_sound = |frame: &&Frame| {
+            let presses = self.presses_of(frame);
+            presses.iter().any(|press| press.sound.is_some())
+        };
+        let from = shown.unwrap_or(0);
+        if forward {
+            let start = self.frames.partition_point(|frame| frame.shown <= from);
+            self.frames.range(start..).find(with_sound).copied()
+        } else {
+            let end = self.frames.partition_point(|frame| frame.shown < from);
+            self.frames.range(..end).rev().find(with_sound).copied()
+        }
+    }
+
     /// Finds the presses of niri which arrived in osu! until `until`, the time of the last line of niri.
     fn match_presses(&mut self, until: u64) {
         // The game can be busy when a press comes, but a longer way is another press.
@@ -2868,10 +2884,16 @@ mod tests {
             .iter()
             .find(|frame| session.presses_of(frame).is_empty());
         let text = draw(second, *without.unwrap(), true);
-        assert!(
-            text.contains("not the first one after a key press"),
-            "{text}"
-        );
+        assert!(text.contains("press s for the next one"), "{text}");
+        let marks = text.lines().find(|line| line.contains("key press │"));
+        assert!(marks.unwrap().contains('█'), "{text}");
+
+        let next = session.next_sound(Some(with[0].shown), true).unwrap();
+        assert_eq!(next.shown, with[1].shown);
+        let previous = session.next_sound(Some(next.shown), false).unwrap();
+        assert_eq!(previous.shown, with[0].shown);
+        let first = session.next_sound(None, true).unwrap();
+        assert!(session.next_sound(Some(first.shown), false).is_none());
     }
 
     #[test]

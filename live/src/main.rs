@@ -566,6 +566,8 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') if !self.zoomed => self.rank(-1),
             KeyCode::Char('n') => self.next_stutter(true),
             KeyCode::Char('N') => self.next_stutter(false),
+            KeyCode::Char('s') => self.next_sound(true),
+            KeyCode::Char('S') => self.next_sound(false),
             KeyCode::Enter => {
                 if self.selection.is_none() {
                     self.step(-1);
@@ -678,6 +680,14 @@ impl App {
         if let Some(frame) = next {
             self.select(*frame);
             self.zoomed &= self.frame_index(frame.shown).is_some();
+        }
+    }
+
+    fn next_sound(&mut self, forward: bool) {
+        let shown = self.selection.map(|selection| selection.frame.shown);
+        if let Some(frame) = self.session.next_sound(shown, forward) {
+            self.select(frame);
+            self.zoomed = true;
         }
     }
 

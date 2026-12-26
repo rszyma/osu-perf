@@ -1798,6 +1798,24 @@ impl View<'_> {
             line.push(label, DIM);
         }
         lines.push(line);
+        // Few frames show a press first, so they are hard to find without marks.
+        if session.press_times.to_sound.count() > 0 {
+            let mut line = Line::plain(format!("{:>12} │", "key press"));
+            for frame in &cells {
+                let presses = frame.map(|frame| session.presses_of(&frame));
+                let presses = presses.unwrap_or_default();
+                match presses.iter().any(|press| press.sound.is_some()) {
+                    true => line.push("█", color(Color::Tip)),
+                    false if !presses.is_empty() => line.push("▁", DIM),
+                    false => line.push(" ", PLAIN),
+                }
+            }
+            let label = "  ▁ no hit sound";
+            if line.width() + label.chars().count() <= self.width {
+                line.push(label, DIM);
+            }
+            lines.push(line);
+        }
         if session.without_niri.is_none() {
             let mut line = Line::plain(format!("{:>12} │", "composited"));
             for frame in &cells {
@@ -1872,7 +1890,7 @@ impl View<'_> {
                 (sound.is_some(), press.to_update + sound.unwrap_or(0))
             };
             let Some(press) = presses.iter().max_by_key(to_sound) else {
-                let text = "   this frame is not the first one after a key press";
+                let text = "   none came right before this frame, press s for the next one";
                 return vec![Line::styled("  Sound of a key press", BOLD).with(text, DIM)];
             };
             let mut which = format!("at {}", self.clock_millis(press.arrived));
@@ -1930,7 +1948,13 @@ impl View<'_> {
                 self.sound_waterfall(title, steps, Some(slowest), buffer)
             }
             None => {
-                let text = "   no key press in this column played a hit sound";
+                let text = match presses.len() as u32 {
+                    0 => "   no key press in this column".to_owned(),
+                    count => format!(
+                        "   {} in this column, but no hit sound",
+                        plural(count, "key press")
+                    ),
+                };
                 vec![Line::styled("  Sound", BOLD).with(text, DIM)]
             }
         }
@@ -2375,7 +2399,7 @@ impl View<'_> {
         let text = if !self.session.has_frames() {
             "  d doctor   Ctrl+Q quit"
         } else if self.zoomed {
-            "  ←→ frame   n next stutter   Esc back to the column   d doctor   ? all keys   Ctrl+Q quit"
+            "  ←→ frame   n next stutter   s next hit sound   Esc back to the column   d doctor   ? all keys   Ctrl+Q quit"
         } else if self.selection.is_some() {
             "  ←→ column   ↑↓ frame in it   n next stutter   Enter frames   Esc back to the whole session   d doctor   ? keys   Ctrl+Q quit"
         } else {
@@ -2620,6 +2644,10 @@ fn help() -> Vec<Line> {
             "a faster or slower frame, then on to the previous or next column",
         ),
         ("n N", "the next or previous stutter"),
+        (
+            "s S",
+            "the next or previous frame after a key press with a hit sound",
+        ),
         ("Enter", "single frames: one column is one refresh"),
         (
             "Esc",
