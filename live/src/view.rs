@@ -1539,10 +1539,7 @@ impl View<'_> {
         let mut lines = vec![
             Line::styled("  Steps of all frames, ms", BOLD)
                 .with("   █ work   ░ waiting   ━ longer in the slowest 1 %", DIM),
-            Line::styled(
-                format!("  {:<24}{:>10}{:>12}", "", "typical", "slowest 1 %"),
-                DIM,
-            ),
+            Line::styled(format!("  {:<24}{}", "", number_names("slowest 1 %")), DIM),
         ];
         for (prefix, name, typical, spread, step) in rows {
             let slow = slow(spread, typical);
@@ -1601,10 +1598,7 @@ impl View<'_> {
         let mut lines = vec![
             Line::styled("  Steps of a frame, ms", BOLD)
                 .with(format!("   {which}   █ work   ░ waiting"), DIM),
-            Line::styled(
-                format!("  {:<24}{:>10}{:>12}", "", "typical", "this frame"),
-                DIM,
-            ),
+            Line::styled(format!("  {:<24}{}", "", number_names("this frame")), DIM),
         ];
         let sum = |steps: &[f32], from: usize| steps[from..].iter().sum::<f32>();
         let first = if full { 0 } else { NIRI };
@@ -1727,13 +1721,13 @@ impl View<'_> {
         let name = format!("{prefix}{name}");
         let style = if prefix.is_empty() { BOLD } else { PLAIN };
         let mut line = Line::styled(format!("  {name:<24}"), style);
-        line.push(format!("{typical:>10.2}"), PLAIN);
+        line.push(format!("{typical:>6.2}"), PLAIN);
         match this {
             Some(this) => {
                 let style = self.severity(this - typical).map_or(PLAIN, color);
-                line.push(format!("{this:>12.2}"), style);
+                line.push(format!("{this:>9.2}{:7}", ""), style);
             }
-            None => line.push(format!("{:>12}", "?"), DIM),
+            None => line.push(format!("{:>9}{:7}", "?", ""), DIM),
         }
         line
     }
@@ -2447,7 +2441,7 @@ impl View<'_> {
             end: self.sound_scale(buffer),
             columns: columns.clamp(WATERFALL, SUMMARY),
         };
-        let mut names = format!("  {:<24}{:>10}{:>12}   ", "", "typical", other);
+        let mut names = format!("  {:<24}{}   ", "", number_names(other));
         let end = format!("{:.1} ms", scale.end);
         names += &format!("0{end:>0$}", scale.columns - 1);
         let mut lines = vec![
@@ -2474,7 +2468,7 @@ impl View<'_> {
             let mut line = if step.calculated {
                 let name = format!("{prefix}{}", step.name);
                 let [typical, other] = [step.typical, step.other].map(|ms| format!("≈{ms:.2}"));
-                Line::plain(format!("  {name:<24}{typical:>10}{other:>12}"))
+                Line::plain(format!("  {name:<24}{typical:>6}{other:>9}{:7}", ""))
             } else {
                 self.step_line(prefix, step.name, step.typical, Some(step.other))
             };
@@ -2524,7 +2518,7 @@ impl View<'_> {
         let count = thousands(presses.count().into());
         let head = format!("  {:<24}", format!("Key presses, {count}, in ms"));
         let mut lines = vec![
-            Line::styled(head, BOLD).with(format!("{:>10}{:>12}", "typical", "slowest"), DIM),
+            Line::styled(head, BOLD).with(number_names("slowest"), DIM),
             self.step_line("", "press to update", typical, Some(slowest)),
         ];
         let clocks = self.session.latest_clocks();
@@ -2967,6 +2961,11 @@ fn stay_color(stay: u16) -> Color {
         3..=5 => Color::Bad,
         _ => Color::Worst,
     }
+}
+
+/// Above the two numbers of a step. The names start where the numbers start, as they are longer.
+fn number_names(other: &str) -> String {
+    format!("  {:<9}{other:<11}", "typical")
 }
 
 fn axis(row: usize, top: f32) -> Line {

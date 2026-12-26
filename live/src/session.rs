@@ -2769,13 +2769,13 @@ mod tests {
         assert!(row(&text, "Key delay").contains("1.00"), "{text}");
         assert!(row(&text, "waits for update").contains('░'), "{text}");
         assert!(
-            row(&text, "waits for next write").contains("≈0.67       ≈1.33"),
+            row(&text, "waits for next write").contains("≈0.67    ≈1.33"),
             "{text}"
         );
         assert!(row(&text, "osu! judges it").contains('█'), "{text}");
         assert!(row(&text, "audio thread starts").contains('█'), "{text}");
         let buffer = row(&text, "waits in the buffer");
-        assert!(buffer.contains("≈1.33       ≈1.33"), "{text}");
+        assert!(buffer.contains("≈1.33    ≈1.33"), "{text}");
         assert!(text.contains("up to 0.9 ms of silence"), "{text}");
         // Each press counts once, although two sounds start.
         let session = play(&recording);
