@@ -3064,6 +3064,7 @@ mod tests {
             let candles = view::Candles::new(&session, view::candle_columns(width));
             let mut scales = std::collections::BTreeSet::new();
             let mut verdicts = std::collections::BTreeSet::new();
+            let mut columns_at = std::collections::BTreeSet::new();
             let mut frames_at = std::collections::BTreeSet::new();
             for (column, candle) in candles.list.iter().enumerate() {
                 let Some(frame) = candles.frames(&session, column, None).first().copied() else {
@@ -3072,7 +3073,9 @@ mod tests {
                 let second = candle.first;
                 let selection = view::Selection { second, frame };
                 let lines = draw(&session, Some(selection), false, width);
-                assert_eq!(place(&lines), whole, "{lines:#?}");
+                let at = place(&lines);
+                assert_eq!((at.1, at.2, at.3), (whole.1, whole.2, whole.3));
+                columns_at.insert(at.0);
                 find(&lines, "Sound buffer drain in this column");
                 let worst = find(&lines, "  worst ");
                 let what = ["to spare", "too late", "ran empty"];
@@ -3091,7 +3094,8 @@ mod tests {
                 verdicts.len() >= 2 && verdicts.contains("ran empty"),
                 "{verdicts:?}"
             );
-            assert_eq!((scales.len(), frames_at.len()), (1, 1), "{scales:?}");
+            assert_eq!(scales.len(), 1, "{scales:?}");
+            assert_eq!((columns_at.len(), frames_at.len()), (1, 1));
 
             // In a small terminal, it is there for all columns or for none.
             for height in 10..70 {

@@ -376,14 +376,12 @@ impl View<'_> {
             }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
-            parts.push(part(BUFFER, self.buffer(Some(&selection))));
             parts.push(part(6, self.steps(&selection)));
             parts.push(part(4, self.sound_of(&selection)));
+            parts.push(part(BUFFER, self.buffer(Some(&selection))));
         } else {
             let candles = Candles::new(session, candle_columns(self.width));
             parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
-            // Right below the chart, so that it stays in its place from column to column.
-            parts.push(part(BUFFER, self.buffer(self.selection.as_ref())));
             // The steps belong to the selection. Without one, the causes say more.
             let (steps, causes) = if self.selection.is_some() {
                 (6, 5)
@@ -393,7 +391,7 @@ impl View<'_> {
             // The largest cause and its tip come first.
             parts.push(Part {
                 least: 3,
-                ..part(causes, self.stutter(&candles))
+                ..part(causes, self.padded_stutter(&candles))
             });
             parts.push(part(
                 steps,
@@ -402,10 +400,16 @@ impl View<'_> {
                     None => self.all_steps(),
                 },
             ));
-            if let Some(selection) = &self.selection {
-                parts.push(part(4, self.sound_of(selection)));
-            } else {
-                parts.push(part(4, self.sound_steps()));
+            // First all about the picture, then all about the sound.
+            parts.push(part(
+                4,
+                match &self.selection {
+                    Some(selection) => self.sound_of(selection),
+                    None => self.sound_steps(),
+                },
+            ));
+            parts.push(part(BUFFER, self.buffer(self.selection.as_ref())));
+            if self.selection.is_none() {
                 parts.push(part(3, self.settings()));
             }
         }
@@ -998,6 +1002,24 @@ impl View<'_> {
         line
     }
 
+    /// As high as in the column with the most lines, so that what is below does not move between columns.
+    fn padded_stutter(&self, candles: &Candles) -> Vec<Line> {
+        let mut lines = self.stutter(candles);
+        if let Some(selection) = self.selection {
+            let columns = candles.list.iter().filter(|candle| candle.stutters > 0);
+            let heights = columns.map(|candle| {
+                let selection = Some(Selection {
+                    second: candle.first,
+                    ..selection
+                });
+                View { selection, ..*self }.stutter(candles).len()
+            });
+            let height = heights.max().unwrap_or(0).max(lines.len());
+            lines.resize(height, Line::new());
+        }
+        lines
+    }
+
     fn stutter(&self, candles: &Candles) -> Vec<Line> {
         let of_candle;
         let mut lines = Vec::new();
@@ -1453,11 +1475,16 @@ impl View<'_> {
             text
         };
 
+        // The usual length of a note. Terminals with less room always have a line for the notes, so that
+        // what is below does not move from frame to frame.
+        const NOTE: usize = 60;
+        let notes_below = self.width < WATERFALL_LEFT + WATERFALL + 4 + NOTE;
         let notes = self.notes(&frame, &typical);
-        let notes_fit = notes
-            .iter()
-            .flatten()
-            .all(|note| WATERFALL_LEFT + WATERFALL + 4 + note.chars().count() <= self.width);
+        let notes_fit = !notes_below
+            && notes
+                .iter()
+                .flatten()
+                .all(|note| WATERFALL_LEFT + WATERFALL + 4 + note.chars().count() <= self.width);
 
         let mut lines = vec![
             Line::styled("  Steps of a frame, ms", BOLD)
@@ -1479,7 +1506,7 @@ impl View<'_> {
         };
         lines.push(self.step_line("", root, sum(&typical, first), shown_total));
 
-        let mut below = Vec::new();
+        let mut below = Line::new();
         let total = sum(&steps, if known { 0 } else { NIRI }).max(0.01);
         let mut start = 0.;
         let mut column = 0;
@@ -1537,24 +1564,24 @@ impl View<'_> {
                     line.pad_to(WATERFALL_LEFT + WATERFALL + 2);
                     line.push(format!("← {note}"), DIM);
                 } else {
-                    below.push(Line::plain(format!("  {}: ", STEP_NAMES[i])).with(note, DIM));
+                    let gap = if below.width() == 0 { "  " } else { "; " };
+                    below.push(format!("{gap}{}: ", STEP_NAMES[i]), PLAIN);
+                    below.push(note, DIM);
                 }
             }
             lines.push(line);
         }
-        lines.extend(below);
-
-        if frame.gap > 0 {
-            let refresh = frame.refresh();
-            lines.push(Line::new());
-            let gap = frame.gap as f32 / 1000.;
-            let mut line = self.step_line("", "since the frame before", refresh, Some(gap));
-            if frame.cause == Some(Cause::Freeze) {
-                let note = freeze_reason(&frame);
-                line.push(format!("   ← {note}"), DIM);
-            }
-            lines.push(line);
+        if notes_below || below.width() > 0 {
+            lines.push(below);
         }
+
+        lines.push(Line::new());
+        let gap = (frame.gap > 0).then_some(frame.gap as f32 / 1000.);
+        let mut line = self.step_line("", "since the frame before", frame.refresh(), gap);
+        if frame.cause == Some(Cause::Freeze) {
+            line.push(format!("   ← {}", freeze_reason(&frame)), DIM);
+        }
+        lines.push(line);
         lines
     }
 
@@ -2117,8 +2144,18 @@ impl View<'_> {
         lines
     }
 
-    /// The same for the key presses of the selected column, or of the selected frame.
+    /// The same for the key presses of the selected column, or of the selected frame. It is always as
+    /// high as with a press, so that what is below does not move.
     fn sound_of(&self, selection: &Selection) -> Vec<Line> {
+        let mut lines = self.sound_of_selection(selection);
+        if !lines.is_empty() {
+            let height = self.sound_steps().len() + usize::from(self.zoomed);
+            lines.resize(height.max(lines.len()), Line::new());
+        }
+        lines
+    }
+
+    fn sound_of_selection(&self, selection: &Selection) -> Vec<Line> {
         let session = self.session;
         let times = &session.press_times;
         let sound = session.sound().filter(|sound| !sound.buffer.shared);
