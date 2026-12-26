@@ -679,7 +679,8 @@ class Pacing(Switch):
         - More even frames (on average); a simple test to tell the difference, is to circle the cursor very fast and check for any uneven spaces between cursor appearances.
 
         Caveats:
-        - Works only on Wayland with OpenGL and without in-game VSync; other setups (e.g. X11 or Vulkan) draw as if it were off.
+        - Works only on Wayland with OpenGL; other setups (e.g. X11 or Vulkan) draw as if it were off.
+        - It replaces the frame limiter of osu, which is locked in the settings of osu meanwhile.
         - Requires patched osu, so no pp or multiplayer.
         - A frame can be late when the system wakes osu late for it: mostly when the CPU is busy, or with kernel preemption other than full.
           Then a slightly older frame shows instead (a whole refresh older with 1 frame per refresh). `osu-perf doctor` checks the settings for this.
@@ -694,18 +695,15 @@ class Pacing(Switch):
         return "1" if have_terminal() else ""
 
     def warning(self, picks):
-        # osu-framework paces only with OpenGL and without vertical sync.
+        # osu-framework paces only with OpenGL.
         blocker = system.pacing_blocker() if picks["pacing"] == "1" else ""
-        return {"Vulkan": warn("doesn't work with Vulkan"), "VSync": warn("doesn't work with in-game VSync")}.get(
-            blocker, ""
-        )
+        return warn("doesn't work with Vulkan") if blocker else ""
 
     def solution(self):
         """What to do about the warning, for below the list."""
-        return {
-            "Vulkan": "osu! is set to Vulkan. Pick Automatic or OpenGL in osu!: Settings > Graphics > Renderer.",
-            "VSync": "osu! is set to VSync. Pick another frame limiter in osu!: Settings > Graphics > Frame limiter.",
-        }.get(system.pacing_blocker(), "")
+        if not system.pacing_blocker():
+            return ""
+        return "osu! is set to Vulkan. Pick Automatic or OpenGL in osu!: Settings > Graphics > Renderer."
 
 
 class Slots(Number):
@@ -731,7 +729,7 @@ class Slots(Number):
         If both your monitor and compositor support VRR, you should enable it, and then set this option to 1 and forget about it.
         That's because the types of frame delays/drops that the values >1 intend to fix just don't happen with VRR on.
     """
-    default = "1"  # not unset: osu-framework's own default draws as many as the frame limiter allows
+    default = "1"  # not unset: older versions of osu-framework then draw as many as the frame limiter allows
     limits = (1, 8)
     usual = ("1", "2", "3", "4", "5", "6", "7", "8")
     needs = (PATCHED_OSU, WAYLAND, PACING)

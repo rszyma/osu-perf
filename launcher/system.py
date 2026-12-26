@@ -62,13 +62,13 @@ def has_git():
 
 @cache
 def pacing_blocker():
-    """The setting of osu! which turns off the frame pacing: "Vulkan", "VSync", or ""."""
+    """The setting of osu! which turns off the frame pacing: "Vulkan" or ""."""
     ini = dict(re.findall(r"^\s*(\w+)\s*=\s*(.*?)\s*$", read_file(FRAMEWORK_INI), re.MULTILINE))
     # These variables win over the setting.
     fixed = os.environ.get("OSU_GRAPHICS_RENDERER") or os.environ.get("OSU_GRAPHICS_SURFACE")
     if not fixed and ini.get("Renderer") in ("Vulkan", "Deferred_Vulkan"):
         return "Vulkan"
-    return "VSync" if ini.get("FrameSync", "").startswith("VSync") else ""
+    return ""
 
 
 # --- the compositor -----------------------------------------------------------

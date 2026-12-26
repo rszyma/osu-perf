@@ -42,9 +42,9 @@ Most of that is probably an update that was already running: on this slow CPU, o
 
 - **Keep osu! on "Multithreaded"** (Settings > Graphics > Renderer > Threading mode).
   In single-threaded mode, updates wait for the drawing, so at 45 fps a hit can be judged up to 22 ms off.
-- **Set the frame limiter of osu! to 8x or Unlimited.**
-  It also sets how often osu! updates, which matters for following sliders: 180 times per second with 2x at 45 Hz, 720 with 8x.
-  With frame pacing, "Frames per refresh" in the launcher limits the drawing, so it stays at 45 fps.
+- **The frame limiter of osu! does not matter.**
+  Frame pacing replaces it, also if it is set to VSync, and the setting in osu! is locked meanwhile.
+  osu! then updates up to 1000 times per second, and "Frames per refresh" in the launcher limits the drawing.
 
 ## A big win for laptops and other mobile devices
 
