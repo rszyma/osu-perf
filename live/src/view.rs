@@ -20,6 +20,8 @@ const WATERFALL: usize = 24;
 const WATERFALL_LEFT: usize = 51;
 /// How many columns the steps of all frames have at most.
 const SUMMARY: usize = 50;
+/// The most columns of a chart. With more, it is hard to see at a glance.
+const WIDEST: usize = 120;
 /// How many columns the zoomed chart has, unless the terminal is wide.
 const ZOOM_COLUMNS: usize = 60;
 
@@ -230,7 +232,7 @@ impl Candle {
 /// How many columns the candles can use.
 pub fn candle_columns(width: usize) -> usize {
     if width >= LEFT + 40 + LABELS {
-        (width - LEFT - LABELS).min(180)
+        (width - LEFT - LABELS).min(WIDEST)
     } else {
         width.saturating_sub(LEFT + 2).clamp(20, 90)
     }
@@ -1703,7 +1705,7 @@ impl View<'_> {
         let refresh = selection.frame.refresh();
         // More than that only with room for the labels, too.
         let columns = if self.width > LEFT + ZOOM_COLUMNS + LABELS {
-            (self.width - LEFT - LABELS).min(180)
+            (self.width - LEFT - LABELS).min(WIDEST)
         } else {
             self.width.saturating_sub(LEFT + 14).clamp(20, ZOOM_COLUMNS)
         };
