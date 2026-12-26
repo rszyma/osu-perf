@@ -652,10 +652,6 @@ pub struct SoundLevels {
     /// The lowest of each second: the typical one, and the lowest of all.
     pub usual_low: f32,
     pub lowest: f32,
-    /// The highest and the lowest of all seconds, and between them the middle half, for the average and
-    /// for the lowest level of each second. None if there are too few.
-    pub averages: Option<[f32; 4]>,
-    pub lows: Option<[f32; 4]>,
     /// In how many seconds less was left than the card needs, or it ran out.
     pub too_little: u32,
     pub cut_outs: u32,
@@ -669,15 +665,10 @@ impl SoundLevels {
             .map(|sound| sound.ms(sound.left).max(0.))
             .collect();
         lows.sort_by(f32::total_cmp);
-        let mut averages: Vec<f32> = samples
+        let averages: Vec<f32> = samples
             .iter()
             .filter_map(|sound| Some(sound.average? * 1000. / sound.rate.max(1) as f32))
             .collect();
-        averages.sort_by(f32::total_cmp);
-        let spread = |sorted: &[f32]| {
-            let last = sorted.len().checked_sub(1).filter(|last| *last >= 3)?;
-            Some([last, last * 3 / 4, last / 4, 0].map(|at| sorted[at]))
-        };
         let too_little = samples
             .iter()
             .filter(|sound| sound.ran_out() || sound.too_little());
@@ -686,8 +677,6 @@ impl SoundLevels {
             average: (!averages.is_empty())
                 .then(|| averages.iter().sum::<f32>() / averages.len() as f32),
             lowest: *lows.first()?,
-            averages: spread(&averages),
-            lows: spread(&lows),
             // Of an even number, the lower one, so that it was really measured.
             usual_low: lows[(lows.len() - 1) / 2],
             too_little: too_little.count() as u32,
@@ -3037,12 +3026,12 @@ mod tests {
         let place = |lines: &[String]| {
             let at = lines.iter().position(|line| line.starts_with("  worst "));
             let line = &lines[at.unwrap()];
-            let bar = |c: &char| "█░▓│┃x━─".contains(*c);
+            let bar = |c: &char| "█░╱│┃x".contains(*c);
             let from = line.chars().position(|c| bar(&c)).unwrap();
             let cells: Vec<char> = line.chars().skip(from).take_while(bar).collect();
             let mark = cells.iter().position(|c| *c == '┃').unwrap();
             // What must stay full is only after the deadline.
-            assert!(!cells[mark..].contains(&'█') && !cells[..mark].contains(&'▓'));
+            assert!(!cells[mark..].contains(&'█') && !cells[..mark].contains(&'╱'));
             // Which way the sound goes, at both ends of the bars.
             let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
             assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
@@ -3140,10 +3129,6 @@ mod tests {
         );
         assert!(find(&lines, "  average ").contains("0.82 ms"));
         assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
-
-        // The candles on the bars. The one of the worst goes up to the cut.
-        assert!(find(&lines, "  worst ").contains('━') && find(&lines, "  worst ").contains('─'));
-        find(&lines, "━ half of the seconds   ─ all of them");
 
         // Another size, as many as 8 periods, and the sound server. Without a measured average.
         for periods in 2..=8 {

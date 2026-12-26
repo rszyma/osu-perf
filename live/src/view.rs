@@ -1986,20 +1986,6 @@ impl View<'_> {
                 (_, true) => color(Color::Warn),
                 _ => PLAIN,
             };
-            // How much it differed from second to second: a thin line for all, thick for half of them.
-            let spread = levels.and_then(|levels| match worst {
-                true => levels.lows,
-                false => levels.averages,
-            });
-            let spread = spread.map(|spread| spread.map(|left| column(size - left)));
-            let candle = |at: usize| {
-                let [min, low, high, max] = spread?;
-                if (low..high.max(low + 1)).contains(&at) {
-                    Some("━")
-                } else {
-                    (min..max).contains(&at).then_some("─")
-                }
-            };
             let used = (size - left).max(0.);
             line.push(format!("{used:>8.2} ms"), style);
             line.pad_to(WATERFALL_LEFT);
@@ -2030,10 +2016,9 @@ impl View<'_> {
                             ..style
                         },
                     ),
-                    at if candle(at).is_some() => line.push(candle(at).unwrap_or_default(), BOLD),
                     at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
-                    at if mark.is_some_and(|mark| at > mark) => line.push("▓", PLAIN),
+                    at if mark.is_some_and(|mark| at > mark) => line.push("╱", PLAIN),
                     _ => line.push("█", PLAIN),
                 }
             }
@@ -2065,29 +2050,14 @@ impl View<'_> {
             deadline.push("     how much the card needs is not known", DIM);
         }
         lines.push(deadline);
-        // Its row stays also without candles, so that the parts below do not move between columns.
-        let legend = if levels.is_some_and(|levels| levels.lows.is_some()) {
-            "     ━ half of the seconds   ─ all of them"
-        } else {
-            ""
-        };
-        let mut legend = Line::styled(legend, DIM);
         if let Some(needs) = needs {
-            let text = format!("▓ keep this full: the card seems to read {needs:.2} ms ahead");
+            let text = format!("╱ keep this full: the card seems to read {needs:.2} ms ahead");
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
             // In a narrow terminal, below the end of the text above.
-            let start = end.saturating_sub(text.chars().count()).min(end - 1);
-            let start = start.max(ahead.width());
-            if start >= WATERFALL_LEFT {
-                legend.pad_to(start);
-                legend.push(text, DIM);
-            } else {
-                ahead.pad_to(start);
-                ahead.push(text, DIM);
-                lines.push(ahead);
-            }
+            ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));
+            ahead.push(text, DIM);
+            lines.push(ahead);
         }
-        lines.push(legend);
         lines
     }
 
