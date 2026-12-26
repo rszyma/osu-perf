@@ -20,7 +20,7 @@ const WATERFALL: usize = 24;
 const WATERFALL_LEFT: usize = 51;
 /// How many columns the steps of all frames have at most.
 const SUMMARY: usize = 50;
-/// How many columns the zoomed chart has.
+/// How many columns the zoomed chart has, unless the terminal is wide.
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
@@ -1701,7 +1701,12 @@ impl View<'_> {
         let session = self.session;
         let full = session.full();
         let refresh = selection.frame.refresh();
-        let columns = self.width.saturating_sub(LEFT + 14).clamp(20, ZOOM_COLUMNS);
+        // More than that only with room for the labels, too.
+        let columns = if self.width > LEFT + ZOOM_COLUMNS + LABELS {
+            (self.width - LEFT - LABELS).min(180)
+        } else {
+            self.width.saturating_sub(LEFT + 14).clamp(20, ZOOM_COLUMNS)
+        };
         let center = columns * 7 / 10;
         let selected = selection.frame.shown as i64;
         let unit = i64::from(selection.frame.refresh_us.max(1));
