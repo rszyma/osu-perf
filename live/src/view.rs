@@ -919,7 +919,7 @@ impl View<'_> {
         };
         lines.push(strip(
             "stutter",
-            "longest time a frame stayed, in refreshes, + is over 9",
+            "how long the worst one was, in refreshes, + is over 9",
             &|candle| {
                 let cell = match candle.longest_stay {
                     0 => return ('·', DIM),
@@ -929,16 +929,6 @@ impl View<'_> {
                 (cell, candle.stutter_style())
             },
         ));
-        lines.push(strip("", "how often", &|candle| {
-            if candle.stutters == 0 {
-                return (' ', PLAIN);
-            }
-            let share = candle.stutters as f32 / candle.frames as f32;
-            let limits = [0.01, 0.05, 0.1, 0.2, 0.3, 0.5, 0.9];
-            let level = limits.iter().filter(|limit| share >= **limit).count();
-            let style = if candle.only_after_break { DIM } else { PLAIN };
-            (bar(level), style)
-        }));
         lines.push(strip("cause", "first letter of a line below", &|candle| {
             let letter = candle.cause().and_then(|cause| cause.name().chars().next());
             let style = if candle.only_after_break { DIM } else { PLAIN };
