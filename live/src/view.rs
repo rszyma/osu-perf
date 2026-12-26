@@ -57,8 +57,10 @@ pub struct Zoom {
     pub seconds: Option<u64>,
     /// The refreshes of a column in the chart of the frames are 2 to the power of this.
     pub doubled: u32,
-    /// The column of the selection, which stays there.
+    /// The column of the selection before the zoom.
     pub at: Option<usize>,
+    /// How many levels closer than that it is.
+    pub steps: u32,
 }
 
 impl Zoom {
@@ -67,7 +69,13 @@ impl Zoom {
     }
 
     fn place(&self, columns: usize) -> usize {
-        let at = self.at.unwrap_or(columns * 7 / 10);
+        let mut at = self.at.unwrap_or(columns * 7 / 10);
+        // Near the border, it goes half of the way to the middle with each level.
+        if self.at.is_some() && !(columns * 3 / 10..=columns * 7 / 10).contains(&at) {
+            let middle = columns as f32 / 2.;
+            let rest = (at as f32 - middle) / f32::powi(2., self.steps.min(16) as i32);
+            at = (middle + rest).round() as usize;
+        }
         // With something to see on both sides.
         at.clamp(columns / 10, columns * 9 / 10)
     }
@@ -341,8 +349,9 @@ impl Candle {
 }
 
 /// The same lines with the chart stretched around the cursor, or squeezed if `factor` is below 1. It is
-/// for a moment between two levels of zoom, so it does not need the frames.
-pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
+/// for a moment between two levels of zoom, so it does not need the frames. The cursor moves by `shift`
+/// columns.
+pub fn stretched(lines: &[Line], factor: f32, shift: f32) -> Vec<Line> {
     let mut lines = lines.to_vec();
     let cells: Vec<_> = lines.iter().map(Line::cells).collect();
     let mark = |row: &Vec<(char, Style)>| row.get(LEFT - 1).map(|(c, _)| *c);
@@ -356,6 +365,15 @@ pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
         .take(1)
         .find_map(|row| row.iter().position(|(c, _)| *c == '▼'));
     let center = cursor.map_or(columns * 7 / 10, |at| at.saturating_sub(LEFT)) as f32;
+    let target = (center + shift).round().clamp(0., columns as f32 - 1.);
+    if cursor.is_some() {
+        let mut row = Line::new();
+        row.pad_to(LEFT + target as usize);
+        for (c, style) in cells[first - 1].iter().skip(LEFT + center as usize) {
+            row.push(*c, *style);
+        }
+        lines[first - 1] = row;
+    }
     for (line, cells) in lines.iter_mut().zip(&cells).skip(first) {
         if cells.is_empty() {
             break;
@@ -370,12 +388,12 @@ pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
             row.push(*c, *style);
         }
         for i in 0..columns {
-            let from = (center + (i as f32 - center) / factor).round();
+            let from = (center + (i as f32 - target) / factor).round();
             let cell = (from >= 0. && (from as usize) < columns)
                 .then(|| cells.get(LEFT + from as usize))
                 .flatten();
             // The line of the cursor stays a line.
-            let cell = cell.filter(|(c, _)| *c != '┊' || i as f32 == center);
+            let cell = cell.filter(|(c, _)| *c != '┊' || i as f32 == target);
             let (c, style) = cell.copied().unwrap_or((' ', PLAIN));
             row.push(c, style);
         }
@@ -399,6 +417,12 @@ fn buffer_cell(cut_out: bool, used: f32, too_late: bool) -> (char, Style) {
     };
     let left = (1. - used).clamp(0., 1.);
     (bar(((left * 8.).round() as usize).max(1) - 1), style)
+}
+
+/// The column of the terminal in which the cursor is.
+pub fn cursor_of(lines: &[Line]) -> Option<usize> {
+    let mut lines = lines.iter().map(Line::cells);
+    lines.find_map(|row| row.iter().position(|(c, _)| *c == '▼'))
 }
 
 /// How many columns the candles can use.

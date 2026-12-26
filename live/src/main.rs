@@ -413,13 +413,18 @@ impl Loop {
                         let lines = app.draw_before(zoomed, zoom);
                         // Enter and Esc can skip many levels. With more, one sees only blocks.
                         let whole = (old as f32 / level as f32).clamp(1. / 8., 8.);
+                        let from = view::cursor_of(&lines);
+                        let to = view::cursor_of(&app.view(true).draw());
+                        let shift = from
+                            .zip(to)
+                            .map_or(0., |(from, to)| to as f32 - from as f32);
                         // In three equal steps, and the last one is the new chart.
                         for step in [1., 2.] {
                             if queued.is_some() {
                                 break;
                             }
                             let factor = whole.powf(step / 3.);
-                            app.print(&view::stretched(&lines, factor))?;
+                            app.print(&view::stretched(&lines, factor, shift * step / 3.))?;
                             // The next key does not wait for the end.
                             queued = received.recv_timeout(ZOOM_STEP).ok();
                         }
@@ -660,7 +665,10 @@ impl App {
             return;
         };
         if self.zoomed {
-            self.zoom.doubled = self.zoom.doubled.saturating_sub(1);
+            if self.zoom.doubled > 0 {
+                self.zoom.doubled -= 1;
+                self.zoom.steps += 1;
+            }
             return;
         }
         let candles = self.shown_candles();
@@ -670,10 +678,12 @@ impl App {
         let half = |seconds: &&u64| **seconds * 2 <= candles.seconds;
         if let Some(seconds) = Candles::SECONDS.iter().rev().find(half) {
             self.zoom.seconds = Some(*seconds);
+            self.zoom.steps += 1;
         } else if self.frame_index(selection.frame.shown).is_some() {
             self.zoomed = true;
             self.zoom.seconds = None;
             self.zoom.doubled = Zoom::most_doubled(&self.session);
+            self.zoom.steps += 1;
         } else {
             // Of old seconds, only a few frames are left.
             self.zoom.seconds = self.zoom.seconds.or(Some(1));
@@ -684,6 +694,7 @@ impl App {
         if self.selection.is_none() {
             return;
         }
+        self.zoom.steps = self.zoom.steps.saturating_sub(1);
         let next = if self.zoomed {
             if self.zoom.doubled < Zoom::most_doubled(&self.session) {
                 self.zoom.doubled += 1;
@@ -702,7 +713,7 @@ impl App {
         let whole = Candles::new(&self.session, view::candle_columns(self.size.0));
         self.zoom.seconds = next.filter(|seconds| *seconds < whole.seconds);
         if self.zoom.seconds.is_none() {
-            self.zoom.at = None;
+            self.zoom = Zoom::default();
         }
     }
 
@@ -1025,10 +1036,36 @@ mod tests {
         app.press(KeyCode::Esc);
         assert!(!app.zoomed && app.zoom.seconds.is_none() && app.selection.is_some());
 
+        // Near the border, the cursor goes to the middle, and back.
+        app.zoom = Zoom::default();
+        app.selection = None;
+        app.press(KeyCode::Right);
+        let cursor = |app: &App| view::cursor_of(&app.view(true).draw()).unwrap() as i32 - 14;
+        let border = cursor(&app);
+        assert!(border > 45, "{border}");
+        let (mut at, mut levels) = (border, 0);
+        while level(&app) != (0, 1) {
+            app.press(KeyCode::Char('+'));
+            levels += 1;
+            // With seconds, there is nothing after the last one.
+            if app.zoomed {
+                assert!((cursor(&app) - 33).abs() <= (at - 33).abs());
+                at = cursor(&app);
+            }
+        }
+        assert!((at - 33).abs() < 4, "{at}");
+        for _ in 0..levels {
+            app.press(KeyCode::Char('-'));
+        }
+        assert_eq!(
+            (cursor(&app), level(&app)),
+            (border, (app.shown_candles().seconds, 0))
+        );
+
         // In between, only the chart changes, and the cursor stays.
         let lines = app.view(true).draw();
         for factor in [1.3, 0.7] {
-            let between = view::stretched(&lines, factor);
+            let between = view::stretched(&lines, factor, 0.);
             assert_eq!(between.len(), lines.len());
             let mut changed = 0;
             for (old, new) in lines.iter().zip(&between) {
