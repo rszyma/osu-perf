@@ -1538,7 +1538,7 @@ impl View<'_> {
         // The names of the columns are between the legend and the bars, which look alike.
         let mut lines = vec![
             Line::styled("  Steps of all frames, ms", BOLD)
-                .with("   █ work   ░ waiting   ━ longer in the slowest 1 %", DIM),
+                .with("   ━ longer in the slowest 1 %", DIM),
             Line::styled(format!("  {:<24}{}", "", number_names("slowest 1 %")), DIM),
         ];
         for (prefix, name, typical, spread, step) in rows {
@@ -1596,8 +1596,7 @@ impl View<'_> {
                 .all(|note| WATERFALL_LEFT + WATERFALL + 4 + note.chars().count() <= self.width);
 
         let mut lines = vec![
-            Line::styled("  Steps of a frame, ms", BOLD)
-                .with(format!("   {which}   █ work   ░ waiting"), DIM),
+            Line::styled("  Steps of a frame, ms", BOLD).with(format!("   {which}"), DIM),
             Line::styled(format!("  {:<24}{}", "", number_names("this frame")), DIM),
         ];
         let sum = |steps: &[f32], from: usize| steps[from..].iter().sum::<f32>();
@@ -2426,7 +2425,7 @@ impl View<'_> {
         } else {
             "played to sound card"
         };
-        let mut legend = "   █ work   ░ waiting".to_owned();
+        let mut legend = String::new();
         if !one_press {
             legend += "   ━ longer in the slowest 1 %";
         }
