@@ -1057,7 +1057,7 @@ impl View<'_> {
         if self.shows_composited() {
             lines.push(strip(
                 "composited",
-                "█ niri drew a frame again first, · none",
+                "█ some frames   · none, all direct scanout",
                 &|candle| match candle.composited {
                     0 => ('·', DIM),
                     _ => ('█', color(Color::Warn)),
@@ -1955,7 +1955,7 @@ impl View<'_> {
                     None => line.push(" ", PLAIN),
                 }
             }
-            let label = "  · straight to the screen   █ niri drew it again first";
+            let label = "  █ yes   · no, direct scanout";
             if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
