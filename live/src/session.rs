@@ -3127,14 +3127,14 @@ mod tests {
         let levels = sound.levels().unwrap();
         assert!(levels.usual_low > 0.6 && levels.lowest == 0.);
         assert!((levels.average.unwrap() - 88.5 / 48.).abs() < 0.001);
-        assert!(find(&lines, "  worst ").contains("2.67 ms"));
+        assert!(find(&lines, "  worst ").contains("ran empty"));
         let worst = find(&lines, "  worst ");
         let missing = worst.rsplit('┃').next().unwrap().trim_end();
         assert!(
             missing.len() > 5 && missing.chars().all(|c| c == 'x'),
             "{worst}"
         );
-        assert!(find(&lines, "  average ").contains("0.82 ms"));
+        assert!(find(&lines, "  average ").contains("1.18 ms to spare"));
         assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
 
         // Another size, as many as 8 periods, and the sound server. Without a measured average.

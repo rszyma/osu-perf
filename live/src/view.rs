@@ -2008,11 +2008,21 @@ impl View<'_> {
                 _ => PLAIN,
             };
             let used = (size - left).max(0.);
-            // Next to its bar, so that it is clear what the number is.
-            let number = format!("{used:.2} ms");
-            line.pad_to(WATERFALL_LEFT - 2 - " drained".len() - number.len());
-            line.push(number, style);
-            line.push(" drained", DIM);
+            // How far it was from the deadline tells if it is good, and it is what the bar shows: the
+            // sound before the deadline, or what is missing after it.
+            let (number, what, style) = match needs {
+                _ if ran_out => (String::new(), "ran empty", style),
+                Some(needs) if left < needs => {
+                    (format!("{:.2} ms", needs - left), " too late", style)
+                }
+                Some(needs) => {
+                    let style = if too_much { style } else { color(Color::Good) };
+                    (format!("{:.2} ms", left - needs), " to spare", style)
+                }
+                None => (format!("{used:.2} ms"), " drained", style),
+            };
+            line.pad_to(WATERFALL_LEFT - 2 - what.len() - number.len());
+            line.push(number + what, style);
             line.pad_to(WATERFALL_LEFT);
             let mut to = column(used);
             // Rounding does not hide on which side of the mark it is.
