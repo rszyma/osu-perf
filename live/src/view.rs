@@ -1954,7 +1954,7 @@ impl View<'_> {
 
         // The sound moves to the right: a period at a time comes in on the left, and the card takes
         // it out on the right, in parts which have nothing to do with the period.
-        let mut names = Line::styled(format!("  █ sound   ░ free   of {size:.2} ms"), DIM);
+        let mut names = Line::styled(format!("  ▇ sound   ░ free   of {size:.2} ms"), DIM);
         let adds = if buffer.shared {
             "sound server adds →".to_owned()
         } else {
@@ -1973,9 +1973,6 @@ impl View<'_> {
 
         // The same rows for the whole session. Old recordings only have the lowest level of each second.
         for worst in [false, true] {
-            if worst {
-                lines.push(Line::new());
-            }
             let (name, left) = match levels {
                 _ if worst => ("worst", levels.map(|levels| levels.lowest)),
                 _ if averages => ("average", levels.and_then(|levels| levels.average)),
@@ -2012,6 +2009,7 @@ impl View<'_> {
                 None if ran_out => columns - columns / 8,
                 None => columns,
             };
+            // Lower than a line, so that the sound in the two bars does not touch.
             for at in 0..columns {
                 match at {
                     at if Some(at) == mark => line.push("┃", PLAIN),
@@ -2027,7 +2025,7 @@ impl View<'_> {
                     at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
                     at if mark.is_some_and(|mark| at > mark) => line.push(wave(at - needed), DIM),
-                    _ => line.push("█", PLAIN),
+                    _ => line.push("▇", PLAIN),
                 }
             }
             lines.push(line);

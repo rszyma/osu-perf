@@ -2752,7 +2752,7 @@ mod tests {
         let block = |recording: &str| {
             let text = panel(&play(recording));
             let blocks = text.split("\n\n").filter(|block| {
-                ["  Sound", "  worst ", "  Key presses"]
+                ["  Sound", "  Key presses"]
                     .iter()
                     .any(|name| block.starts_with(name))
             });
@@ -3026,14 +3026,17 @@ mod tests {
         let place = |lines: &[String]| {
             let at = lines.iter().position(|line| line.starts_with("  worst "));
             let line = &lines[at.unwrap()];
-            let bar = |c: &char| "█░▁▂▅▇│┃x".contains(*c);
+            let bar = |c: &char| "░▁▂▅▇│┃x".contains(*c);
             let from = line.chars().position(|c| bar(&c)).unwrap();
             let cells: Vec<char> = line.chars().skip(from).take_while(bar).collect();
             let mark = cells.iter().position(|c| *c == '┃').unwrap();
             // What the card has already is only after the deadline.
-            assert!(!cells[mark..].contains(&'█') && !cells[..mark].contains(&'▅'));
+            assert!(
+                !cells[mark..].windows(2).any(|two| two == ['▇', '▇'])
+                    && !cells[..mark].contains(&'▅')
+            );
             // Which way the sound goes, at both ends of the bars.
-            let flow: Vec<char> = lines[at.unwrap() - 3].chars().collect();
+            let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
             assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
             let deadline = &lines[at.unwrap() + 1];
             let arrow = |text: &str| {
