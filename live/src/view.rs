@@ -322,11 +322,16 @@ impl Candle {
         self.longest_stay.max(self.menu_stay)
     }
 
+    /// Whether that one was in a menu. Then its number and its cause are gray, as it does not count.
+    fn is_menu_worst(&self) -> bool {
+        self.menu_stay > self.longest_stay
+    }
+
     fn cause(&self) -> Option<Cause> {
-        let lost = if self.longest_stay > 0 {
-            &self.lost
-        } else {
+        let lost = if self.is_menu_worst() {
             &self.menu_lost
+        } else {
+            &self.lost
         };
         let causes = Cause::ALL.into_iter();
         causes
@@ -1205,17 +1210,17 @@ impl View<'_> {
                     stay @ 1..=9 => (b'0' + stay as u8) as char,
                     _ => '+',
                 };
-                // Gray if it was only in a menu.
-                let style = match candle.longest_stay {
-                    0 => DIM,
-                    _ => candle.stutter_style(),
+                let style = if candle.is_menu_worst() {
+                    DIM
+                } else {
+                    candle.stutter_style()
                 };
                 (cell, style)
             },
         ));
         lines.push(strip("cause", "first letter of a line below", &|candle| {
             let letter = candle.cause().and_then(|cause| cause.name().chars().next());
-            let counts = candle.longest_stay > 0 && !candle.only_after_break;
+            let counts = !candle.is_menu_worst() && !candle.only_after_break;
             let style = if counts { PLAIN } else { DIM };
             (letter.unwrap_or(' '), style)
         }));
@@ -2105,15 +2110,18 @@ impl View<'_> {
             if single { "new frame" } else { "stutter" }
         ));
         for ((frame, frames), late) in cells.iter().zip(&frames_in).zip(&late) {
-            // The longest one, also in a menu. The color is the one of the map, if there is one.
+            // The longest one, also in a menu. There it is gray, as it does not count.
             let stay = frames.iter().filter(|frame| frame.lost > 0);
             let stay = stay.map(|frame| frame.stay).max();
             match (frame, stay) {
                 (Some(_), _) if single => line.push("█", PLAIN),
                 (Some(_), Some(stay)) => {
-                    let in_map = frames.iter().filter(|f| f.lost > 0 && f.in_map);
-                    let in_map = in_map.map(|frame| frame.stay).max();
-                    let style = in_map.map_or(DIM, |stay| color(stay_color(stay)));
+                    let longest = |f: &Frame| f.lost > 0 && f.in_map && f.stay == stay;
+                    let style = if frames.iter().any(longest) {
+                        color(stay_color(stay))
+                    } else {
+                        DIM
+                    };
                     let cell = char::from_digit(stay.into(), 10).unwrap_or('+');
                     line.push(cell, style);
                 }
@@ -3299,6 +3307,8 @@ mod tests {
                 };
                 let (map, menu) = (of(&session.seconds), of(&session.outside_seconds));
                 assert_eq!(candle.stay(), map.max(menu));
+                // The number of a menu never gets the color of a map.
+                assert_eq!(candle.is_menu_worst(), !candle.outside && menu > map);
                 both += u32::from(map > 0 && menu > map);
                 assert_eq!(candle.cause().is_some(), map.max(menu) > 0);
             }
