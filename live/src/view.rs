@@ -325,18 +325,22 @@ impl Candle {
         }
     }
 
-    /// The longest stay of a frame, also in a menu, so that none disappears with more time in a column.
+    /// The longest stay of a frame. A menu only counts without a stutter in the map, which matters more.
     fn stay(&self) -> u16 {
-        self.longest_stay.max(self.menu_stay)
+        if self.is_only_menu() {
+            self.menu_stay
+        } else {
+            self.longest_stay
+        }
     }
 
-    /// Whether that one was in a menu. Then its number and its cause are gray, as it does not count.
-    fn is_menu_worst(&self) -> bool {
-        self.menu_stay > self.longest_stay
+    /// Whether the only stutter was in a menu. Then its number and its cause are gray.
+    fn is_only_menu(&self) -> bool {
+        self.longest_stay == 0 && self.menu_stay > 0
     }
 
     fn cause(&self) -> Option<Cause> {
-        let lost = if self.is_menu_worst() {
+        let lost = if self.is_only_menu() {
             &self.menu_lost
         } else {
             &self.lost
@@ -1248,7 +1252,7 @@ impl View<'_> {
                     stay @ 1..=9 => (b'0' + stay as u8) as char,
                     _ => '+',
                 };
-                let style = if candle.is_menu_worst() {
+                let style = if candle.is_only_menu() {
                     DIM
                 } else {
                     candle.stutter_style()
@@ -1258,7 +1262,7 @@ impl View<'_> {
         ));
         lines.push(strip("cause", "first letter of a line below", &|candle| {
             let letter = candle.cause().and_then(|cause| cause.name().chars().next());
-            let counts = !candle.is_menu_worst() && !candle.only_after_break;
+            let counts = !candle.is_only_menu() && !candle.only_after_break;
             let style = if counts { PLAIN } else { DIM };
             (letter.unwrap_or(' '), style)
         }));
@@ -2139,17 +2143,19 @@ impl View<'_> {
             if single { "new frame" } else { "stutter" }
         ));
         for ((frame, frames), late) in cells.iter().zip(&frames_in).zip(&late) {
-            // The longest one, also in a menu. There it is gray, as it does not count.
-            let stay = frames.iter().filter(|frame| frame.lost > 0);
-            let stay = stay.map(|frame| frame.stay).max();
+            // The longest one of the map, or else of a menu, in gray.
+            let longest = |in_map: bool| {
+                let frames = frames.iter().filter(|f| f.lost > 0 && f.in_map == in_map);
+                frames.map(|frame| frame.stay).max()
+            };
+            let of_map = longest(true);
+            let stay = of_map.or(longest(false));
             match (frame, stay) {
                 (Some(_), _) if single => line.push("█", PLAIN),
                 (Some(_), Some(stay)) => {
-                    let longest = |f: &Frame| f.lost > 0 && f.in_map && f.stay == stay;
-                    let style = if frames.iter().any(longest) {
-                        color(stay_color(stay))
-                    } else {
-                        DIM
+                    let style = match of_map {
+                        Some(stay) => color(stay_color(stay)),
+                        None => DIM,
                     };
                     let cell = char::from_digit(stay.into(), 10).unwrap_or('+');
                     line.push(cell, style);
@@ -3376,9 +3382,12 @@ mod tests {
                     list.map(|second| second.longest_stay).max().unwrap_or(0)
                 };
                 let (map, menu) = (of(&session.seconds), of(&session.outside_seconds));
-                assert_eq!(candle.stay(), map.max(menu));
+                assert_eq!(candle.stay(), if map > 0 { map } else { menu });
                 // The number of a menu never gets the color of a map.
-                assert_eq!(candle.is_menu_worst(), !candle.outside && menu > map);
+                assert_eq!(
+                    candle.is_only_menu(),
+                    !candle.outside && map == 0 && menu > 0
+                );
                 both += u32::from(map > 0 && menu > map);
                 assert_eq!(candle.cause().is_some(), map.max(menu) > 0);
             }
