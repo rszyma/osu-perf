@@ -387,6 +387,16 @@ pub fn stretched(lines: &[Line], factor: f32) -> Vec<Line> {
     lines
 }
 
+/// The cell of the row "audio buffer", for the largest share of it that was used.
+fn buffer_cell(cut_out: bool, used: f32, too_late: bool) -> (char, Style) {
+    let style = match (cut_out, too_late) {
+        (true, _) => return ('x', color(Color::Worst)),
+        (_, true) => color(Color::Warn),
+        _ => PLAIN,
+    };
+    (bar(((used * 8.).round() as usize).max(1) - 1), style)
+}
+
 /// How many columns the candles can use.
 pub fn candle_columns(width: usize) -> usize {
     if width >= LEFT + 40 + LABELS {
@@ -1243,16 +1253,11 @@ impl View<'_> {
                 "audio buffer",
                 &label,
                 &|candle| match candle.buffer_used {
-                    _ if candle.cut_outs > 0 => ('x', color(Color::Worst)),
-                    Some(share) => {
-                        let style = if candle.read_ahead {
-                            color(Color::Warn)
-                        } else {
-                            PLAIN
-                        };
-                        (bar(((share * 8.).round() as usize).max(1) - 1), style)
+                    None if candle.cut_outs == 0 => (' ', PLAIN),
+                    used => {
+                        let used = used.unwrap_or(1.);
+                        buffer_cell(candle.cut_outs > 0, used, candle.read_ahead)
                     }
-                    None => (' ', PLAIN),
                 },
             ));
         }
@@ -2162,6 +2167,43 @@ impl View<'_> {
                 }
             }
             let label = "  · direct scanout (good)   ◆ composited (bad)";
+            if line.width() + label.chars().count() <= self.width {
+                line.push(label, DIM);
+            }
+            lines.push(line);
+        }
+
+        if let Some(sound) = session.sound() {
+            let size = sound.buffer.ms(sound.buffer.buffer.into()).max(0.01);
+            let mut line = Line::plain(format!("{:>12} │", "audio buffer"));
+            let mut any_too_late = false;
+            for (i, frames) in frames_in.iter().enumerate() {
+                // One sample is about a second, so many columns can have the same.
+                let from = i as i64 - center as i64;
+                let from = if single {
+                    selected + from * unit
+                } else {
+                    (selected.div_euclid(unit) + from) * unit
+                };
+                let range = from.max(0) as u64..(from + unit).max(0) as u64;
+                // Not in breaks. A late frame is no break, and the sound goes on.
+                let played = !frames.is_empty() || late[i];
+                let levels = sound.levels_in(range).filter(|_| played);
+                let Some(levels) = levels else {
+                    line.push(" ", PLAIN);
+                    continue;
+                };
+                let too_late = needs(&sound.buffer).is_some_and(|needs| levels.lowest <= needs);
+                any_too_late |= too_late;
+                let used = 1. - levels.lowest / size;
+                let (cell, style) = buffer_cell(levels.cut_outs > 0, used, too_late);
+                line.push(cell, style);
+            }
+            let mut label = "  most drained, x: xrun".to_owned();
+            if any_too_late {
+                label += ", yellow: too late";
+            }
+            label += " (1 second resolution)";
             if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }

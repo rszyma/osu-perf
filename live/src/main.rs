@@ -1011,6 +1011,15 @@ mod tests {
                     .iter()
                     .any(|l| l.starts_with("  Audio buffer in this column"))
             );
+            let row = lines
+                .iter()
+                .find(|l| l.starts_with("audio buffer │"))
+                .unwrap();
+            assert!(
+                row.matches(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'])
+                    .count()
+                    > 5
+            );
         }
         assert!(with_presses > 0);
         app.press(KeyCode::Esc);
