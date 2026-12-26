@@ -953,12 +953,6 @@ impl View<'_> {
         ]
         .into_iter();
         let is_gray = candles.list.iter().any(|c| c.outside && c.frames > 0);
-        let gray = [
-            "gray: menus, loading, pauses, other windows,",
-            "      not counted",
-        ];
-        let mut gray = gray.into_iter().filter(|_| is_gray);
-
         let mut cursor = Line::new();
         let selected = self.selection.and_then(|s| candles.column(s.second));
         if let Some(column) = selected {
@@ -1010,7 +1004,7 @@ impl View<'_> {
                 line.push(text, DIM);
             } else if LEFT + candles.list.len() + LABELS <= self.width
                 && let Some(symbol) = match row {
-                    0 | 1 => gray.next(),
+                    1 if is_gray => Some("gray: outside of maps, not counted"),
                     _ if row >= ROWS / 2 => symbols.next(),
                     // Some space around the line of one refresh.
                     _ => None,
@@ -1063,13 +1057,10 @@ impl View<'_> {
         if self.shows_composited() {
             lines.push(strip(
                 "composited",
-                "how many frames niri drew again first, · none",
+                "█ niri drew a frame again first, · none",
                 &|candle| match candle.composited {
                     0 => ('·', DIM),
-                    frames => (
-                        bar((frames * 8 / candle.frames) as usize),
-                        color(Color::Warn),
-                    ),
+                    _ => ('█', color(Color::Warn)),
                 },
             ));
         }
