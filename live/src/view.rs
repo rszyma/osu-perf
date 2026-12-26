@@ -1998,7 +1998,7 @@ impl View<'_> {
         }
         lines.push(deadline);
         if let Some(needs) = needs {
-            let text = format!("▓ must stay full: the card reads {needs:.2} ms ahead");
+            let text = format!("▓ keep this full: the card seems to read {needs:.2} ms ahead");
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
             // In a narrow terminal, below the end of the text above.
             ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));

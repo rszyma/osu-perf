@@ -619,7 +619,8 @@ fn playing_devices(root: &Path, is_game: impl Fn(u32, u32, u32) -> bool) -> Vec<
 }
 
 /// How many samples the card reads before it plays them, or 0 if that is unknown. The controllers with
-/// AZX_DCAPS_PRESET_AMD_SB in the kernel (sound/hda/controllers/intel.c, AMD_FIFO_SIZE).
+/// AZX_DCAPS_PRESET_AMD_SB in the kernel (sound/hda/controllers/intel.c, AMD_FIFO_SIZE). The kernel calls
+/// that a workaround. One such card crackled with 32 samples left after each period, and not with 48.
 fn reads_ahead(device: &Path) -> u32 {
     let id = |name: &str| read(&device.join(name)).unwrap_or_default();
     let amd = id("vendor").trim() == "0x1022";
