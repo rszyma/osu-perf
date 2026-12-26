@@ -113,11 +113,11 @@
     "osu-with-patches": {
       "flake": false,
       "locked": {
-        "lastModified": 1798284545,
-        "narHash": "sha256-PRuIxNmE/dPTptU7tdHT5E7eO9c3ucIyMMjeFYpSsHU=",
+        "lastModified": 1798285399,
+        "narHash": "sha256-5x+E/jW293a4jq5JGpaj9uwM1hcF0Vw+McBOChmnm2I=",
         "owner": "rszyma",
         "repo": "osu",
-        "rev": "712a9afb9ae898039a1d7f36782f8d6da6d755a1",
+        "rev": "a7930c422a9604613eb73a767fe9e7a72130b7ce",
         "type": "github"
       },
       "original": {

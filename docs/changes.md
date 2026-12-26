@@ -33,7 +33,7 @@ It shows that there is still room for improvement, and the patches pinpoint the 
 | Change | What it does | What you get | On by default |
 |---|---|---|---|
 | [**Frame pacing**](https://github.com/rszyma/osu-framework/commit/3d29e2420) | draws one frame per refresh, timed to finish just before the compositor needs it | about the input lag of 1000 fps at only 180 fps, [or even 45](low-frame-rate.md), and an even cursor | yes |
-| [**Fewer garbage collections**](https://github.com/rszyma/osu-framework/commit/b4074252f) (one of more than 10 patches) | makes less garbage in memory, and lets .NET collect it [less often during a map](https://github.com/rszyma/osu/commit/712a9afb9a). Each [collection](https://learn.microsoft.com/en-us/dotnet/standard/garbage-collection/fundamentals) freezes the game for about 1 ms, often right before a hit is judged | one freeze in about 6 minutes of play, not about 3 per second. About every third hit is judged 1 ms sooner | yes |
+| [**Fewer garbage collections**](https://github.com/rszyma/osu-framework/commit/b4074252f) (one of more than 10 patches) | makes less garbage in memory, and lets .NET collect it [less often during a map](https://github.com/rszyma/osu/commit/712a9afb9a). Each [collection](https://learn.microsoft.com/en-us/dotnet/standard/garbage-collection/fundamentals) freezes the game for about 1 ms, often right before a hit is judged | one freeze in about 8 minutes of play, not about 3 per second. About every third hit is judged 1 ms sooner | yes |
 | [**Short scheduler slice**](https://github.com/rszyma/osu-framework/commit/752ac0e38) | asks the [Linux scheduler](https://docs.kernel.org/scheduler/sched-eevdf.html) to run the threads of osu! sooner when other programs keep the CPU busy | up to 2 ms less delay under load | yes |
 | [**Instant key presses**](https://github.com/rszyma/osu-framework/commit/e86963427) | a key or button press starts a game update at once, and does not wait for the next one | hits judged up to 0.5 ms sooner on average, less on a slow CPU | yes |
 | [**Instant hit sounds**](https://github.com/rszyma/osu-framework/commit/f488124dc) | the audio thread wakes up for each hit sound, not at a fixed interval | hit sounds 0.5 ms sooner | yes |
@@ -67,7 +67,7 @@ This is what each part costs:
 | Input lag that the compositor adds at 180 Hz | 6 ms | 2 ms | 6 ms | 2 ms |
 | Key press waits for the next update | 0.5 ms | 0.5 ms | only if an update is running | only if an update is running |
 | Hit sound waits for the audio thread | 0.5 ms | 0.5 ms | no | no |
-| Garbage collection freezes during a map | about 3 per second, 1 ms each | about 3 per second, 1 ms each | about one in 6 min | about one in 6 min |
+| Garbage collection freezes during a map | about 3 per second, 1 ms each | about 3 per second, 1 ms each | about one in 8 min | about one in 8 min |
 | [Live view of late frames](stutter.md) | ✖ | ✔, less detail | ✔ on Wayland with frame pacing, less detail | ✔ |
 
 The 17 ms and 6 ms are for a compositor that draws right after each refresh, such as niri without our patches.
