@@ -593,6 +593,8 @@ pub struct Second {
     pub notable: Vec<Frame>,
     /// For how many refreshes its frames stay when nothing is late.
     pub usual: u16,
+    /// The refresh of its last frame, in microseconds.
+    pub refresh_us: u32,
     /// The frames without direct scanout.
     pub composited: u32,
     pub stutters: u32,
@@ -1280,6 +1282,7 @@ impl Session {
             .collect();
         gaps.sort_unstable();
         let before = u64::from(self.output.refresh_us);
+        let was_guessed = self.output.guessed;
         self.output.guessed = match line.refresh {
             Some(refresh) => refresh == 0,
             // Also when no frame was shown.
@@ -1301,7 +1304,8 @@ impl Session {
         if changed {
             self.output.refresh_us = refresh.max(1) as u32;
         }
-        let new_mode = changed && before > 0;
+        // A better guess is no new mode.
+        let new_mode = changed && before > 0 && !was_guessed && !self.output.guessed;
 
         for frame in &line.frames {
             let (Some(shown), Some(swap)) = (frame.shown, frame.swap) else {
@@ -1947,6 +1951,7 @@ impl Session {
             slowest: None,
             notable: Vec::new(),
             usual,
+            refresh_us: frames.last().map_or(0, |frame| frame.refresh_us),
             composited: frames.iter().filter(|f| !f.direct_scanout).count() as u32,
             stutters: 0,
             longest_stay: 0,
@@ -3034,6 +3039,21 @@ mod tests {
     }
 
     #[test]
+    fn a_better_guess_of_the_refresh_is_no_new_mode() {
+        // First at half the rate, and later at the full one.
+        let seconds = [[Story::Overloaded; 6], [Story::Good; 6]].concat();
+        let recording = Simulation::default().run(&seconds);
+        for refresh in [None, Some(0)] {
+            let session = play(&without_niri(&recording, refresh));
+            assert!(session.output.guessed);
+            assert!(session.rates.len() > 1, "{:?}", session.rates);
+            let text = panel(&session);
+            assert!(text.contains("  one refresh\n"), "{text}");
+            assert!(!text.contains("refresh at"), "{text}");
+        }
+    }
+
+    #[test]
     fn a_hidden_window_is_no_stutter() {
         let line = |time: u64, frames: &[(u64, u64)]| {
             let frames: Vec<_> = frames
@@ -3304,6 +3324,32 @@ mod tests {
             assert_eq!(lost, (0, 0), "{about}");
             assert_eq!(session.rates.len(), 2, "{about}");
         }
+    }
+
+    #[test]
+    fn draws_one_refresh_at_its_height_for_each_mode() {
+        // 45 Hz, then 60 Hz from 4.5 to 8.5 s, then 45 Hz again.
+        let (session, _) = play_on_two_outputs(["DP-1", "DP-1"], [22237, 16667]);
+        let text = panel(&session);
+        let row = |label: &str| {
+            let line = text.lines().find(|line| line.contains(label));
+            let line = line.unwrap_or_else(|| panic!("no {label}:\n{text}"));
+            let (_, cells) = line.split_once('┤').unwrap();
+            cells.chars().take(12).collect::<String>()
+        };
+        let (slow, fast) = (row("one refresh at 45 Hz"), row("one refresh at 60 Hz"));
+        let dashes = |cells: &str| -> Vec<usize> {
+            let cells = cells.chars().enumerate();
+            cells.filter(|(_, c)| *c == '┄').map(|(i, _)| i).collect()
+        };
+        assert_eq!(dashes(&slow), [0, 1, 2, 3, 8, 9, 10, 11], "{text}");
+        assert_eq!(dashes(&fast), [4, 5, 6, 7], "{text}");
+        assert!(
+            text.contains("22.2 ms ┤") && text.contains("16.7 ms ┤"),
+            "{text}"
+        );
+        let one = panel(&play(&Simulation::default().run(&story("smooth"))));
+        assert!(one.contains("  one refresh\n"), "{one}");
     }
 
     #[test]

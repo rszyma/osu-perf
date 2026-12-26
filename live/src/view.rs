@@ -1,5 +1,7 @@
 //! Draws the panel.
 
+use std::collections::BTreeMap;
+
 use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, KeyPress, LateReason, NIRI,
@@ -80,6 +82,8 @@ pub struct Candle {
     pub outside: bool,
     latency: Histogram,
     frames: u32,
+    /// Of its last frame, or of the column before it, in microseconds.
+    refresh_us: u32,
     composited: u32,
     /// The least that was left in the sound buffer: the milliseconds, and the share of what is left when
     /// osu! writes in time.
@@ -135,6 +139,17 @@ impl Candles {
             if candle.outside {
                 candle.add(second, full);
             }
+        }
+        let known = list.iter().map(|candle| candle.refresh_us);
+        let mut refresh_us = known.clone().find(|refresh| *refresh > 0);
+        for candle in &mut list {
+            // The last guess is the best one, also for the frames before it.
+            if session.output.guessed {
+                candle.refresh_us = session.output.refresh_us;
+            } else if candle.refresh_us == 0 {
+                candle.refresh_us = refresh_us.unwrap_or(session.output.refresh_us);
+            }
+            refresh_us = Some(candle.refresh_us);
         }
         // Cuts are heard everywhere, so they do not go by the frames of the candle. A second with frames
         // of a map and others is in both lists.
@@ -200,6 +215,7 @@ impl Candle {
         };
         self.latency.merge(latency);
         self.frames += second.ready_latency.count();
+        self.refresh_us = second.refresh_us;
         self.composited += second.composited;
         self.stutters += second.stutters;
         self.longest_stay = self.longest_stay.max(second.longest_stay);
@@ -789,7 +805,10 @@ impl View<'_> {
 
     fn chart(&self, candles: &Candles) -> Vec<Line> {
         let session = self.session;
-        let refresh = session.output.refresh();
+        // The user can change the mode in between, and each column has the line of its own.
+        let refreshes_us = candles.list.iter().map(|candle| candle.refresh_us);
+        let slowest = refreshes_us.clone().max();
+        let refresh = slowest.map_or(session.output.refresh(), |us| us as f32 / 1000.);
         let from = if session.full() {
             "  Latency, from the osu! update to the screen"
         } else {
@@ -832,19 +851,34 @@ impl View<'_> {
         let top = 2. * refresh * refreshes as f32;
         let columns: Vec<_> = candles.list.iter().map(|c| c.cells(top)).collect();
         let colors: Vec<_> = candles.list.iter().map(|c| c.bar_style()).collect();
+        let row_of = |us: u32| {
+            let ms = us as f32 / 1000. * refreshes as f32;
+            ((ms / top * ROWS as f32).round() as usize).max(1) - 1
+        };
+        let hz = |us: u32| (1e6 / us.max(1) as f32).round() as u32;
+        let modes: BTreeMap<u32, u32> = refreshes_us.map(|us| (hz(us), us)).collect();
+        let what = match refreshes {
+            1 => "one refresh".to_owned(),
+            n => format!("{n} refreshes"),
+        };
         for row in (0..ROWS).rev() {
-            let mut line = axis(row, top);
+            let here: Vec<_> = modes.iter().filter(|(_, us)| row_of(**us) == row).collect();
+            let mut line = match here.first() {
+                Some((_, us)) => axis_at(**us as f32 / 1000. * refreshes as f32),
+                None => axis(row, top),
+            };
             for (i, (cells, style)) in columns.iter().zip(&colors).enumerate() {
                 match cells[row] {
                     ' ' if selected == Some(i) => line.push("┊", BOLD),
-                    ' ' if row == ROWS / 2 - 1 => line.push("┄", DIM),
+                    ' ' if row_of(candles.list[i].refresh_us) == row => line.push("┄", DIM),
                     cell => line.push(cell, *style),
                 }
             }
-            if row == ROWS / 2 - 1 {
-                let text = match refreshes {
-                    1 => "  one refresh".to_owned(),
-                    n => format!("  {n} refreshes"),
+            if !here.is_empty() {
+                let rates: Vec<_> = here.iter().map(|(hz, _)| format!("{hz} Hz")).collect();
+                let text = match modes.len() {
+                    1 => format!("  {what}"),
+                    _ => format!("  {what} at {}", rates.join(" and ")),
                 };
                 line.push(text, DIM);
             }
@@ -2534,6 +2568,10 @@ fn axis(row: usize, top: f32) -> Line {
         _ => return Line::styled(format!("{:>LEFT$}", "│"), DIM),
     };
     Line::styled(format!("{label:>12} ┤"), DIM)
+}
+
+fn axis_at(ms: f32) -> Line {
+    Line::styled(format!("{:>12} ┤", format!("{ms:.1} ms")), DIM)
 }
 
 fn bar(level: usize) -> char {
