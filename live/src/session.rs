@@ -778,6 +778,8 @@ impl Output {
 /// How many samples of the GPU's sleep to look at, and how many of them have to find it asleep. With
 /// 60 frames per second or less, more than a third of them do. A few can also come from a pause.
 const SLEEP_SAMPLES: usize = 30;
+/// How many samples of the sound in the background count, about one per second.
+const BACKGROUND_SAMPLES: usize = 60;
 const MIN_ASLEEP: usize = 4;
 
 /// How much more time to suggest for niri after misses, in milliseconds.
@@ -849,6 +851,8 @@ pub struct Session {
     /// Whether the computer ran from its battery while the game had the focus.
     pub on_battery: bool,
     sound: Option<SoundSummary>,
+    /// The newest samples while another window has the focus.
+    background_sound: VecDeque<SoundBuffer>,
 
     pub frames: VecDeque<Frame>,
     /// The seconds with frames in maps. They have only these frames.
@@ -1134,6 +1138,15 @@ impl Session {
         self.sound.as_ref()
     }
 
+    /// How far the buffer drained in the last seconds, while another window has the focus. It does not
+    /// count for the session.
+    pub fn background_sound(&self) -> Option<(&SoundBuffer, SoundLevels)> {
+        let newest = self.background_sound.back()?;
+        let samples = self.background_sound.iter();
+        let levels = SoundLevels::of(samples.filter(|sound| sound.is_like(newest)))?;
+        Some((newest, levels))
+    }
+
     fn add_sound(&mut self, time: u64, sound: &SoundBuffer) {
         let left = sound.ms(sound.left).max(0.);
         let summary = self.sound.get_or_insert_with(|| SoundSummary {
@@ -1290,7 +1303,14 @@ impl Session {
             }
             Input::Osu(line) => self.add_osu(line),
             Input::Game(game) => self.add_game(game),
+            Input::Clocks(clocks) if clocks.background => {
+                self.background_sound.extend(clocks.sound);
+                if self.background_sound.len() > BACKGROUND_SAMPLES {
+                    self.background_sound.pop_front();
+                }
+            }
             Input::Clocks(clocks) => {
+                self.background_sound.clear();
                 if let Some(sound) = &clocks.sound {
                     self.add_sound(clocks.monotonic_us, sound);
                 }
@@ -3147,6 +3167,49 @@ mod tests {
             find(&lines, "  usual peak ");
             find(&lines, "Sound server buffer drain");
         }
+    }
+
+    #[test]
+    fn shows_the_sound_in_the_background_apart() {
+        let recording = Simulation::default().run(&story("mixed"));
+        let recording = recording.replace("\"buffer\":128", "\"buffer\":128,\"reads_ahead\":32");
+        let mut session = play(&recording);
+        let clocks = session.latest_clocks().unwrap().clone();
+        let before = session.sound().unwrap().levels();
+        let mut sound = clocks.sound.clone().unwrap();
+        let draw = |session: &Session| {
+            let view = view::View {
+                session,
+                selection: None,
+                zoomed: false,
+                help: false,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width: 160,
+                height: 200,
+            };
+            let lines = view.draw().into_iter().map(|line| line.render(160, false));
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        assert!(!draw(&session).contains("in the background, last"));
+        for second in 1..=70 {
+            sound.left = if second == 65 { 10 } else { 60 };
+            session.add(Input::Clocks(Clocks {
+                monotonic_us: clocks.monotonic_us + second * 1_000_000,
+                background: true,
+                sound: Some(sound.clone()),
+                ..Clocks::default()
+            }));
+        }
+        let text = draw(&session);
+        assert!(text.contains("in the background, last 60 s"), "{text}");
+        assert!(text.contains("too late in 1 of 60 seconds"), "{text}");
+        // The session does not count it, and it goes away with the focus.
+        assert_eq!(session.sound().unwrap().levels(), before);
+        assert_eq!(session.latest_clocks(), Some(&clocks));
+        session.add(Input::Clocks(clocks));
+        assert!(!draw(&session).contains("in the background, last"));
     }
 
     #[test]

@@ -227,30 +227,53 @@ fn read_new(path: &Path, position: &mut Option<u64>) -> io::Result<Vec<String>> 
     Ok(lines)
 }
 
-/// Samples the clocks about once per second while the game has the focus. The time shifts by a few
-/// milliseconds, so that the samples do not all come at the same time after a frame.
+/// Samples the clocks about once per second while the game has the focus, and only its sound card while
+/// it does not. The time shifts by a few milliseconds, so that the samples do not all come at the same
+/// time after a frame.
 pub fn sample_clocks(focused: Arc<AtomicBool>, events: Sender<Event>) {
     thread::spawn(move || {
         let mut gpus = Gpus::new(Path::new("/sys/class/drm"));
         let mut pid = None;
         let mut sound = SoundProbe::default();
+        let mut background = true;
         for shift in (0..8).cycle() {
             let next = Instant::now() + Duration::from_millis(1000 + 3 * shift);
             while Instant::now() < next {
                 thread::sleep(sound.pause());
                 sound.watch();
             }
-            if !focused.load(Ordering::Relaxed) {
+            let was_background = background;
+            background = !focused.load(Ordering::Relaxed);
+            // What was left before belongs to the other one.
+            if background != was_background {
+                sound = SoundProbe::default();
+            }
+            pid = pid.filter(|pid| is_osu(*pid));
+            // Looking for the game costs more, so not all the time while it does not run.
+            if background && pid.is_none() {
                 sound = SoundProbe::default();
                 continue;
             }
-            pid = pid.filter(|pid| is_osu(*pid)).or_else(find_osu);
-            gpus.follow(Path::new("/proc"), pid);
-            let clocks = Clocks {
-                sound: sound.sample(Path::new("/proc/asound"), |card, device, thread| {
-                    pid.is_some_and(|pid| plays_on(pid, card, device, thread))
-                }),
-                ..read_clocks(pid, &gpus)
+            pid = pid.or_else(find_osu);
+            let sound = sound.sample(Path::new("/proc/asound"), |card, device, thread| {
+                pid.is_some_and(|pid| plays_on(pid, card, device, thread))
+            });
+            let clocks = if background {
+                if sound.is_none() {
+                    continue;
+                }
+                Clocks {
+                    monotonic_us: monotonic_us(),
+                    background,
+                    sound,
+                    ..Clocks::default()
+                }
+            } else {
+                gpus.follow(Path::new("/proc"), pid);
+                Clocks {
+                    sound,
+                    ..read_clocks(pid, &gpus)
+                }
             };
             let line = clocks.to_line();
             if events.send(Event::Line(line)).is_err() {
@@ -429,6 +452,7 @@ fn read_clocks(pid: Option<u32>, gpus: &Gpus) -> Clocks {
     let gpu_level = gpu.and_then(|gpu| read(&gpu.join("device/power_dpm_force_performance_level")));
     Clocks {
         monotonic_us: monotonic_us(),
+        background: false,
         cpu_mhz: (!mhz.is_empty()).then(|| mhz.iter().sum::<u32>() / mhz.len() as u32),
         cpu_driver: cpufreq(any, "scaling_driver"),
         governor: cpufreq(any, "scaling_governor"),

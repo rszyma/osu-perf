@@ -433,6 +433,11 @@ impl View<'_> {
                 parts.push(part(3, self.settings()));
             }
         }
+        if self.selection.is_none()
+            && let Some(at) = parts.iter().position(|part| part.priority == BUFFER)
+        {
+            parts.insert(at + 1, part(BUFFER, self.background_buffer()));
+        }
         if self.interactive {
             parts.push(part(9, vec![self.keys()]));
         }
@@ -1981,7 +1986,6 @@ impl View<'_> {
             return Vec::new();
         };
         let buffer = &sound.buffer;
-        let needs = needs(buffer);
         let (levels, place) = match selection {
             None => (Some(all.clone()), ""),
             Some(selection) if self.zoomed => {
@@ -1998,9 +2002,35 @@ impl View<'_> {
             }
         };
 
+        let mut lines = self.drain_bars(buffer, place, levels.as_ref(), all.average.is_some());
+        if selection.is_none() && buffer.too_tight() && !buffer.shared {
+            let tip = format!("       → {}", buffer.next_step_text());
+            lines.push(Line::styled(tip, color(Color::Tip)));
+        }
+        lines
+    }
+
+    /// The sound buffer while the user looks at this panel, and not at the game.
+    fn background_buffer(&self) -> Vec<Line> {
+        let Some((buffer, levels)) = self.session.background_sound() else {
+            return Vec::new();
+        };
+        let place = format!(" in the background, last {} s", levels.seconds);
+        self.drain_bars(buffer, &place, Some(&levels), levels.average.is_some())
+    }
+
+    /// `averages` tells if there is an average in general, so that the rows are always the same.
+    fn drain_bars(
+        &self,
+        buffer: &SoundBuffer,
+        place: &str,
+        levels: Option<&SoundLevels>,
+        averages: bool,
+    ) -> Vec<Line> {
+        let needs = needs(buffer);
         let whose = drain_title(buffer);
         let mut title = Line::styled(format!("  {whose}{place}"), BOLD);
-        let (text, style) = match &levels {
+        let (text, style) = match levels {
             Some(levels) => verdict(buffer, levels),
             None => ("not measured here".to_owned(), DIM),
         };
@@ -2040,12 +2070,11 @@ impl View<'_> {
         let mut lines = vec![title, names];
 
         // The same rows for the whole session. Old recordings only have the lowest level of each second.
-        let averages = all.average.is_some();
         for worst in [false, true] {
-            let (name, left) = match &levels {
-                _ if worst => ("worst", levels.as_ref().map(|levels| levels.lowest)),
-                _ if averages => ("average", levels.as_ref().and_then(|levels| levels.average)),
-                _ => ("usual peak", levels.as_ref().map(|levels| levels.usual_low)),
+            let (name, left) = match levels {
+                _ if worst => ("worst", levels.map(|levels| levels.lowest)),
+                _ if averages => ("average", levels.and_then(|levels| levels.average)),
+                _ => ("usual peak", levels.map(|levels| levels.usual_low)),
             };
             let mut line = Line::plain(format!("  {name:<24}"));
             let Some(left) = left else {
@@ -2131,10 +2160,6 @@ impl View<'_> {
             ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));
             ahead.push(text, DIM);
             lines.push(ahead);
-        }
-        if selection.is_none() && buffer.too_tight() && !buffer.shared {
-            let tip = format!("       → {}", buffer.next_step_text());
-            lines.push(Line::styled(tip, color(Color::Tip)));
         }
         lines
     }

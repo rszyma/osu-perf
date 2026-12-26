@@ -174,6 +174,9 @@ pub struct Press {
 #[serde(default)]
 pub struct Clocks {
     pub monotonic_us: u64,
+    /// Whether another window had the focus. Then there is only the sound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     /// The clock of the CPUs which run osu!'s Update and Draw threads.
     pub cpu_mhz: Option<u32>,
     pub cpu_driver: Option<String>,
