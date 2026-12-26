@@ -318,40 +318,16 @@ fn drain_title(buffer: &SoundBuffer) -> &'static str {
     }
 }
 
-/// Whether the buffer always had enough sound for the card.
-fn verdict(buffer: &SoundBuffer, levels: &SoundLevels) -> (String, Style) {
-    let seconds = |count: u32| match levels.seconds {
-        1 => String::new(),
-        all => format!(
-            " in {} of {} seconds",
-            thousands(count.into()),
-            thousands(all.into())
-        ),
-    };
+/// What the bars do not tell. How close it was to the deadline is next to them.
+fn verdict(buffer: &SoundBuffer, levels: &SoundLevels) -> Option<(String, Style)> {
     if levels.cut_outs > 0 {
         let cuts = plural(levels.cut_outs, "time");
         let text = format!("⚠ the sound cut out {}{cuts}", at_least(levels.cut_outs));
-        return (text, color(Color::Worst));
+        return Some((text, color(Color::Worst)));
     }
-    let who = if buffer.shared {
-        "the sound server"
-    } else {
-        "osu!"
-    };
-    if needs(buffer).is_none() {
-        return ("never ran empty".to_owned(), color(Color::Good));
-    }
-    if levels.too_little > 0 {
-        let text = format!(
-            "⚠ {who} refilled it too late{}, can crackle",
-            seconds(levels.too_little)
-        );
-        return (text, color(Color::Warn));
-    }
-    (
-        format!("{who} always refilled it in time"),
-        color(Color::Good),
-    )
+    needs(buffer)
+        .is_none()
+        .then(|| ("never ran empty".to_owned(), color(Color::Good)))
 }
 
 /// A sound comes at any time between two writes, and then waits for what was left in the buffer.
@@ -1927,11 +1903,13 @@ impl View<'_> {
         let needs = needs(buffer);
         let whose = drain_title(buffer);
         let mut title = Line::styled(format!("  {whose}{place}"), BOLD);
-        let (text, style) = match levels {
+        let verdict = match levels {
             Some(levels) => verdict(buffer, levels),
-            None => ("not measured here".to_owned(), DIM),
+            None => Some(("not measured here".to_owned(), DIM)),
         };
-        title.push(format!("   {text}"), style);
+        if let Some((text, style)) = verdict {
+            title.push(format!("   {text}"), style);
+        }
 
         let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
         let columns = columns.clamp(WATERFALL, SUMMARY);
@@ -1949,12 +1927,12 @@ impl View<'_> {
 
         // The sound moves to the right: a period at a time comes in on the left, and the card takes
         // it out on the right, in parts which have nothing to do with the period.
-        let danger =
-            limit.map(|limit| format!("▲ deadline: past {limit:.2} ms the sound can crackle"));
-        // In a narrow terminal, the text below the bars starts further left, so there is no room for more.
-        let wide = mark
-            .zip(danger.as_ref())
-            .is_none_or(|(mark, text)| WATERFALL_LEFT + mark + text.chars().count() <= self.width);
+        let ahead_text = needs
+            .map(|needs| format!(" already with the card: it seems to read {needs:.2} ms ahead"));
+        // In a narrow terminal, this text starts further left, so there is no room for more.
+        let wide = mark.zip(ahead_text.as_ref()).is_none_or(|(mark, text)| {
+            WATERFALL_LEFT + mark + 1 + text.chars().count() <= self.width
+        });
         let legend = Line::plain("▇").with(" sound   ░ free", DIM);
         let mut names = Line::plain("  ");
         if !wide {
@@ -2015,10 +1993,7 @@ impl View<'_> {
                 Some(needs) if left < needs => {
                     (format!("{:.2} ms", needs - left), " too late", style)
                 }
-                Some(needs) => {
-                    let style = if too_much { style } else { color(Color::Good) };
-                    (format!("{:.2} ms", left - needs), " to spare", style)
-                }
+                Some(needs) => (format!("{:.2} ms", left - needs), " to spare", style),
                 None => (format!("{used:.2} ms"), " drained", style),
             };
             line.pad_to(WATERFALL_LEFT - 2 - what.len() - number.len());
@@ -2074,22 +2049,29 @@ impl View<'_> {
         });
         let mut deadline = Line::new();
         let mut ahead = Line::new();
-        if let (Some(limit), Some(mark)) = (limit, mark) {
+        if let Some(mark) = mark {
             let at = WATERFALL_LEFT + mark;
-            if let Some(text) = danger.filter(|_| wide) {
-                if let Some(period) = period {
+            let text = "▲ deadline";
+            let length = text.chars().count();
+            let why = ": past it, the sound can crackle";
+            if at + length <= self.width {
+                if let Some(period) = period.filter(|period| period.chars().count() < mark) {
                     deadline.pad_to(WATERFALL_LEFT);
                     deadline.push(period, DIM);
                 }
                 deadline.pad_to(at);
                 deadline.push(text, PLAIN);
-                ahead.pad_to(WATERFALL_LEFT);
-                ahead.append(legend.clone());
-                ahead.pad_to(at);
+                if at + length + why.len() <= self.width {
+                    deadline.push(why, PLAIN);
+                }
             } else {
-                let text = format!("past {limit:.2} ms the sound can crackle: deadline ▲");
-                deadline.pad_to((at + 1).saturating_sub(text.chars().count()));
-                deadline.push(text, PLAIN);
+                deadline.pad_to(at + 1 - length);
+                deadline.push("deadline ▲", PLAIN);
+            }
+            if wide {
+                ahead.pad_to(WATERFALL_LEFT);
+                ahead.append(legend);
+                ahead.pad_to(at);
             }
         } else {
             deadline.push("     how much the card needs is not known", DIM);
@@ -2101,10 +2083,9 @@ impl View<'_> {
             ahead.append(legend);
         }
         lines.push(deadline);
-        if let Some(needs) = needs {
-            let text = format!(" already with the card: it seems to read {needs:.2} ms ahead");
+        if let Some(text) = ahead_text {
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
-            // In a narrow terminal, below the end of the text above.
+            // In a narrow terminal, it ends below the deadline.
             ahead.pad_to(end.saturating_sub(text.chars().count() + 1).min(end - 1));
             ahead.push("▇", color(Color::Card));
             ahead.push(text, DIM);

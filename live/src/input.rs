@@ -247,11 +247,6 @@ impl SoundBuffer {
         i64::from(self.buffer.saturating_sub(self.period))
     }
 
-    /// Whether the card can have read further than osu! wrote.
-    pub fn too_little(&self) -> bool {
-        self.left <= self.reads_ahead.into()
-    }
-
     /// Whether it is the same buffer, so that what was left can be compared.
     pub fn is_like(&self, other: &Self) -> bool {
         let settings = |sound: &Self| (sound.shared, sound.rate, sound.period, sound.buffer);

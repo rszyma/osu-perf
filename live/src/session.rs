@@ -652,8 +652,6 @@ pub struct SoundLevels {
     /// The lowest of each second: the typical one, and the lowest of all.
     pub usual_low: f32,
     pub lowest: f32,
-    /// In how many seconds less was left than the card needs, or it ran out.
-    pub too_little: u32,
     pub cut_outs: u32,
 }
 
@@ -669,9 +667,6 @@ impl SoundLevels {
             .iter()
             .filter_map(|sound| Some(sound.average? * 1000. / sound.rate.max(1) as f32))
             .collect();
-        let too_little = samples
-            .iter()
-            .filter(|sound| sound.ran_out() || sound.too_little());
         Some(Self {
             seconds: samples.len() as u32,
             average: (!averages.is_empty())
@@ -679,7 +674,6 @@ impl SoundLevels {
             lowest: *lows.first()?,
             // Of an even number, the lower one, so that it was really measured.
             usual_low: lows[(lows.len() - 1) / 2],
-            too_little: too_little.count() as u32,
             cut_outs: samples.iter().map(|sound| sound.cut_outs()).sum(),
         })
     }
@@ -2802,7 +2796,7 @@ mod tests {
         // As much as the card needs, but nothing to spare.
         let tight = "\"period\":32,\"buffer\":64,\"reads_ahead\":32";
         let text = block(&sound(tight).replace("\"left\":41", "\"left\":20"));
-        assert!(text.contains("refilled it too late in"), "{text}");
+        assert!(text.contains(" too late  "), "{text}");
         assert!(
             text.contains("→ in the launcher, set Period size"),
             "{text}"
@@ -2811,7 +2805,7 @@ mod tests {
         // A card which does not tell what it needs, and which ran out.
         let text = block(&recording.replace("\"restarted\":false", "\"cuts\":1"));
         assert!(
-            !text.contains("deadline") && !text.contains("the sound can crackle"),
+            !text.contains("deadline") && !text.contains("can crackle"),
             "{text}"
         );
         assert!(text.contains("the sound cut out"), "{text}");
@@ -3079,7 +3073,10 @@ mod tests {
                 let selection = view::Selection { second, frame };
                 let lines = draw(&session, Some(selection), false, width);
                 assert_eq!(place(&lines), whole, "{lines:#?}");
-                verdicts.insert(find(&lines, "Sound buffer drain in this column"));
+                find(&lines, "Sound buffer drain in this column");
+                let worst = find(&lines, "  worst ");
+                let what = ["to spare", "too late", "ran empty"];
+                verdicts.extend(what.into_iter().filter(|what| worst.contains(what)));
                 scales.extend(
                     lines
                         .iter()
@@ -3090,7 +3087,10 @@ mod tests {
                 assert_eq!((at.1, at.2, at.3), (whole.1, whole.2, whole.3));
                 frames_at.insert(at.0);
             }
-            assert!(verdicts.len() >= 3, "{verdicts:?}");
+            assert!(
+                verdicts.len() >= 2 && verdicts.contains("ran empty"),
+                "{verdicts:?}"
+            );
             assert_eq!((scales.len(), frames_at.len()), (1, 1), "{scales:?}");
 
             // In a small terminal, it is there for all columns or for none.
@@ -3194,7 +3194,7 @@ mod tests {
         }
         let text = draw(&session);
         assert!(text.contains("in the background, last 60 s"), "{text}");
-        assert!(text.contains("too late in 1 of 60 seconds"), "{text}");
+        assert!(text.contains(" too late  "), "{text}");
         // The session does not count it, and it goes away with the focus.
         assert_eq!(session.sound().unwrap().levels(), before);
         assert_eq!(session.latest_clocks(), Some(&clocks));
@@ -3223,7 +3223,7 @@ mod tests {
         add(4, 192, 24, None);
         let sound = session.sound().unwrap();
         let levels = sound.levels().unwrap();
-        assert_eq!((levels.seconds, levels.too_little), (3, 1));
+        assert_eq!(levels.seconds, 3);
         assert_eq!((levels.average, levels.usual_low), (Some(2.5), 1.));
         assert_eq!((levels.lowest, sound.left), (0.5, 0.5));
         let lowest = |from, to| sound.levels_in(from..to).map(|levels| levels.lowest);
