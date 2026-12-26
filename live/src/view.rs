@@ -1943,7 +1943,7 @@ impl View<'_> {
 
         // The sound moves to the right: a period at a time comes in on the left, and the card takes
         // it out on the right, in parts which have nothing to do with the period.
-        let ahead_text = needs.map(|needs| format!(" already with the card, about {needs:.2} ms"));
+        let ahead_text = needs.map(|_| " in flight");
         // In a narrow terminal, this text starts further left, so there is no room for more.
         let wide = mark.zip(ahead_text.as_ref()).is_none_or(|(mark, text)| {
             WATERFALL_LEFT + mark + 1 + text.chars().count() <= self.width
