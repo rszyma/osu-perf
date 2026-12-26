@@ -87,7 +87,7 @@ impl Zoom {
 /// The frame to look at first.
 pub fn worst(session: &Session, frames: &[Frame]) -> Option<Frame> {
     let full = session.full();
-    let key = |f: &&Frame| (f.lost, f.full == full, f.latency_us(full));
+    let key = |f: &&Frame| (f.in_map, f.lost, f.full == full, f.latency_us(full));
     frames.iter().max_by_key(key).copied()
 }
 
@@ -2079,7 +2079,9 @@ impl View<'_> {
             if single { "new frame" } else { "stutter" }
         ));
         for ((frame, frames), late) in cells.iter().zip(&frames_in).zip(&late) {
-            let stay = frames.iter().filter(|frame| frame.lost > 0);
+            // Like in the columns with seconds, a menu does not hide what is in a map.
+            let in_map = frame.is_some_and(|frame| frame.in_map);
+            let stay = frames.iter().filter(|f| f.lost > 0 && f.in_map == in_map);
             let stay = stay.map(|frame| frame.stay).max();
             match (frame, stay) {
                 (Some(_), _) if single => line.push("█", PLAIN),
@@ -3029,7 +3031,6 @@ impl Candle {
     fn bar_style(&self) -> Style {
         match self.stutter_style() {
             _ if self.outside => DIM,
-            DIM => PLAIN,
             style => style,
         }
     }
@@ -3037,7 +3038,7 @@ impl Candle {
     fn stutter_style(&self) -> Style {
         match self.longest_stay {
             0 => PLAIN,
-            _ if self.only_after_break => DIM,
+            // Also right after a break: a column with less time must not lose the color.
             stay => color(stay_color(stay)),
         }
     }

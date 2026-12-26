@@ -937,6 +937,10 @@ mod tests {
             if let Some(row) = row {
                 let cell = row.chars().nth(cursor).unwrap();
                 assert!(cell.is_ascii_digit() || cell == '+', "{lines:#?}");
+                // With its color, at every level.
+                let row = app.view(true).draw().into_iter().map(|line| line.cells());
+                let mut row = row.filter(|cells| cells.get(cursor).is_some_and(|c| c.0 == cell));
+                assert!(row.any(|cells| cells[cursor].1.color.is_some()));
             }
         }
         assert_eq!(levels.last(), Some(&(0, 1)));
