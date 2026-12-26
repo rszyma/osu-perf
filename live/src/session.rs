@@ -1252,9 +1252,11 @@ impl Session {
             _ => gaps.first().copied().unwrap_or(16_667),
         };
         // The times are not exact, but it is still the same rate.
-        if refresh.abs_diff(before) * 50 > before {
+        let changed = refresh.abs_diff(before) * 50 > before;
+        if changed {
             self.output.refresh_us = refresh.max(1) as u32;
         }
+        let new_mode = changed && before > 0;
 
         for frame in &line.frames {
             let (Some(shown), Some(swap)) = (frame.shown, frame.swap) else {
@@ -1266,7 +1268,8 @@ impl Session {
             }
             let ready = (frame.gpu.unwrap_or(swap) / 1000).min(shown);
             // No desktop keeps a finished frame that long, unless the window is hidden.
-            if shown - ready > HIDDEN {
+            // With a new mode, the line does not tell which frames came before it.
+            if shown - ready > HIDDEN || new_mode {
                 self.interruptions.push_back(shown - 1);
             }
             self.waiting.push_back(Waiting {
@@ -1370,10 +1373,14 @@ impl Session {
             }
         }
         shown.sort_by_key(|(frame, _)| frame.shown_us);
+        let before = (self.output.name.clone(), self.output.refresh_us);
         for (frame, output) in shown {
             self.niri_until = frame.shown_us;
             // Their refreshes come at other times, so this gap says nothing.
-            if !self.output.name.is_empty() && self.output.name != output.name {
+            let moved = !self.output.name.is_empty() && self.output.name != output.name;
+            // The line does not tell which of its frames came before the new mode.
+            let new_mode = before.0 == output.name && before.1 != output.refresh_us;
+            if moved || new_mode {
                 self.interruptions.push_back(frame.shown_us - 1);
             }
             // Without it, the frame shows nothing new of the game.
@@ -3074,6 +3081,23 @@ mod tests {
         let mut session = Session::default();
         for (a, b) in a.into_iter().zip(b) {
             session.add(match (a, b) {
+                (Input::Niri(mut a), Input::Niri(mut b)) if names[0] == names[1] => {
+                    // One output with a new mode. niri tells only the refresh of now.
+                    let (_, mut a) = a.pop_first().unwrap();
+                    let (_, mut b) = b.pop_first().unwrap();
+                    a.recent_frames.retain(|frame| at(frame.shown_us) == 0);
+                    b.recent_frames.retain(|frame| at(frame.shown_us) == 1);
+                    if at(a.monotonic_us) == 1 {
+                        a.refresh_interval_us = b.refresh_interval_us;
+                    }
+                    a.recent_frames.append(&mut b.recent_frames);
+                    a.recent_frames.sort_by_key(|frame| frame.shown_us);
+                    for frame in &mut a.recent_frames {
+                        shown += 1;
+                        frame.number = shown as u64;
+                    }
+                    Input::Niri(BTreeMap::from([(names[0].to_owned(), a)]))
+                }
                 (Input::Niri(a), Input::Niri(b)) => {
                     let outputs = [a, b].into_iter().enumerate().map(|(i, mut outputs)| {
                         let (_, mut output) = outputs.pop_first().unwrap();
@@ -3119,6 +3143,18 @@ mod tests {
                 both.sort_unstable();
                 assert_eq!(rates, both, "{about}");
             }
+        }
+    }
+
+    #[test]
+    fn follows_a_new_mode_of_the_output() {
+        for refreshes in [[5556, 16667], [16667, 5556], [22237, 16667], [16667, 22237]] {
+            let (session, shown) = play_on_two_outputs(["DP-1", "DP-1"], refreshes);
+            let about = format!("{refreshes:?} {:?}", session.rates);
+            assert_eq!(session.summary.frames as usize, shown, "{about}");
+            let lost = (session.summary.lost, session.summary.lost_after_break);
+            assert_eq!(lost, (0, 0), "{about}");
+            assert_eq!(session.rates.len(), 2, "{about}");
         }
     }
 
