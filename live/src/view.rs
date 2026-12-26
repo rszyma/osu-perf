@@ -1949,7 +1949,26 @@ impl View<'_> {
 
         // The sound moves to the right: a period at a time comes in on the left, and the card takes
         // it out on the right, in parts which have nothing to do with the period.
-        let mut names = Line::styled(format!("  ▇ sound   ░ free   of {size:.2} ms"), DIM);
+        let danger =
+            limit.map(|limit| format!("▲ deadline: past {limit:.2} ms the sound can crackle"));
+        // In a narrow terminal, the text below the bars starts further left, so there is no room for more.
+        let wide = mark
+            .zip(danger.as_ref())
+            .is_none_or(|(mark, text)| WATERFALL_LEFT + mark + text.chars().count() <= self.width);
+        let legend = Line::plain("▇").with(" sound   ░ free", DIM);
+        let mut names = Line::plain("  ");
+        if !wide {
+            names.append(legend.clone());
+            names.push("   ", DIM);
+        }
+        names.push(format!("buffer: {size:.2} ms"), DIM);
+        // The sound server does not go by periods.
+        if !buffer.shared && buffer.buffer.is_multiple_of(period) {
+            names.push(
+                format!(" = {}", plural(buffer.buffer / period, "period")),
+                DIM,
+            );
+        }
         let adds = if buffer.shared {
             "sound server adds →".to_owned()
         } else {
@@ -2031,24 +2050,25 @@ impl View<'_> {
         let period = first.map(|end| {
             // Not below the end of the period itself, where it would join the line above.
             let inner = end.saturating_sub(2);
-            if inner >= 10 {
-                format!("└{:─^inner$}┘", " period ")
+            if inner >= 12 {
+                format!("└{:─^inner$}┘", " 1 period ")
             } else {
-                format!("└{}┘ period", "─".repeat(inner))
+                format!("└{}┘ 1 period", "─".repeat(inner))
             }
         });
         let mut deadline = Line::new();
         let mut ahead = Line::new();
         if let (Some(limit), Some(mark)) = (limit, mark) {
             let at = WATERFALL_LEFT + mark;
-            let text = format!("▲ deadline: past {limit:.2} ms the sound can crackle");
-            if at + text.chars().count() <= self.width {
+            if let Some(text) = danger.filter(|_| wide) {
                 if let Some(period) = period {
                     deadline.pad_to(WATERFALL_LEFT);
                     deadline.push(period, DIM);
                 }
                 deadline.pad_to(at);
                 deadline.push(text, PLAIN);
+                ahead.pad_to(WATERFALL_LEFT);
+                ahead.append(legend.clone());
                 ahead.pad_to(at);
             } else {
                 let text = format!("past {limit:.2} ms the sound can crackle: deadline ▲");
@@ -2061,6 +2081,8 @@ impl View<'_> {
                 deadline.pad_to(WATERFALL_LEFT);
                 deadline.push(period, DIM);
             }
+            ahead.pad_to(WATERFALL_LEFT);
+            ahead.append(legend);
         }
         lines.push(deadline);
         if let Some(needs) = needs {
@@ -2070,8 +2092,8 @@ impl View<'_> {
             ahead.pad_to(end.saturating_sub(text.chars().count() + 1).min(end - 1));
             ahead.push("▇", color(Color::Card));
             ahead.push(text, DIM);
-            lines.push(ahead);
         }
+        lines.push(ahead);
         lines
     }
 

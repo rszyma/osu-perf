@@ -91,6 +91,12 @@ impl Line {
         }
     }
 
+    pub fn append(&mut self, other: Self) {
+        for (style, text) in other.0 {
+            self.push(text, style);
+        }
+    }
+
     pub fn with(mut self, text: impl Into<String>, style: Style) -> Self {
         self.push(text, style);
         self
