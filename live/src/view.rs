@@ -22,7 +22,7 @@ const WATERFALL_LEFT: usize = 51;
 const SUMMARY: usize = 50;
 /// The most columns of a chart. With more, it is hard to see at a glance.
 const WIDEST: usize = 120;
-/// How many columns the zoomed chart has, unless the terminal is wide.
+/// The fewest columns of the zoomed chart, if the terminal has room for them.
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
@@ -1815,12 +1815,10 @@ impl View<'_> {
         let session = self.session;
         let full = session.full();
         let refresh = selection.frame.refresh();
-        // More than that only with room for the labels, too.
-        let columns = if self.width > LEFT + ZOOM_COLUMNS + LABELS {
-            (self.width - LEFT - LABELS).min(WIDEST)
-        } else {
-            self.width.saturating_sub(LEFT + 14).clamp(20, ZOOM_COLUMNS)
-        };
+        // As wide as the chart of the session, so that they match, but not tiny after a short one.
+        let of_session = Candles::new(session, candle_columns(self.width)).list.len();
+        let room = self.width.saturating_sub(LEFT + 14).max(20);
+        let columns = of_session.max(ZOOM_COLUMNS).min(room);
         let center = columns * 7 / 10;
         let selected = selection.frame.shown as i64;
         let unit = i64::from(selection.frame.refresh_us.max(1));
