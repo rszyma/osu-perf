@@ -1057,7 +1057,7 @@ impl View<'_> {
         if self.shows_composited() {
             lines.push(strip(
                 "composited",
-                "✓ direct scanout   ✗ composited: adds latency",
+                "✓ direct scanout (good)   ✗ composited (bad)",
                 &|candle| match candle.composited {
                     0 => ('✓', DIM),
                     _ => ('✗', color(Color::Warn)),
@@ -1955,7 +1955,7 @@ impl View<'_> {
                     None => line.push(" ", PLAIN),
                 }
             }
-            let label = "  ✓ direct scanout   ✗ composited: adds latency";
+            let label = "  ✓ direct scanout (good)   ✗ composited (bad)";
             if line.width() + label.chars().count() <= self.width {
                 line.push(label, DIM);
             }
