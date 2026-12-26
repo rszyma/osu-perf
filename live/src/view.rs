@@ -1813,14 +1813,14 @@ impl View<'_> {
                 let presses = frame.map(|frame| session.presses_of(&frame));
                 let presses = presses.unwrap_or_default();
                 match presses.iter().any(|press| press.sound.is_some()) {
-                    true => line.push("●", color(Color::Tip)),
+                    true => line.push("●", PLAIN),
                     false if !presses.is_empty() => line.push("○", DIM),
                     false => line.push(" ", PLAIN),
                 }
             }
             let label = " hitsound   ○ no hitsound";
             if line.width() + 3 + label.chars().count() <= self.width {
-                line.push("  ●", color(Color::Tip));
+                line.push("  ●", PLAIN);
                 line.push(label, DIM);
             }
             lines.push(line);
@@ -1928,8 +1928,7 @@ impl View<'_> {
 
         // The sound moves to the right: a period at a time comes in on the left, and the card takes
         // it out on the right, in parts which have nothing to do with the period.
-        let ahead_text = needs
-            .map(|needs| format!(" already with the card: it seems to read {needs:.2} ms ahead"));
+        let ahead_text = needs.map(|needs| format!(" already with the card, about {needs:.2} ms"));
         // In a narrow terminal, this text starts further left, so there is no room for more.
         let wide = mark.zip(ahead_text.as_ref()).is_none_or(|(mark, text)| {
             WATERFALL_LEFT + mark + 1 + text.chars().count() <= self.width
