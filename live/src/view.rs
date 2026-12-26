@@ -310,11 +310,6 @@ fn needs(buffer: &SoundBuffer) -> Option<f32> {
     (buffer.reads_ahead > 0).then(|| buffer.ms(buffer.reads_ahead.into()))
 }
 
-/// The sound which the card has already, as it is no longer in the parts of osu!. Only a picture.
-fn wave(column: usize) -> char {
-    ['▂', '▅', '▇', '▅', '▂', '▁'][column % 6]
-}
-
 fn drain_title(buffer: &SoundBuffer) -> &'static str {
     if buffer.shared {
         "Sound server buffer drain"
@@ -2024,7 +2019,7 @@ impl View<'_> {
                     ),
                     at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
-                    at if mark.is_some_and(|mark| at > mark) => line.push(wave(at - needed), DIM),
+                    at if mark.is_some_and(|mark| at > mark) => line.push("▇", DIM),
                     _ => line.push("▇", PLAIN),
                 }
             }
@@ -2057,7 +2052,7 @@ impl View<'_> {
         }
         lines.push(deadline);
         if let Some(needs) = needs {
-            let text = format!("▂▅▇ already with the card: it seems to read {needs:.2} ms ahead");
+            let text = format!("▇ already with the card: it seems to read {needs:.2} ms ahead");
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
             // In a narrow terminal, below the end of the text above.
             ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));

@@ -3026,15 +3026,12 @@ mod tests {
         let place = |lines: &[String]| {
             let at = lines.iter().position(|line| line.starts_with("  worst "));
             let line = &lines[at.unwrap()];
-            let bar = |c: &char| "░▁▂▅▇│┃x".contains(*c);
+            let bar = |c: &char| "░▇│┃x".contains(*c);
             let from = line.chars().position(|c| bar(&c)).unwrap();
             let cells: Vec<char> = line.chars().skip(from).take_while(bar).collect();
             let mark = cells.iter().position(|c| *c == '┃').unwrap();
-            // What the card has already is only after the deadline.
-            assert!(
-                !cells[mark..].windows(2).any(|two| two == ['▇', '▇'])
-                    && !cells[..mark].contains(&'▅')
-            );
+            // After the deadline, nothing is free: the card has it, or it is missing.
+            assert!(!cells[mark..].contains(&'░') && !cells[..mark].contains(&'x'));
             // Which way the sound goes, at both ends of the bars.
             let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
             assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
