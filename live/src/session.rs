@@ -2316,7 +2316,7 @@ mod tests {
         let dropped = shown(&dropped, slow);
         assert!(!dropped.contains("2,500 MHz"), "{dropped}");
         assert!(
-            dropped.contains("usually 0.11: osu! had more to do"),
+            dropped.contains("usually 0.11: just a heavy frame"),
             "{dropped}"
         );
         assert!(!dropped.contains("scaling_governor"));

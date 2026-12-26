@@ -1166,7 +1166,7 @@ impl View<'_> {
                         let held = summary.slowest.and_then(|(_, frame)| frame.held);
                         let worked = held.is_some_and(|held| held.why == Why::Worked);
                         let reason = if worked {
-                            "osu! had more to do"
+                            "just a heavy frame"
                         } else {
                             "reason unknown"
                         };
