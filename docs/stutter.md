@@ -43,6 +43,9 @@ With the patched osu!, it also says why a step was slow:
 
 With any osu!, the live view shows how much sound was left in the buffer of the sound card.
 It marks each time that the sound cut out.
+With exclusive ALSA, it also shows how long a sound waits for the sound card, and how much of the buffer the card needs.
+With the patched osu! and frame pacing on Wayland, this covers the whole way of a key press: until osu! judges the hit, and until its sound reaches the sound card.
+The patched niri adds its own part, from when Linux got the press.
 If that happened in your last play, the launcher tells it next to "Buffer", with what to try.
 The live view cannot explain every stutter: some stay "unknown", and then the kernel traces of the doctor can help.
 
