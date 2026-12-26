@@ -447,17 +447,6 @@ impl View<'_> {
             let lines: usize = parts.iter().map(|part| part.lines.len()).sum();
             lines + parts.len() - 1
         };
-        // The whole session shows the drain over the time, if it fits with the chart and the causes of stutter.
-        if self.selection.is_none()
-            && let Some(at) = parts.iter().position(|part| part.priority == BUFFER)
-            && let Some(lines) = self.buffer_candles()
-        {
-            let others = parts.iter().filter(|part| part.priority > 5);
-            let others: usize = others.map(|part| part.lines.len() + 1).sum();
-            if others + lines.len() <= self.height + parts[at].lines.len() {
-                parts[at] = part(BUFFER, lines);
-            }
-        }
         let missing = height(&parts).saturating_sub(self.height);
         while height(&parts) > self.height {
             let Some(least) = (0..parts.len()).min_by_key(|i| parts[*i].priority) else {
@@ -1884,98 +1873,6 @@ impl View<'_> {
         lines
     }
 
-    /// How far the sound buffer drained over the time of the session.
-    fn buffer_candles(&self) -> Option<Vec<Line>> {
-        let sound = self.session.sound()?;
-        let levels = sound.levels()?;
-        let candles = Candles::new(self.session, candle_columns(self.width));
-        let buffer = &sound.buffer;
-        let top = buffer.ms(buffer.buffer.into()).max(0.01);
-
-        let mut columns = vec![Vec::new(); candles.list.len()];
-        for (time, sample) in sound.samples().filter(|(_, sound)| sound.is_like(buffer)) {
-            if let Some(column) = candles.column(time / 1_000_000) {
-                columns[column].push(sample);
-            }
-        }
-        let columns: Vec<_> = columns
-            .into_iter()
-            .map(|samples| {
-                let Some(levels) = SoundLevels::of(samples.into_iter()) else {
-                    return ([' '; ROWS], PLAIN);
-                };
-                let [peak, worst] = [levels.usual_low, levels.lowest].map(|left| top - left);
-                // Of a second, the average can not be more than the peak.
-                let average = levels.average.map_or(peak, |left| (top - left).min(peak));
-                let style = match &levels {
-                    levels if levels.cut_outs > 0 => color(Color::Worst),
-                    levels if levels.too_little > 0 => color(Color::Warn),
-                    _ => PLAIN,
-                };
-                (candle_cells([average, average, peak, worst], top), style)
-            })
-            .collect();
-        if columns.iter().all(|(cells, _)| *cells == [' '; ROWS]) {
-            return None;
-        }
-
-        let mut title = Line::styled(format!("  {}", drain_title(buffer)), BOLD);
-        let (text, style) = verdict(buffer, &levels);
-        title.push(format!("   {text}"), style);
-        let worst = top - levels.lowest;
-        let numbers = match levels.average {
-            Some(left) => format!(
-                "  average {:.2} ms, worst {worst:.2}   ┃ average to usual peak   │ up to the worst",
-                top - left
-            ),
-            None => format!(
-                "  usual peak {:.2} ms, worst {worst:.2}   ┃ usual peak   │ up to the worst",
-                top - levels.usual_low
-            ),
-        };
-        let mut lines = vec![title, Line::styled(numbers, DIM)];
-
-        let row_of = |ms: f32| ((ms / top * ROWS as f32).round() as usize).clamp(1, ROWS) - 1;
-        let deadline = needs(buffer).map(|needs| top - needs);
-        let refill = buffer.ms(buffer.period.into());
-        for row in (0..ROWS).rev() {
-            let (ms, text) = match deadline {
-                _ if row == ROWS - 1 => (Some(top), "empty: the sound cuts out"),
-                Some(ms) if row_of(ms) == row => {
-                    (Some(ms), "deadline: past it, the sound can crackle")
-                }
-                _ if row_of(refill) == row && !buffer.shared => (Some(refill), "osu! refills"),
-                _ if row == 0 => (Some(0.), "full"),
-                _ => (None, ""),
-            };
-            let mut line = match ms {
-                Some(ms) => Line::styled(format!("{:>12} ┤", format!("{ms:.2} ms")), DIM),
-                None => Line::styled(format!("{:>LEFT$}", "│"), DIM),
-            };
-            let dashed = ms.is_some() && row > 0 && row < ROWS - 1;
-            for (cells, style) in &columns {
-                match cells[row] {
-                    ' ' if dashed => line.push("┄", DIM),
-                    cell => line.push(cell, *style),
-                }
-            }
-            if LEFT + columns.len() + 2 + text.chars().count() <= self.width {
-                line.push(format!("  {text}"), DIM);
-            }
-            lines.push(line);
-        }
-        lines.push(Line::styled(
-            format!("{:>LEFT$}{}", "┼", "─".repeat(columns.len())),
-            DIM,
-        ));
-        lines.push(self.time_axis(&candles));
-        if buffer.too_tight() && !buffer.shared {
-            let tip = format!("       → {}", buffer.next_step_text());
-            lines.push(Line::styled(tip, color(Color::Tip)));
-        }
-        Some(lines)
-    }
-
     /// How far the sound buffer drained: in the whole session, in the column, or in the second of the frame.
     /// Its lines and its scale do not depend on what is selected, so that one can compare.
     fn buffer(&self, selection: Option<&Selection>) -> Vec<Line> {
@@ -2089,6 +1986,20 @@ impl View<'_> {
                 (_, true) => color(Color::Warn),
                 _ => PLAIN,
             };
+            // How much it differed from second to second: a thin line for all, thick for half of them.
+            let spread = levels.and_then(|levels| match worst {
+                true => levels.lows,
+                false => levels.averages,
+            });
+            let spread = spread.map(|spread| spread.map(|left| column(size - left)));
+            let candle = |at: usize| {
+                let [min, low, high, max] = spread?;
+                if (low..high.max(low + 1)).contains(&at) {
+                    Some("━")
+                } else {
+                    (min..max).contains(&at).then_some("─")
+                }
+            };
             let used = (size - left).max(0.);
             line.push(format!("{used:>8.2} ms"), style);
             line.pad_to(WATERFALL_LEFT);
@@ -2119,6 +2030,7 @@ impl View<'_> {
                             ..style
                         },
                     ),
+                    at if candle(at).is_some() => line.push(candle(at).unwrap_or_default(), BOLD),
                     at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
                     at if mark.is_some_and(|mark| at > mark) => line.push("▓", PLAIN),
@@ -2153,14 +2065,29 @@ impl View<'_> {
             deadline.push("     how much the card needs is not known", DIM);
         }
         lines.push(deadline);
+        // Its row stays also without candles, so that the parts below do not move between columns.
+        let legend = if levels.is_some_and(|levels| levels.lows.is_some()) {
+            "     ━ half of the seconds   ─ all of them"
+        } else {
+            ""
+        };
+        let mut legend = Line::styled(legend, DIM);
         if let Some(needs) = needs {
             let text = format!("▓ keep this full: the card seems to read {needs:.2} ms ahead");
             let end = WATERFALL_LEFT + mark.unwrap_or_default() + 1;
             // In a narrow terminal, below the end of the text above.
-            ahead.pad_to(end.saturating_sub(text.chars().count()).min(end - 1));
-            ahead.push(text, DIM);
-            lines.push(ahead);
+            let start = end.saturating_sub(text.chars().count()).min(end - 1);
+            let start = start.max(ahead.width());
+            if start >= WATERFALL_LEFT {
+                legend.pad_to(start);
+                legend.push(text, DIM);
+            } else {
+                ahead.pad_to(start);
+                ahead.push(text, DIM);
+                lines.push(ahead);
+            }
         }
+        lines.push(legend);
         lines
     }
 
@@ -2752,11 +2679,37 @@ impl View<'_> {
 impl Candle {
     /// The cells from the bottom to the top.
     fn cells(&self, top: f32) -> [char; ROWS] {
+        const HALVES: usize = ROWS * 2;
+        let mut cells = [' '; ROWS];
         let quantiles = [0., 0.25, 0.75, 1.].map(|share| self.latency.quantile(share));
         let [Some(min), Some(low), Some(high), Some(max)] = quantiles else {
-            return [' '; ROWS];
+            return cells;
         };
-        candle_cells([min, low, high, max], top)
+        let half = |ms: f32| (ms / top * HALVES as f32).round() as usize;
+        let (min, low, high, max) = (half(min), half(low), half(high), half(max));
+        let high = high.max(low + 1);
+        let weight = |i: usize| match i {
+            i if (low..high).contains(&i) => 2,
+            i if (min..max).contains(&i) => 1,
+            _ => 0,
+        };
+        for (row, cell) in cells.iter_mut().enumerate() {
+            *cell = match (weight(row * 2 + 1), weight(row * 2)) {
+                (1, 1) => '│',
+                (2, 2) => '┃',
+                (1, 2) => '╽',
+                (2, 1) => '╿',
+                (0, 1) => '╷',
+                (1, 0) => '╵',
+                (0, 2) => '╻',
+                (2, 0) => '╹',
+                _ => ' ',
+            };
+        }
+        if max > HALVES {
+            cells[ROWS - 1] = '▲';
+        }
+        cells
     }
 
     /// Gray only means that it is outside of maps.
@@ -2775,36 +2728,6 @@ impl Candle {
             stay => color(stay_color(stay)),
         }
     }
-}
-
-/// A thin line from the first to the last of these milliseconds, which is thick between the two others.
-fn candle_cells(ms: [f32; 4], top: f32) -> [char; ROWS] {
-    const HALVES: usize = ROWS * 2;
-    let mut cells = [' '; ROWS];
-    let [min, low, high, max] = ms.map(|ms| (ms / top * HALVES as f32).round() as usize);
-    let high = high.max(low + 1);
-    let weight = |i: usize| match i {
-        i if (low..high).contains(&i) => 2,
-        i if (min..max).contains(&i) => 1,
-        _ => 0,
-    };
-    for (row, cell) in cells.iter_mut().enumerate() {
-        *cell = match (weight(row * 2 + 1), weight(row * 2)) {
-            (1, 1) => '│',
-            (2, 2) => '┃',
-            (1, 2) => '╽',
-            (2, 1) => '╿',
-            (0, 1) => '╷',
-            (1, 0) => '╵',
-            (0, 2) => '╻',
-            (2, 0) => '╹',
-            _ => ' ',
-        };
-    }
-    if max > HALVES {
-        cells[ROWS - 1] = '▲';
-    }
-    cells
 }
 
 /// Whether the session still has each frame since this second.
