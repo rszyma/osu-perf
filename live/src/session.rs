@@ -2752,7 +2752,7 @@ mod tests {
         let block = |recording: &str| {
             let text = panel(&play(recording));
             let blocks = text.split("\n\n").filter(|block| {
-                ["  Sound", "  Key presses"]
+                ["  Sound", "  worst ", "  Key presses"]
                     .iter()
                     .any(|name| block.starts_with(name))
             });
@@ -3033,7 +3033,7 @@ mod tests {
             // What must stay full is only after the deadline.
             assert!(!cells[mark..].contains(&'█') && !cells[..mark].contains(&'╱'));
             // Which way the sound goes, at both ends of the bars.
-            let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
+            let flow: Vec<char> = lines[at.unwrap() - 3].chars().collect();
             assert!(flow[from..].contains(&'→') && flow.get(from + cells.len() - 1) == Some(&'→'));
             let deadline = &lines[at.unwrap() + 1];
             let arrow = |text: &str| {

@@ -1968,6 +1968,9 @@ impl View<'_> {
 
         // The same rows for the whole session. Old recordings only have the lowest level of each second.
         for worst in [false, true] {
+            if worst {
+                lines.push(Line::new());
+            }
             let (name, left) = match levels {
                 _ if worst => ("worst", levels.map(|levels| levels.lowest)),
                 _ if averages => ("average", levels.and_then(|levels| levels.average)),
