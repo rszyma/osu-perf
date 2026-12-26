@@ -47,11 +47,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798023313,
-        "narHash": "sha256-1ubobZ1mzw7Hu4y08p9ygB0nhPVIrFsajBJD70aQr90=",
+        "lastModified": 1798281403,
+        "narHash": "sha256-u5qxgNUb/SGhSFs9Cvm7aqWr7+jYjsHk851jEnZwhAE=",
         "owner": "rszyma",
         "repo": "niri",
-        "rev": "3a24101821a4b8eb50483f039f0e15a5f0077f26",
+        "rev": "ec401b7d1b01e08ac6d0138b4a4c17e84f91be7c",
         "type": "github"
       },
       "original": {
@@ -96,11 +96,11 @@
     "osu-framework-with-patches": {
       "flake": false,
       "locked": {
-        "lastModified": 1798278318,
-        "narHash": "sha256-f7RBNK3yS8Aah/8fjdh6gbGYJS7+UG0QJe0QXnI31sE=",
+        "lastModified": 1798280827,
+        "narHash": "sha256-HuklyH7WGS/FByDDOhsTX5X/Hc1X4u3oqYSdc6BVZ44=",
         "owner": "rszyma",
         "repo": "osu-framework",
-        "rev": "e9671341391504d699e0d06afe0793dfd2a2aefb",
+        "rev": "1973be0a4127e73641981d8f2043f08cb9d83960",
         "type": "github"
       },
       "original": {
