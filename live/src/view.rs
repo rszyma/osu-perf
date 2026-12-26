@@ -325,14 +325,25 @@ fn verdict(buffer: &SoundBuffer, levels: &SoundLevels) -> (String, Style) {
         let text = format!("⚠ the sound cut out {}{cuts}", at_least(levels.cut_outs));
         return (text, color(Color::Worst));
     }
+    let who = if buffer.shared {
+        "the sound server"
+    } else {
+        "osu!"
+    };
     if needs(buffer).is_none() {
-        return ("it never ran out".to_owned(), color(Color::Good));
+        return ("never ran empty".to_owned(), color(Color::Good));
     }
     if levels.too_little > 0 {
-        let text = format!("⚠ too far{}, can crackle", seconds(levels.too_little));
+        let text = format!(
+            "⚠ {who} refilled it too late{}, can crackle",
+            seconds(levels.too_little)
+        );
         return (text, color(Color::Warn));
     }
-    ("never too far".to_owned(), color(Color::Good))
+    (
+        format!("{who} always refilled it in time"),
+        color(Color::Good),
+    )
 }
 
 /// A sound comes at any time between two writes, and then waits for what was left in the buffer.
@@ -1954,16 +1965,25 @@ impl View<'_> {
                     to.min(mark)
                 };
             }
+            // Without a known mark, only the end of the buffer was surely needed.
+            let needed = match mark {
+                Some(mark) => mark + 1,
+                None if ran_out => columns - columns / 8,
+                None => columns,
+            };
             for at in 0..columns {
                 match at {
                     at if Some(at) == mark => line.push("┃", PLAIN),
-                    at if ran_out && at == columns - 1 => line.push("x", style),
                     at if ends.contains(&at) => line.push("│", PLAIN),
-                    // Played already. After the mark, the card needed it.
-                    at if at < to => {
-                        let needed = mark.is_some_and(|mark| at > mark);
-                        line.push("░", if needed { style } else { DIM });
-                    }
+                    // Missing when the card needed it: easy to see, also without colors.
+                    at if at < to && at >= needed => line.push(
+                        "x",
+                        Style {
+                            bold: true,
+                            ..style
+                        },
+                    ),
+                    at if at < to => line.push("░", DIM),
                     // The card can have read this part already, so it must stay full.
                     at if mark.is_some_and(|mark| at > mark) => line.push("▓", PLAIN),
                     _ => line.push("█", PLAIN),

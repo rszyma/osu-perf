@@ -2782,7 +2782,7 @@ mod tests {
         // As much as the card needs, but nothing to spare.
         let tight = "\"period\":32,\"buffer\":64,\"reads_ahead\":32";
         let text = block(&sound(tight).replace("\"left\":41", "\"left\":20"));
-        assert!(text.contains("too far in"), "{text}");
+        assert!(text.contains("refilled it too late in"), "{text}");
         assert!(
             text.contains("→ in the launcher, set Period size"),
             "{text}"
@@ -3101,7 +3101,12 @@ mod tests {
         assert!(levels.usual_low > 0.6 && levels.lowest == 0.);
         assert!((levels.average.unwrap() - 88.5 / 48.).abs() < 0.001);
         assert!(find(&lines, "  worst ").contains("2.67 ms"));
-        assert!(find(&lines, "  worst ").contains("░░x"));
+        let worst = find(&lines, "  worst ");
+        let missing = worst.rsplit('┃').next().unwrap().trim_end();
+        assert!(
+            missing.len() > 5 && missing.chars().all(|c| c == 'x'),
+            "{worst}"
+        );
         assert!(find(&lines, "  average ").contains("0.82 ms"));
         assert!(find(&lines, "  Sound buffer").contains("cut out 1 time"));
 
