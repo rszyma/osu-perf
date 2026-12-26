@@ -45,6 +45,7 @@ It shows that there is still room for improvement, and the patches pinpoint the 
 | [**Merged mouse movements**](https://github.com/rszyma/osu-framework/commit/9eb71baa3) | handles all mouse reports of one update together | 0.1 ms less CPU work per update with a 4000 Hz mouse | yes |
 | [**Mouse before keys**](https://github.com/rszyma/osu-framework/commit/321241ac5) | moves the cursor first, and then handles the key press | a tap counts where the cursor is now, not where it was one update ago. This is closer to osu!stable | yes |
 | [**Current song time**](https://github.com/rszyma/osu/commit/5f9087cdca) | moves the song time forward first, and then judges the key press | a tap is no longer judged up to 1 ms too early. This is closer to osu!stable | yes |
+| [**Less work while hidden**](https://github.com/rszyma/osu-framework/commit/d69bce4a7) | draws one frame per second, not up to 60, while nobody can see the window, for example on another workspace. A recording of the window keeps all its frames in niri and KDE | less CPU and GPU work in the background. Needs Wayland and a compositor that tells osu! that it is hidden, such as the patched niri or KDE (from the code, not tried there) | yes |
 
 Frame pacing needs Wayland and the OpenGL renderer, which is the default of osu! on Linux.
 [Why not Vulkan?](low-frame-rate.md#why-opengl-and-not-vulkan)
