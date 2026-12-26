@@ -142,6 +142,9 @@ pub struct Candle {
     longest_stay: u16,
     only_after_break: bool,
     lost: [u32; Cause::ALL.len()],
+    /// The same of its menus, if it also has a part of a map. They are not in the numbers above.
+    menu_stay: u16,
+    menu_lost: [u32; Cause::ALL.len()],
 }
 
 /// The seconds of a session in columns.
@@ -229,6 +232,11 @@ impl Candles {
             };
             if candle.outside {
                 candle.add(second, full);
+            } else {
+                candle.menu_stay = candle.menu_stay.max(second.longest_stay);
+                for (lost, more) in candle.menu_lost.iter_mut().zip(second.lost) {
+                    *lost += more;
+                }
             }
         }
         let known = list.iter().map(|candle| candle.refresh_us);
@@ -309,11 +317,21 @@ impl Candle {
         }
     }
 
+    /// The longest stay of a frame, also in a menu, so that none disappears with more time in a column.
+    fn stay(&self) -> u16 {
+        self.longest_stay.max(self.menu_stay)
+    }
+
     fn cause(&self) -> Option<Cause> {
-        Cause::ALL
-            .into_iter()
-            .filter(|cause| self.lost[*cause as usize] > 0)
-            .max_by_key(|cause| self.lost[*cause as usize])
+        let lost = if self.longest_stay > 0 {
+            &self.lost
+        } else {
+            &self.menu_lost
+        };
+        let causes = Cause::ALL.into_iter();
+        causes
+            .filter(|cause| lost[*cause as usize] > 0)
+            .max_by_key(|cause| lost[*cause as usize])
     }
 }
 
@@ -1182,17 +1200,23 @@ impl View<'_> {
             "stutter",
             "how long the worst one was, in refreshes, + is over 9",
             &|candle| {
-                let cell = match candle.longest_stay {
+                let cell = match candle.stay() {
                     0 => return ('·', DIM),
                     stay @ 1..=9 => (b'0' + stay as u8) as char,
                     _ => '+',
                 };
-                (cell, candle.stutter_style())
+                // Gray if it was only in a menu.
+                let style = match candle.longest_stay {
+                    0 => DIM,
+                    _ => candle.stutter_style(),
+                };
+                (cell, style)
             },
         ));
         lines.push(strip("cause", "first letter of a line below", &|candle| {
             let letter = candle.cause().and_then(|cause| cause.name().chars().next());
-            let style = if candle.only_after_break { DIM } else { PLAIN };
+            let counts = candle.longest_stay > 0 && !candle.only_after_break;
+            let style = if counts { PLAIN } else { DIM };
             (letter.unwrap_or(' '), style)
         }));
         if self.shows_composited() {
@@ -2081,18 +2105,15 @@ impl View<'_> {
             if single { "new frame" } else { "stutter" }
         ));
         for ((frame, frames), late) in cells.iter().zip(&frames_in).zip(&late) {
-            // Like in the columns with seconds, a menu does not hide what is in a map.
-            let in_map = frame.is_some_and(|frame| frame.in_map);
-            let stay = frames.iter().filter(|f| f.lost > 0 && f.in_map == in_map);
+            // The longest one, also in a menu. The color is the one of the map, if there is one.
+            let stay = frames.iter().filter(|frame| frame.lost > 0);
             let stay = stay.map(|frame| frame.stay).max();
             match (frame, stay) {
                 (Some(_), _) if single => line.push("█", PLAIN),
-                (Some(frame), Some(stay)) => {
-                    let style = if frame.in_map {
-                        color(stay_color(stay))
-                    } else {
-                        DIM
-                    };
+                (Some(_), Some(stay)) => {
+                    let in_map = frames.iter().filter(|f| f.lost > 0 && f.in_map);
+                    let in_map = in_map.map(|frame| frame.stay).max();
+                    let style = in_map.map_or(DIM, |stay| color(stay_color(stay)));
                     let cell = char::from_digit(stay.into(), 10).unwrap_or('+');
                     line.push(cell, style);
                 }
@@ -3241,4 +3262,47 @@ fn help() -> Vec<Line> {
         "  A selection ends when you go back to the game.",
     ));
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input;
+    use crate::session::simulate::{Second as Story, Simulation, story};
+
+    #[test]
+    fn no_stutter_disappears_with_more_time_in_a_column() {
+        // Menus and maps in the same column, with stutter in both.
+        let mut seconds = story("smooth");
+        for _ in 0..5 {
+            seconds.extend([Story::Menu, Story::Good, Story::Good]);
+            seconds.extend([Story::Display, Story::Good]);
+        }
+        let mut session = Session::default();
+        for line in Simulation::default().run(&seconds).lines() {
+            session.add(input::parse(line).unwrap().unwrap());
+        }
+        session.finish();
+        // A stutter in each menu, as the simulation has none.
+        for second in &mut session.outside_seconds {
+            second.longest_stay = 7;
+            second.lost[Cause::Freeze as usize] = 6;
+        }
+        let mut both = 0;
+        for seconds in [1, 2, 5, 10] {
+            let candles = Candles::part(&session, seconds, 0, usize::MAX);
+            for candle in &candles.list {
+                let of = |list: &[Second]| {
+                    let time = candle.first..candle.first + seconds;
+                    let list = list.iter().filter(|second| time.contains(&second.time));
+                    list.map(|second| second.longest_stay).max().unwrap_or(0)
+                };
+                let (map, menu) = (of(&session.seconds), of(&session.outside_seconds));
+                assert_eq!(candle.stay(), map.max(menu));
+                both += u32::from(map > 0 && menu > map);
+                assert_eq!(candle.cause().is_some(), map.max(menu) > 0);
+            }
+        }
+        assert!(both > 0);
+    }
 }
