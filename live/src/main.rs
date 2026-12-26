@@ -169,6 +169,8 @@ fn run(args: Args) -> Result<(), String> {
         selection: None,
         zoomed: false,
         help: false,
+        // Without keys to press, all of it.
+        details: !interactive,
         doctor: None,
         live,
         checking: false,
@@ -465,6 +467,7 @@ struct App {
     selection: Option<Selection>,
     zoomed: bool,
     help: bool,
+    details: bool,
     /// The first line of the doctor's page, if it is open.
     doctor: Option<usize>,
     /// Whether the checks tell about now, unlike in a recording.
@@ -484,6 +487,7 @@ impl App {
             selection: self.selection,
             zoomed: self.zoomed,
             help: self.help,
+            details: self.details,
             doctor: self.doctor.map(|first| DoctorPage {
                 first,
                 live: self.live,
@@ -563,6 +567,7 @@ impl App {
                 self.check = self.live;
             }
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Tab if self.selection.is_none() => self.details = !self.details,
             KeyCode::Left | KeyCode::Char('h') => self.step(-1),
             KeyCode::Right | KeyCode::Char('l') => self.step(1),
             KeyCode::Up | KeyCode::Char('k') if !self.zoomed => self.rank(1),

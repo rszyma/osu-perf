@@ -2282,6 +2282,7 @@ mod tests {
                 selection: None,
                 zoomed: false,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: false,
                 last_latency: None,
@@ -2340,6 +2341,7 @@ mod tests {
                 selection: None,
                 zoomed: false,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: false,
                 last_latency: None,
@@ -2724,6 +2726,7 @@ mod tests {
             selection: None,
             zoomed: false,
             help: false,
+            details: true,
             doctor: None,
             interactive: false,
             last_latency: None,
@@ -2926,6 +2929,7 @@ mod tests {
                 selection: Some(view::Selection { second, frame }),
                 zoomed,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: true,
                 last_latency: None,
@@ -3005,6 +3009,7 @@ mod tests {
                 selection,
                 zoomed,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: true,
                 last_latency: None,
@@ -3112,6 +3117,7 @@ mod tests {
                             selection: Some(view::Selection { second, frame }),
                             zoomed: false,
                             help: false,
+                            details: true,
                             doctor: None,
                             interactive: true,
                             last_latency: None,
@@ -3165,6 +3171,54 @@ mod tests {
     }
 
     #[test]
+    fn shows_only_a_summary_without_the_details() {
+        let recording = Simulation::default().run(&story("mixed"));
+        let session = play(&recording);
+        let draw = |details, column: Option<usize>| {
+            let candles = view::Candles::new(&session, view::candle_columns(160));
+            let selection = column.map(|column| view::Selection {
+                second: candles.list[column].first,
+                frame: candles.frames(&session, column, None)[0],
+            });
+            let view = view::View {
+                session: &session,
+                selection,
+                zoomed: false,
+                help: false,
+                details,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width: 160,
+                height: 200,
+            };
+            let lines = view.draw().into_iter().map(|line| line.render(160, false));
+            lines.collect::<Vec<_>>()
+        };
+        let at = |lines: &[String], start: &str| lines.iter().position(|l| l.starts_with(start));
+        let (short, long) = (draw(false, None), draw(true, None));
+        for name in ["  Picture ", "  Sound  ", "  Buffer "] {
+            // The details come below, so that nothing moves.
+            assert!(at(&short, name).is_some(), "{name}: {short:#?}");
+            assert_eq!(at(&short, name), at(&long, name));
+        }
+        for name in ["  Steps of all", "  Sound of", "  Audio buffer"] {
+            assert_eq!(at(&short, name), None);
+            assert!(at(&long, name) > at(&long, "  Buffer "), "{name}");
+        }
+        let column = draw(false, Some(1));
+        assert!(at(&column, "  Audio buffer in this column").is_some());
+        assert_eq!(at(&column, "     stutter"), at(&short, "     stutter"));
+        // A row only with something in it.
+        let row = |session: &Session| panel(session).contains("  composited │");
+        assert_eq!(
+            row(&session),
+            session.summary.composited + session.outside.composited > 0
+        );
+        assert!(!row(&play(&Simulation::default().run(&story("smooth")))));
+    }
+
+    #[test]
     fn shows_the_sound_in_the_background_apart() {
         let recording = Simulation::default().run(&story("mixed"));
         let recording = recording.replace("\"buffer\":128", "\"buffer\":128,\"reads_ahead\":32");
@@ -3178,6 +3232,7 @@ mod tests {
                 selection: None,
                 zoomed: false,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: true,
                 last_latency: None,
@@ -3250,6 +3305,7 @@ mod tests {
                 selection,
                 zoomed,
                 help: false,
+                details: true,
                 doctor: None,
                 interactive: true,
                 last_latency: None,
@@ -3323,6 +3379,7 @@ mod tests {
             selection: None,
             zoomed: false,
             help: false,
+            details: true,
             doctor: None,
             interactive: false,
             last_latency: None,

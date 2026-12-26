@@ -67,6 +67,8 @@ pub struct View<'a> {
     pub selection: Option<Selection>,
     pub zoomed: bool,
     pub help: bool,
+    /// Whether the whole session shows all it knows, and not only the summary.
+    pub details: bool,
     pub doctor: Option<DoctorPage>,
     /// Whether there are keys to press.
     pub interactive: bool,
@@ -320,6 +322,28 @@ fn drain_title(buffer: &SoundBuffer) -> &'static str {
     }
 }
 
+/// How far the buffer was from the deadline with this much left, in milliseconds. That tells if it is
+/// good, unlike how much was used.
+fn closeness(buffer: &SoundBuffer, left: f32) -> (String, Style) {
+    let used = (buffer.ms(buffer.buffer.into()) - left).max(0.);
+    match needs(buffer) {
+        _ if left <= 0. => ("xrun".to_owned(), color(Color::Worst)),
+        Some(needs) if left < needs => {
+            let text = format!("{:.2} ms too late", needs - left);
+            (text, color(Color::Warn))
+        }
+        Some(needs) => {
+            let style = if left <= needs {
+                color(Color::Warn)
+            } else {
+                PLAIN
+            };
+            (format!("{:.2} ms to spare", left - needs), style)
+        }
+        None => (format!("{used:.2} ms drained"), PLAIN),
+    }
+}
+
 /// What the bars do not tell. How close it was to the deadline is next to them.
 fn verdict(buffer: &SoundBuffer, levels: &SoundLevels) -> Option<(String, Style)> {
     if levels.cut_outs > 0 {
@@ -369,12 +393,15 @@ impl View<'_> {
             if session.outside.frames > 0 && !session.niri_too_old {
                 let candles = Candles::new(session, candle_columns(self.width));
                 parts.push(part(8, [self.path(), self.chart(&candles)].concat()));
-                parts.push(part(BUFFER, self.buffer(None)));
-                parts.push(part(3, self.settings()));
+                parts.push(part(BUFFER, self.summary()));
+                if self.details {
+                    parts.push(part(BUFFER, self.buffer(None)));
+                }
+                parts.push(part(3, self.settings(!self.is_report())));
             } else if session.without_niri.is_some() && session.app.is_some() {
                 parts.push(part(BUFFER, self.buffer(None)));
                 parts.push(part(4, self.sound_steps()));
-                parts.push(part(3, self.settings()));
+                parts.push(part(3, self.settings(false)));
             }
         } else if let (true, Some(selection)) = (self.zoomed, self.selection) {
             parts.push(part(8, [self.path(), self.zoom(&selection)].concat()));
@@ -395,28 +422,25 @@ impl View<'_> {
                 least: 3,
                 ..part(causes, self.padded_stutter(&candles))
             });
-            parts.push(part(
-                steps,
-                match &self.selection {
-                    Some(selection) => self.steps(selection),
-                    None => self.all_steps(),
-                },
-            ));
             // First all about the picture, then all about the sound.
-            parts.push(part(
-                4,
-                match &self.selection {
-                    Some(selection) => self.sound_of(selection),
-                    None => self.sound_steps(),
-                },
-            ));
-            parts.push(part(BUFFER, self.buffer(self.selection.as_ref())));
-            if self.selection.is_none() {
-                parts.push(part(3, self.settings()));
+            if let Some(selection) = &self.selection {
+                parts.push(part(steps, self.steps(selection)));
+                parts.push(part(4, self.sound_of(selection)));
+                parts.push(part(BUFFER, self.buffer(Some(selection))));
+            } else {
+                parts.push(part(BUFFER, self.summary()));
+                parts.push(part(5, self.settings(!self.is_report())));
+                if self.details {
+                    parts.push(part(3, self.outside().into_iter().collect()));
+                    parts.push(part(steps, self.all_steps()));
+                    parts.push(part(4, self.sound_steps()));
+                    parts.push(part(BUFFER, self.buffer(None)));
+                }
             }
         }
         if self.selection.is_none()
-            && let Some(at) = parts.iter().position(|part| part.priority == BUFFER)
+            && (self.details || !in_map && !session.has_frames())
+            && let Some(at) = parts.iter().rposition(|part| part.priority == BUFFER)
         {
             parts.insert(at + 1, part(BUFFER, self.background_buffer()));
         }
@@ -508,20 +532,25 @@ impl View<'_> {
     pub fn doctor_lines(&self) -> Vec<Line> {
         const INDENT: usize = 8;
         let checks = self.session.results();
+        let mut lines = Vec::new();
+        if self.session.has_frames() || self.session.sound().is_some() {
+            lines = self.settings(false);
+            lines.push(Line::new());
+        }
         if checks.is_empty() {
             let text = match self.doctor {
                 Some(page) if page.checking => "  Checking...",
                 Some(page) if !page.live => "  The recording has no checks.",
                 _ => "  The doctor did not run. Try it in another terminal: osu-perf doctor",
             };
-            return vec![Line::plain(text)];
+            lines.push(Line::plain(text));
+            return lines;
         }
         let columns = self.width.saturating_sub(INDENT);
-        let mut lines = Vec::new();
         let mut section = "";
         for check in &checks {
             if check.section != section {
-                if !lines.is_empty() {
+                if !section.is_empty() {
                     lines.push(Line::new());
                 }
                 section = &check.section;
@@ -567,7 +596,6 @@ impl View<'_> {
 
     fn header(&self) -> Vec<Line> {
         let session = self.session;
-        let output = &session.output;
         let app = match session.app.as_deref() {
             None => "osu-perf doctor --live",
             Some(app) => app,
@@ -577,19 +605,16 @@ impl View<'_> {
             let from = self.clock(first * 1_000_000);
             let to = self.clock((last + 1) * 1_000_000);
             line.push(format!("   {from} to {to}"), PLAIN);
-            let hz = 1000. / output.refresh();
-            let right = match (&session.without_niri, output.vrr) {
-                (Some(_), false) if output.guessed => format!("about {hz:.0} Hz, a guess"),
-                (Some(_), false) => format!("{hz:.0} Hz"),
-                (Some(_), true) => format!("up to {hz:.0} Hz, VRR"),
-                (None, true) => format!("{}, {hz:.0} Hz, VRR", output.name),
-                (None, false) => format!("{}, {hz:.0} Hz, no VRR", output.name),
-            };
+            let right = self.monitor();
             line.push("  ", PLAIN);
             line.pad_to(self.width.min(104).saturating_sub(right.len()));
             line.push(right, PLAIN);
         }
-        let mut lines = vec![line, Line::new()];
+        let mut lines = if self.is_report() {
+            vec![line, Line::new()]
+        } else {
+            Vec::new()
+        };
         if session.summary.frames == 0 {
             lines.pop();
             return lines;
@@ -601,35 +626,25 @@ impl View<'_> {
             lines.push(Line::plain(text));
         }
 
-        if let Some(latency) = session.typical_latency() {
+        if let Some(latency) = session.typical_latency().filter(|_| self.is_report()) {
             let place = self.in_gameplay();
             let mut line = Line::plain(format!("Typical latency{place}: "));
-            let mut style = PLAIN;
-            if let Some(last) = self.last_latency {
-                let more = latency - last;
-                if more <= -0.1 {
-                    style = color(Color::Good);
-                } else if more >= 0.1 {
-                    style = color(self.severity(more).unwrap_or(Color::Warn));
-                }
-            }
-            line.push(format!("{latency:.2} ms"), style);
+            line.push(format!("{latency:.2} ms"), self.compared(latency));
             line.push(".", PLAIN);
             if let Some(last) = self.last_latency {
                 let text = format!(" In the session before: {last:.2} ms.");
                 line.push(text, PLAIN);
             }
-            let early = session.drawn_too_early();
-            if let Some(waits) = early {
+            if let Some(waits) = session.drawn_too_early() {
                 let text =
                     format!(" {waits:.2} ms of them are a finished frame waiting for the screen.");
                 line.push(text, PLAIN);
             }
             lines.push(line);
-            if early.is_some() {
-                let text = "💡 niri draws almost a full refresh too early: set max-render-time \"adaptive\" in the debug section of its config";
-                lines.push(Line::styled(text, color(Color::Tip)));
-            }
+        }
+        if session.drawn_too_early().is_some() {
+            let text = "💡 niri draws almost a full refresh too early: set max-render-time \"adaptive\" in the debug section of its config";
+            lines.push(Line::styled(text, color(Color::Tip)));
         }
         if session.rates.len() > 1 {
             let rates = session.rates.iter().map(|(refresh, frames)| {
@@ -643,6 +658,101 @@ impl View<'_> {
         if session.missing > 0 {
             let text = format!("{} frames are missing in the data.", session.missing);
             lines.push(Line::styled(text, color(Color::Warn)));
+        }
+        lines
+    }
+
+    /// Whether it is text for reading later, without keys to press for more.
+    fn is_report(&self) -> bool {
+        self.details && !self.interactive
+    }
+
+    fn monitor(&self) -> String {
+        let session = self.session;
+        let output = &session.output;
+        let hz = 1000. / output.refresh();
+        match (&session.without_niri, output.vrr) {
+            (Some(_), false) if output.guessed => format!("about {hz:.0} Hz, a guess"),
+            (Some(_), false) => format!("{hz:.0} Hz"),
+            (Some(_), true) => format!("up to {hz:.0} Hz, VRR"),
+            (None, true) => format!("{}, {hz:.0} Hz, VRR", output.name),
+            (None, false) => format!("{}, {hz:.0} Hz, no VRR", output.name),
+        }
+    }
+
+    /// The color of the latency, if it is not like in the session before.
+    fn compared(&self, latency: f32) -> Style {
+        let mut style = PLAIN;
+        if let Some(last) = self.last_latency {
+            let more = latency - last;
+            if more <= -0.1 {
+                style = color(Color::Good);
+            } else if more >= 0.1 {
+                style = color(self.severity(more).unwrap_or(Color::Warn));
+            }
+        }
+        style
+    }
+
+    /// The numbers of the session in a line for each. The details are the same with their steps.
+    fn summary(&self) -> Vec<Line> {
+        let session = self.session;
+        if self.is_report() {
+            return Vec::new();
+        }
+        let row = |name: &str| Line::styled(format!("  {name:<10}"), BOLD);
+        let mut lines = Vec::new();
+        if let (Some(latency), Some(steps)) = (session.typical_latency(), session.typical_steps()) {
+            let mut line = row("Picture");
+            line.push(format!("{latency:.2} ms"), self.compared(latency));
+            let osu: f32 = steps[..NIRI].iter().sum();
+            let rest: f32 = steps[NIRI..].iter().sum();
+            line.push(
+                match (session.full(), &session.without_niri) {
+                    (true, None) => format!("   osu! {osu:.2}, niri {rest:.2}"),
+                    (true, Some(_)) => format!("   osu! {osu:.2}, until shown {rest:.2}"),
+                    (false, _) => "   from when a frame is ready".to_owned(),
+                },
+                PLAIN,
+            );
+            if let Some(last) = self.last_latency {
+                line.push(format!("   session before: {last:.2}"), DIM);
+            }
+            lines.push(line);
+        }
+        let Some(sound) = session.sound() else {
+            return lines;
+        };
+        let buffer = &sound.buffer;
+        if buffer.shared {
+            let text = "goes through the sound server, so its latency is not known";
+            lines.push(row("Sound").with(text, DIM));
+        } else if let Some((steps, _)) = self.press_steps(&session.press_times, buffer) {
+            let sum = |steps: &[SoundStep]| steps.iter().map(|step| step.typical).sum::<f32>();
+            // The last two are the ones of the card.
+            let (before, card) = steps.split_at(steps.len() - card_steps(buffer).len());
+            let (before, card) = (sum(before), sum(card));
+            let who = match session.press_times.through_niri.count() {
+                0 => "osu!",
+                _ => "osu! and niri",
+            };
+            let total = before + card;
+            let text = format!("{total:.2} ms   {who} {before:.2}, buffer {card:.2}");
+            lines.push(row("Sound").with(text, PLAIN));
+        }
+        if let Some(levels) = sound.levels() {
+            let mut line = row("Buffer");
+            let (text, style) = closeness(buffer, levels.average.unwrap_or(levels.usual_low));
+            line.push(text, style);
+            line.push(", worst ", PLAIN);
+            let (text, style) = closeness(buffer, levels.lowest);
+            line.push(text, style);
+            if let Some((buffer, levels)) = session.background_sound() {
+                line.push("   in the background: worst ", DIM);
+                let (text, style) = closeness(buffer, levels.lowest);
+                line.push(text, style);
+            }
+            lines.push(line);
         }
         lines
     }
@@ -940,7 +1050,7 @@ impl View<'_> {
             let style = if candle.only_after_break { DIM } else { PLAIN };
             (letter.unwrap_or(' '), style)
         }));
-        if self.session.without_niri.is_none() {
+        if self.shows_composited() {
             lines.push(strip(
                 "composited",
                 "how many frames niri drew again first, · none",
@@ -977,6 +1087,13 @@ impl View<'_> {
         }
         lines.push(self.time_axis(candles));
         lines
+    }
+
+    /// Only if there is something to see. It is the same for all columns.
+    fn shows_composited(&self) -> bool {
+        let session = self.session;
+        let frames = session.summary.composited + session.outside.composited;
+        session.without_niri.is_none() && frames > 0
     }
 
     fn time_axis(&self, candles: &Candles) -> Line {
@@ -1049,19 +1166,17 @@ impl View<'_> {
         } else {
             let summary = &self.session.summary;
             let refreshes = thousands(summary.refreshes);
-            let mut text = if summary.lost == 0 {
+            let text = if summary.lost == 0 {
                 format!("none in {refreshes} refreshes")
             } else if self.session.output.vrr {
                 let frames = thousands(u64::from(summary.frames));
                 format!("{} of {frames} frames came late", summary.count)
             } else {
-                let lost = thousands(u64::from(summary.lost));
-                format!("the screen repeated a frame {lost} times in {refreshes} refreshes")
+                format!(
+                    "{} in {refreshes} refreshes",
+                    plural(summary.count, "frame")
+                )
             };
-            if summary.lost_after_break > 0 {
-                let more = summary.lost_after_break;
-                text.push_str(&format!(", and {more} right after a break or a start"));
-            }
             lines.push(Line::styled("  Stutter", BOLD).with(format!("   {text}"), PLAIN));
             &self.session.summary
         };
@@ -1084,9 +1199,6 @@ impl View<'_> {
                 line.push(format!("💡 {tip}"), color(Color::Tip));
                 lines.push(line);
             }
-        }
-        if selected.is_none() {
-            lines.extend(self.outside());
         }
         lines
     }
@@ -1847,7 +1959,7 @@ impl View<'_> {
             }
             lines.push(line);
         }
-        if session.without_niri.is_none() {
+        if self.shows_composited() {
             let mut line = Line::plain(format!("{:>12} │", "composited"));
             for frame in &cells {
                 match frame {
@@ -2002,24 +2114,10 @@ impl View<'_> {
             };
             let ran_out = left <= 0.;
             let too_much = needs.is_some_and(|needs| left <= needs);
-            let style = match (ran_out, too_much) {
-                (true, _) => color(Color::Worst),
-                (_, true) => color(Color::Warn),
-                _ => PLAIN,
-            };
             let used = (size - left).max(0.);
-            // How far it was from the deadline tells if it is good, and it is what the bar shows: the
-            // sound before the deadline, or what is missing after it.
-            let (number, what, style) = match needs {
-                _ if ran_out => (String::new(), "xrun", style),
-                Some(needs) if left < needs => {
-                    (format!("{:.2} ms", needs - left), " too late", style)
-                }
-                Some(needs) => (format!("{:.2} ms", left - needs), " to spare", style),
-                None => (format!("{used:.2} ms"), " drained", style),
-            };
-            line.pad_to(WATERFALL_LEFT - 2 - what.len() - number.len());
-            line.push(number + what, style);
+            let (text, style) = closeness(buffer, left);
+            line.pad_to(WATERFALL_LEFT - 2 - text.len());
+            line.push(text, style);
             line.pad_to(WATERFALL_LEFT);
             let mut to = column(used);
             // Rounding does not hide on which side of the mark it is.
@@ -2460,10 +2558,14 @@ impl View<'_> {
         Some(text)
     }
 
-    fn settings(&self) -> Vec<Line> {
+    /// All of them, or only what the user can fix.
+    fn settings(&self, only_tips: bool) -> Vec<Line> {
         let session = self.session;
         let output = &session.output;
         let mut items: Vec<(&str, String, bool)> = Vec::new();
+        if !self.is_report() && session.span().is_some() {
+            items.push(("monitor", self.monitor(), false));
+        }
         if session.is_osu() {
             let mut parts = Vec::new();
             if let Some(made) = session.made_per_second() {
@@ -2632,7 +2734,7 @@ impl View<'_> {
             items.push(("heat", text, is_hot));
         }
         let checks = session.results();
-        if !checks.is_empty() {
+        if !checks.is_empty() && self.doctor.is_none() {
             let warned = |check: &&Check| check.status == "warn" && !check.hint.is_empty();
             match checks.iter().filter(warned).count() as u32 {
                 0 => items.push(("doctor", "no warnings".to_owned(), false)),
@@ -2646,6 +2748,12 @@ impl View<'_> {
                     items.push(("doctor", text, true));
                 }
             }
+        }
+        if only_tips {
+            items.retain(|(_, _, tip)| *tip);
+        }
+        if items.is_empty() {
+            return Vec::new();
         }
         let mut lines = vec![Line::styled("  Settings", BOLD)];
         let count = items.len();
@@ -2678,7 +2786,11 @@ impl View<'_> {
         } else if self.selection.is_some() {
             "  ←→ column   ↑↓ frame in it   n next stutter   Enter frames   Esc back to the whole session   d doctor   ? keys   Ctrl+Q quit"
         } else {
-            "  ←→ pick a column   n next stutter   Enter frames   d doctor   ? keys   Ctrl+Q quit"
+            let details = if self.details { "less" } else { "details" };
+            let text = format!(
+                "  ←→ pick a column   n next stutter   Enter frames   Tab {details}   d doctor and settings   ? keys   Ctrl+Q quit"
+            );
+            return Line::styled(text, DIM);
         };
         Line::styled(text, DIM)
     }
@@ -2927,6 +3039,10 @@ fn help() -> Vec<Line> {
         (
             "Esc",
             "go back: from single frames to the column, then to the whole session",
+        ),
+        (
+            "Tab",
+            "the steps and the audio buffer of the whole session, or only the summary",
         ),
         (
             "d",
