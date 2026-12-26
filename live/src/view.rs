@@ -1009,10 +1009,11 @@ impl View<'_> {
                 };
                 line.push(text, DIM);
             } else if LEFT + candles.list.len() + LABELS <= self.width
-                && let Some(symbol) = if row >= ROWS / 2 {
-                    symbols.next()
-                } else {
-                    gray.next()
+                && let Some(symbol) = match row {
+                    0 | 1 => gray.next(),
+                    _ if row >= ROWS / 2 => symbols.next(),
+                    // Some space around the line of one refresh.
+                    _ => None,
                 }
             {
                 line.push(format!("  {symbol}"), DIM);
