@@ -936,27 +936,17 @@ impl View<'_> {
         let slowest = refreshes_us.clone().max();
         let refresh = slowest.map_or(session.output.refresh(), |us| us as f32 / 1000.);
         let from = if session.full() {
-            "  Latency, from the osu! update to the screen"
+            "  Latency, from update to screen"
         } else {
-            "  Latency, from when a frame is ready to the screen"
+            "  Latency, from ready to screen"
         };
-        let mut title = Line::styled(from, BOLD);
-        if candles.list.iter().any(|c| c.outside && c.frames > 0) {
-            title.push(
-                "   gray: menus, loading, pauses, other windows; not counted",
-                DIM,
-            );
-        }
-        let mut lines = vec![title];
         let seconds = plural(candles.seconds as u32, "second");
-        let frames = candles.list.iter().map(|candle| candle.frames).max();
-        let frames = thousands(frames.unwrap_or(0).into());
-        lines.push(Line::styled(
-            format!(
-                "  one column is {seconds}, up to {frames} frames combined   ┃ half of the frames   │ fastest to slowest   ▲ off the chart"
-            ),
-            DIM,
-        ));
+        let title = Line::styled(from, BOLD).with(format!("   {seconds} per column"), DIM);
+        let mut legend = Line::styled("  ┃ half of the frames   │ fastest to slowest", DIM);
+        if candles.list.iter().any(|c| c.outside && c.frames > 0) {
+            legend.push("   gray: not in a map, not counted", DIM);
+        }
+        let mut lines = vec![title, legend];
 
         let mut cursor = Line::new();
         let selected = self.selection.and_then(|s| candles.column(s.second));
@@ -1840,17 +1830,15 @@ impl View<'_> {
         }
 
         let what = if full {
-            "  Latency of each frame, from the osu! update to the screen"
+            "  Latency of each frame, from update to screen"
         } else {
-            "  Latency of each frame, from when it is ready to the screen"
+            "  Latency of each frame, from ready to screen"
         };
-        let mut lines = vec![Line::styled(what, BOLD)];
-        lines.push(Line::styled(
-            format!(
-                "  one column is one refresh, {refresh:.2} ms, with one frame   ┊ the frame below"
-            ),
-            DIM,
-        ));
+        let mut lines = vec![
+            Line::styled(what, BOLD).with("   1 refresh per column", DIM),
+            // The chart of the session has its legend here, and the two are at the same place.
+            Line::new(),
+        ];
         let mut cursor = Line::new();
         cursor.pad_to(LEFT + center);
         let at = self.clock_millis(selection.frame.shown);
