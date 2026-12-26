@@ -230,7 +230,7 @@ impl Candle {
 /// How many columns the candles can use.
 pub fn candle_columns(width: usize) -> usize {
     if width >= LEFT + 40 + LABELS {
-        (width - LEFT - LABELS).min(90)
+        (width - LEFT - LABELS).min(180)
     } else {
         width.saturating_sub(LEFT + 2).clamp(20, 90)
     }
