@@ -1,4 +1,4 @@
-# The patched compositor (niri)
+# The patched niri (compositor)
 
 This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
 It lowers the input lag of everything: osu!lazer, other games, and even moving the mouse around on the desktop.

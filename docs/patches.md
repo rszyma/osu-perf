@@ -27,7 +27,7 @@ Some other compositors [draw late already](fixes.md#which-compositors-draw-late)
 
 The patched niri also tells the patched lazer when each frame has to be ready.
 
-- **Try it:** start the launcher in the [patched compositor](compositor.md).
+- **Try it:** start the launcher in the [patched compositor](patched-niri.md).
 - **Code:** [niri with late compositing](https://github.com/rszyma/niri/tree/max-render-time%2Badaptive)
 
 ## Sound

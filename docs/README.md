@@ -17,7 +17,7 @@ Only the [README](../README.md) groups them.
 | Find the cause | [stutter.md](stutter.md) | running the doctor, what it checks, stable/winello |
 | Find the cause | [live-latency-breakdown.md](live-latency-breakdown.md) | the live view and its chart |
 | Try | [launcher.md](launcher.md) | Nix, the menu, removing everything |
-| Try | [compositor.md](compositor.md) | the `#tty` steps, shortcuts, settings, drivers |
+| Try | [patched-niri.md](patched-niri.md) | the `#tty` steps, shortcuts, settings, drivers |
 | Try | [comparison.md](comparison.md) | the four ways to play, side by side |
 
 ## Rules

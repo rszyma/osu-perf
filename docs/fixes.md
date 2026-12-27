@@ -33,7 +33,7 @@ A compositor that draws just before the refresh removes most of that wait:
 | KDE Plasma (KWin) | [yes, by itself](https://zamundaaa.github.io/wayland/2024/06/25/fixing-kwin-perf-on-old-hardware.html), but earlier when its render times vary |
 | Sway | only with [`max_render_time`](https://man.archlinux.org/man/sway-output.5) |
 | Hyprland | no |
-| niri | no, only the [patched niri](compositor.md) |
+| niri | no, only the [patched niri](patched-niri.md) |
 
 **On GNOME and KDE,** you gain less than 15 ms from another compositor, and lazer is not measured there.
 
@@ -45,7 +45,7 @@ Start with 1 (milliseconds), and raise it if frames drop:
 output HDMI-A-1 max_render_time 1
 ```
 
-**On any desktop,** you can start the [patched niri](compositor.md) next to it, without installing it.
+**On any desktop,** you can start the [patched niri](patched-niri.md) next to it, without installing it.
 
 For stable, the osu-winello wiki has [settings for each desktop](https://github.com/NelloKudo/osu-winello/wiki/Optimizing:-osu!-performance), such as tearing.
 

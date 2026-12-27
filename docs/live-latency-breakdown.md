@@ -92,7 +92,7 @@ The frames depend on who reports them:
 
 | Desktop | Official lazer | Patched lazer |
 |---|---|---|
-| [Patched compositor](compositor.md) (niri) | late frames, latency after the GPU | everything |
+| [Patched compositor](patched-niri.md) (niri) | late frames, latency after the GPU | everything |
 | Other Wayland desktops | no frames | late frames, causes, latency (not tested on KDE and GNOME) |
 | X11 | no frames | no frames |
 

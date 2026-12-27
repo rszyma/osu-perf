@@ -20,7 +20,7 @@ Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it
 There is a [better way](docs/low-frame-rate.md): draw each frame just before the display needs it.
 
 If you say that stable feels better than lazer, you're not crazy.
-[Play the patched lazer in the patched compositor](docs/compositor.md), and feel how good lazer could be.
+[Play the patched lazer in the patched compositor](docs/patched-niri.md), and feel how good lazer could be.
 
 ## What is in this wiki
 
@@ -37,7 +37,7 @@ The [fixing tour](docs/fixing-tour.md) uses these in the right order, from quick
 
 - [The doctor](docs/stutter.md): checks your system and the running game
 - [Live view](docs/live-latency-breakdown.md): shows late frames and what made them late
-- [The patched compositor](docs/compositor.md), or `#tty` mode: for deep debugging, if the doctor does not help
+- [The patched compositor](docs/patched-niri.md), or `#tty` mode: for deep debugging, if the doctor does not help
 
 With the patched lazer in the `#tty` mode, the live view follows each frame to the screen.
 So you see the waterfall below, and find out what is to blame: your system, the game, or a PC that is too slow for it.

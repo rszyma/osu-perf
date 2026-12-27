@@ -77,7 +77,7 @@ You can leave them as they are.
 ## 4. Try the patched compositor
 
 The compositor is the program that draws the desktop, and the patched one adds almost no input lag.
-[Start it](compositor.md) next to your desktop, or [compare](comparison.md) all the ways to play first.
+[Start it](patched-niri.md) next to your desktop, or [compare](comparison.md) all the ways to play first.
 
 ## Systems that need more
 

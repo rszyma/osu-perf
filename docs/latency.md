@@ -24,7 +24,7 @@ On a 60 Hz display (estimates, based on the measurement below):
 | **Total,** late | **5 to 6 ms** | **5 to 6 ms** |
 
 "Early" means right after a refresh, so your frame has to wait for the next one.
-"Late" means just before the refresh, and the 2 to 3 ms are for the [patched compositor](compositor.md).
+"Late" means just before the refresh, and the 2 to 3 ms are for the [patched compositor](patched-niri.md).
 GNOME and KDE [also draw late](fixes.md#which-compositors-draw-late), but are not measured.
 
 Both versions of lazer have about the same latency, but the patched one needs [only 60 fps](low-frame-rate.md) for it.

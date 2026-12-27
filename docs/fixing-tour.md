@@ -23,7 +23,7 @@ Your scores still count.
    Skip this if only the picture stutters.
 4. **Play with the [live view](live-latency-breakdown.md)** on your desktop.
    It shows if the sound cuts out, and if the CPU or the GPU is too hot or clocks down.
-5. **Play in the [patched compositor](compositor.md)** (`#tty`), again with the live view.
+5. **Play in the [patched compositor](patched-niri.md)** (`#tty`), again with the live view.
    Now it also shows late frames.
    If the stutter is gone, it probably came from your desktop, so you can keep playing here.
 
