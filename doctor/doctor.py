@@ -1000,7 +1000,7 @@ def variables(facts):
     detail = detail.replace(f"={os.path.expanduser('~')}/", "=~/") or "none of the launcher's"
     if facts.environ.get("WAYLAND_DISPLAY") and sdl_driver(facts.environ)[1] != "x11":
         return ok(detail)
-    return warn(f"{detail}\nnot on Wayland: frame pacing is off")
+    return info(f"{detail}\nnot on Wayland, which the frame pacing of the patched lazer needs")
 
 
 # The patched osu-framework asks for a 0.5 ms slice for the game threads and BASS's threads.

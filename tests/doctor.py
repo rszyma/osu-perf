@@ -317,7 +317,7 @@ class DoctorTest(unittest.TestCase):
         result = self.check(OSU, "osu Variables", "ok", "OSU_FRAMEWORK_MAXIMUM_FPS=450 ALSAFORCE_RATE=48000")
         self.assertNotIn("WAYLAND_DISPLAY", result["detail"])
         x11 = {f"{PID}/environ": "WAYLAND_DISPLAY=wayland-1\0SDL_VIDEODRIVER=x11\0"}
-        self.check({**OSU, **x11}, "osu Variables", "warn", "not on Wayland")
+        self.check({**OSU, **x11}, "osu Variables", "info", "not on Wayland")
         self.check({**OSU, f"{PID}/environ": ""}, "osu Variables", "info", "another user")
 
     def test_threads(self):
