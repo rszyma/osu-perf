@@ -2,6 +2,7 @@
 
 The launcher starts osu!lazer with sooner hit sounds and less input lag on Linux.
 It works with the official lazer, or builds one with experimental patches, and you do not have to install it.
+
 [Back to the wiki](../README.md)
 
 You need Linux on a 64-bit Intel or AMD processor, but no gaming PC and no fast display.

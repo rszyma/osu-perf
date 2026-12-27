@@ -14,6 +14,7 @@ Pick the one that fits you:
 > The patched lazer submits no scores and gives no pp.
 
 You can try all of them without installing: start the [launcher](launcher.md) on your desktop, or in the patched compositor.
+
 [Back to the wiki](../README.md)
 
 ## Side by side

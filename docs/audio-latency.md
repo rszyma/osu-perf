@@ -4,6 +4,7 @@ Hit sounds in osu!lazer on Linux can come up to 20 ms sooner (estimate), and you
 
 By default, lazer plays through the sound server of the desktop ([PipeWire](https://pipewire.org/) on most distros), with a buffer of 20 ms.
 That buffer is most of the delay.
+
 [Back to the wiki](../README.md)
 
 ## Exclusive ALSA

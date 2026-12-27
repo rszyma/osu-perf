@@ -5,6 +5,7 @@ A home and office laptop from 2021 ran osu!lazer at **45 fps on a 45 Hz display*
 
 This needs the [patched lazer](patches.md), and works best with the [patched compositor](patched-niri.md) (the program that draws the desktop).
 You can try both without installing them.
+
 [Back to the wiki](../README.md)
 
 ## Why it works
