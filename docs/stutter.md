@@ -124,7 +124,9 @@ Examples that we found during this project:
 | gamemode | it can limit lazer to a few CPU cores | a setting: `pin_cores=no` |
 
 A computer that is too hot, or too slow for the game, also stutters.
-A low frame rate helps with both.
+Fewer frames are less work: on the test laptop, the GPU is busy about 4 % of the time at 45 fps, and about 84 % at 1000 fps.
+This is [calculated from the time per frame](low-frame-rate.md#a-big-win-for-laptops-and-other-mobile-devices), and we did not measure the heat yet.
+Without [frame pacing](low-frame-rate.md), fewer frames also mean more input lag.
 
 ## Frame pacing stutters more on a badly configured system
 
