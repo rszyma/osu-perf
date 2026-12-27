@@ -70,7 +70,7 @@ In single-threaded mode, updates wait for the drawing.
 
 - **Late frames are easier to see.**
   If something holds lazer up for a millisecond or two, a paced frame can miss its refresh.
-  Most causes [can be fixed](fixes.md#less-stutter).
+  Most causes [can be fixed](stutter.md).
 - **It needs Wayland, OpenGL and the patched lazer,** which has no scores and no pp.
 
 <a id="a-big-win-for-laptops-and-other-mobile-devices"></a>
@@ -110,7 +110,7 @@ Results from other hardware are welcome.
 <a id="the-measurement"></a>
 ## How it was measured
 
-On the laptop, 2026-12-26, plugged in, at high clocks, with the GPU [kept from sleeping](fixes.md#keep-the-gpu-awake).
+On the laptop, 2026-12-26, plugged in, at high clocks, with the GPU [kept awake](fixes.md#keep-the-gpu-awake).
 [The keyboard, the tablet or mouse, and the pixels of the display](latency.md#what-these-numbers-leave-out) are not included.
 
 | Session | Refreshes in maps | Late frames | Typical latency |

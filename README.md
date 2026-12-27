@@ -29,7 +29,7 @@ If you say that stable feels better than lazer, you're not crazy.
 
 Settings for the lazer that you already play, so your scores still count.
 
-- [What you can fix today](docs/fixes.md): input lag and stutter
+- [Fixes with a measured gain](docs/fixes.md): before and after, on real computers
 - [Audio latency](docs/audio-latency.md): hit sounds up to 20 ms sooner (estimate)
 
 ### Find out what causes your issues

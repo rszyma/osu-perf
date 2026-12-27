@@ -46,7 +46,7 @@ System
 | `tip` | check it yourself, the doctor cannot see it |
 
 Fix the warnings, run the doctor again, and play a map.
-[What you can fix today](fixes.md) explains the most common ones.
+For some of them, [the gain is measured](fixes.md).
 If it still stutters, go on with the [fixing tour](fixing-tour.md).
 
 ## Stable and osu-winello

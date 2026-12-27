@@ -5,13 +5,12 @@ On both ways, most of the time is waiting:
 
 - **To the screen, for the compositor,** the program that draws the desktop.
   On Hyprland, niri and Sway, a finished frame waits about 16 ms there at 60 Hz.
-  GNOME and KDE [are faster by themselves](fixes.md#which-compositors-draw-late).
+  [GNOME](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/1762) and [KDE](https://zamundaaa.github.io/wayland/2024/06/25/fixing-kwin-perf-on-old-hardware.html) are faster by themselves.
   **Recommended: the [patched niri](patched-niri.md),** with only 2 to 3 ms and a clean picture.
-  [Tearing](fixes.md#tearing) can be even faster (not measured), but you see a line across the picture.
 - **To the ears, for the sound buffer.**
   The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 
-If you only want less of it, see [what you can fix today](fixes.md).
+If you only want less of it, see the [fixes with a measured gain](fixes.md).
 
 [Back to the wiki](../README.md)
 
@@ -31,7 +30,7 @@ On a 60 Hz display (estimates, based on the measurement below):
 
 "Early" means right after a refresh, so your frame has to wait for the next one.
 "Late" means just before the refresh, and the 2 to 3 ms are for the [patched compositor](patched-niri.md).
-GNOME and KDE [also draw late](fixes.md#which-compositors-draw-late), but are not measured.
+GNOME and KDE also draw late, but are not measured.
 
 Both versions of lazer have about the same latency, but the patched one needs [only 60 fps](low-frame-rate.md) for it.
 
@@ -87,7 +86,7 @@ From the same session as the 5.25 ms, with 2,088 key presses and [exclusive ALSA
 - **The keyboard, the tablet and the mouse:** 0.5 ms on average at 1000 reports per second, and 4 ms at 125 (calculated).
 - **The way down the screen:** the display draws the picture from top to bottom.
   It reaches the middle about 8 ms later at 60 Hz, and 3 ms later at 180 Hz (calculated).
-  Only [tearing](fixes.md#tearing) skips that.
+  Only tearing (VSync off) skips that.
 - **The pixels of the display:** they need time to change.
 - **The sound chip and the headphones:** Bluetooth adds tens of milliseconds.
 

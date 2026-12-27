@@ -9,7 +9,7 @@ Only the [README](../README.md) groups them.
 | Group | Page | What belongs there |
 |---|---|---|
 | Start | [fixing-tour.md](fixing-tour.md) | the path through all fixes and tools, in three levels |
-| Improve | [fixes.md](fixes.md) | settings and their gain, causes of stutter |
+| Improve | [fixes.md](fixes.md) | only fixes that were measured before and after on a real computer |
 | Improve | [audio-latency.md](audio-latency.md) | exclusive ALSA, the buffer, crackling |
 | Research | [latency.md](latency.md) | the steps from the input to screen and sound, stable compared |
 | Research | [low-frame-rate.md](low-frame-rate.md) | frame pacing, integrated GPUs, tested hardware |
@@ -22,6 +22,8 @@ Only the [README](../README.md) groups them.
 
 ## Rules
 
+- **Only what somebody here measured, built or tried.**
+  General advice that anyone can get from an LLM or a web search does not belong here.
 - **A file name is the topic:** short, without numbers, dates or versions.
   The title of a page can change, the file name cannot.
 - **Links stay.**

@@ -11,8 +11,7 @@ Go step by step, and stop when the game feels good.
 This section works on any distro and for stable/winello.
 
 1. **[Run the doctor](stutter.md#run-the-doctor)** while the game is open, and fix what it warns about.
-2. **Go through [what you can fix today](fixes.md).**
-   It also has what the doctor cannot see, such as the frame limiter of lazer.
+2. **Look at the [fixes with a measured gain](fixes.md),** to see how much they brought on real computers.
 
 For stable/winello, the tour ends here.
 

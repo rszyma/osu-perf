@@ -23,7 +23,7 @@ The compositor is the program that draws the desktop.
 With **late compositing**, niri draws just before the refresh instead.
 That is about 15 ms less input lag at 60 Hz (estimate) than in niri without the patches.
 At 180 Hz, it is about 4 ms, calculated from when niri starts to draw: 1.15 to 1.3 ms before the refresh, measured on the test desktop PC.
-Some other compositors [draw late already](fixes.md#which-compositors-draw-late), so you gain less if you come from one of them.
+Some other compositors [draw late already](latency.md), so you gain less if you come from one of them.
 
 The patched niri also tells the patched lazer when each frame has to be ready.
 
