@@ -3,7 +3,38 @@
 This page helps you find out why osu!lazer ("lazer" below) stutters on Linux, reacts late or has sound problems.
 The tools are part of [osu-perf](../README.md), a research project about its latency and stutter.
 Most checks work with the official lazer, on any desktop, and many of them also with [stable/winello](#stable-and-osu-winello).
-[How to start it](getting-started.md)
+
+## Run the doctor
+
+The doctor checks your system and the running game, and changes nothing.
+Start the game first, so that the doctor can check it too.
+
+**On any Linux system, without installing anything.**
+It is one script that needs only Python 3.8 or later, which most distributions already have:
+
+```console
+curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf/main/doctor/doctor.py
+python3 doctor.py
+```
+
+**With [Nix](getting-started.md#1-install-nix),** you also get the live view and the traces, which the script alone does not have:
+
+```console
+nix run github:rszyma/osu-perf#doctor
+```
+
+Put arguments after `--`, for example `#doctor -- --live`.
+In a terminal with the launcher, the same command is `osu-perf doctor --live`.
+
+| Argument | What it does | Needs Nix |
+|---|---|---|
+| none | checks the settings of the system and the running game | no |
+| `--live` | shows the latency, the late frames, and their causes while you play. The first start compiles it, which takes a bigger download | yes |
+| `--watch-sound` | traces the sound card to find why the sound cut out (needs root) | yes |
+
+![The doctor, with its checks of the system and of lazer](../images/doctor.png)
+
+## What works with which setup
 
 With the [patched lazer and the patched compositor](compositor.md), you get some extra checks, because both report what they do in each frame:
 
@@ -49,33 +80,6 @@ The patched niri adds its own part, from when Linux got the press.
 If that happened in your last play, the launcher tells it next to "Buffer", with what to try.
 The live view cannot explain every stutter: some stay "unknown", and then the kernel traces of the doctor can help.
 
-| Command | What it does |
-|---|---|
-| `osu-perf doctor` | checks the settings of the system and the running game |
-| `osu-perf doctor --live` | shows the latency, the late frames, and their causes while you play |
-| `osu-perf doctor --watch-sound` | traces the sound card to find why the sound cut out (needs root) |
-
-Without an installation, this runs the doctor alone, which downloads much less than the launcher.
-Put arguments such as `--live` after `--`:
-
-```console
-nix run github:rszyma/osu-perf#doctor
-nix run github:rszyma/osu-perf#doctor -- --live
-```
-
-The first `--live` compiles the live view, which takes a bigger download.
-
-**No Nix?**
-The doctor also runs as a plain script, on any Linux distribution with Python.
-Only `--live` and `--watch-sound` need Nix:
-
-```console
-curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf/main/doctor/doctor.py
-python3 doctor.py
-```
-
-![The doctor, with its checks of the system and of lazer](../images/doctor.png)
-
 "Launch with live view" in the menu of the launcher starts lazer together with the live view.
 It keeps a recording of the last session, which you can open again or send to somebody who helps you.
 
@@ -88,15 +92,9 @@ It can also show a single frame, and which step made it late:
 ### Stable and osu-winello
 
 The doctor also finds stable while it runs in Wine, for example from [osu-winello](https://github.com/NelloKudo/osu-winello).
-Start the game first, and then the doctor:
-
-```console
-nix run github:rszyma/osu-perf#doctor
-```
-
 You get the checks of the system, and four of the running game: the CPU cores it may use, the GPU, the sound and gamemode.
 The doctor leaves out what is only about lazer.
-If both run, it checks lazer. For stable, add `-- --pid` and the number of its process.
+If both run, it checks lazer. For stable, add `--pid` and the number of its process.
 The live view does not work with stable.
 So far, this is only tested with a stand-in for the game, not with a real osu-winello.
 
