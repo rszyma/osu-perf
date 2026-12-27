@@ -1,15 +1,12 @@
 # What you can fix today
 
 These settings give osu!lazer ("lazer" below) on Linux less input lag, sooner hit sounds and less stutter.
-The game stays as it is, so your scores still count.
-This page is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer.
+Your scores still count. [Back to the wiki](../README.md)
 
-**Start with [the doctor](stutter.md#run-the-doctor).**
-It is a script that finds most of the problems below, and prints the fix for most of them.
+**Run [the doctor](stutter.md#run-the-doctor) first,** which finds most of these problems.
 Or jump to [input lag](#less-input-lag), [sound](#sooner-hit-sounds-without-crackling) or [stutter](#less-stutter).
 
-**For stable/winello:** these fixes should help there too, as they are outside of the game.
-The exceptions say "only lazer", and the [patches](#what-needs-a-patch) at the end were made for lazer.
+**For stable/winello,** all of this should help too, except what says "only lazer".
 The gains are measured only with lazer.
 
 A reboot undoes the `sudo` commands, except where they write a file: that stays until you remove it.
@@ -105,9 +102,6 @@ If the computer gets too hot, [frame pacing](low-frame-rate.md) in the patched l
 
 For stable, osu-winello has [its own patches](https://github.com/NelloKudo/osu-winello#features) for low sound latency.
 
-The doctor shows if a USB sound card is slowed down: it then runs at 12 Mbit/s, not 480.
-If it stays at 12 in every port, the card itself is that slow.
-
 If the sound still crackles, [try a bigger buffer](audio-latency.md).
 
 ### Turn off Wi-Fi power saving
@@ -127,8 +121,7 @@ sudo iw dev NAME set power_save off
 ```
 
 To keep it off with NetworkManager, write this file, and reboot.
-The `zz` sorts it last, so it should win over a file of your distro that turns power saving on.
-To undo it, delete the file and reboot:
+To undo it, delete the file:
 
 ```console
 printf '[connection]\nwifi.powersave=2\n' | sudo tee /etc/NetworkManager/conf.d/zz-wifi-powersave-off.conf
@@ -182,13 +175,10 @@ echo high | sudo tee /sys/class/drm/card*/device/power_dpm_force_performance_lev
 
 Afterwards, run the same command with `auto`, so that the driver picks the clocks again.
 
-**If the GPU still sleeps:** the AMD integrated GPU of the test laptop turned off between frames, also at `high`.
-Other AMD GPUs may do the same.
-At 45 Hz, each frame then took about 1.2 ms longer.
-At about 100 Hz or more, the GPU probably stays awake (estimate).
+**If the GPU still sleeps:** some AMD GPUs may turn off between frames, also at `high`.
+The one of the test laptop did, and each frame took about 1.2 ms longer at 45 Hz.
 
 The [live view](live-latency-breakdown.md) tells you when the GPU sleeps, and prints this command with the right `DEVICE`.
-It needs Nix, and works only with lazer.
 The command costs battery until you reboot, and with Secure Boot, Linux may refuse it:
 
 ```console

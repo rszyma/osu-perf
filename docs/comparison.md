@@ -15,7 +15,7 @@ How much is left to gain is not measured.
 > The patched lazer submits no scores and gives no pp.
 
 You can try all of them without installing: the [launcher](launcher.md) runs on your desktop, and [another command](compositor.md) starts it in the patched compositor.
-This page is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
+[Back to the wiki](../README.md)
 
 ## Side by side
 

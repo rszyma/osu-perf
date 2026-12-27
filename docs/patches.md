@@ -1,6 +1,6 @@
 # What each patch does
 
-These are the biggest causes of latency and stutter that [osu-perf](../README.md) has found so far in osu!lazer ("lazer" below) on Linux, and what it does against them.
+The biggest causes of latency and stutter in osu!lazer ("lazer" below) on Linux that [osu-perf](../README.md) has found so far, and the fixes:
 
 | Issue | Fix | Gain | Works with the official lazer (scores count) |
 |---|---|---|---|
@@ -13,8 +13,7 @@ These are the biggest causes of latency and stutter that [osu-perf](../README.md
 
 Only the freezes from memory cleanup are measured, on the test laptop and in an automated test.
 The other times are calculated or estimates.
-Do not add them up: some are for the picture, others for hits or sound.
-You can try all of these with the [launcher](launcher.md).
+You can try all fixes with the [launcher](launcher.md).
 
 ## Niri
 
@@ -52,7 +51,7 @@ Two problems in it cost frames or GPU time when lazer runs in fullscreen on an A
   The [patch](../nix/mesa-with-fix/egl-wayland-trim-buffers-by-time.patch) keeps them for longer, so fewer frames get dropped.
 - **Direct scanout fix:** with some integrated GPUs of Ryzen 7000 and 9000, the display cannot read the frames of lazer directly.
   The compositor then copies each one.
-  This was found in niri, which uses a new version of the buffer protocol that Mesa does not fully support yet.
+  This was found in niri.
   The [patch](../nix/mesa-with-fix/radeonsi-no-undisplayable-dcc-for-scanout.patch), together with a [second one](../nix/mesa-with-fix/egl-wayland-surface-feedback-dmabuf-v6.patch) by a Mesa contributor, removes that copy.
 
 **Try it:** turn on "Patched Mesa" in the launcher, which has both fixes.
@@ -92,10 +91,8 @@ Lazer runs on .NET, which freezes the game for about 1 ms each time it [cleans u
 That happened about 3 times per second in an automated test.
 On the test laptop, it often came right after a key press, so about every third hit was judged 1 ms late.
 
-More than 10 patches make less garbage.
-Another one lets .NET use a larger memory budget during a map (`DOTNET_GCgen0size`, which the build of the launcher sets to 256 MB).
+More than 10 patches make less garbage, and another one lets .NET use more memory before it cleans up.
 That leaves about one freeze in 8 minutes (calculated).
-On the laptop, the log then had none in the 20,615 game updates that it recorded during 457 s of maps (2026-12-26).
 
 **Code:** [less garbage from the mouse](https://github.com/rszyma/osu-framework/commit/fd5ded6fb), as one example, and [the larger budget during a map](https://github.com/rszyma/osu/commit/712a9afb9a)
 
@@ -140,9 +137,7 @@ The gains are estimates, compared with the official lazer at 1000 updates per se
 While the window is hidden, for example on another workspace, the patched lazer draws [one frame per second](https://github.com/rszyma/osu-framework/commit/d69bce4a7) instead of up to 60.
 That saves CPU and GPU work, and is on by default.
 
-It needs Wayland and a compositor that tells lazer that it is hidden, such as the patched niri or KDE.
-While you record the window, both let lazer draw as usual, so the recording misses no frames.
-For KDE, this is from its code and not tried.
+It works in the patched niri, and probably in KDE (from its code, not tried).
 
 ## Will these patches get into lazer and niri?
 
@@ -170,5 +165,3 @@ In their opinion, the gain is small in practice, the code is complex, frames cou
 - [osu-framework](https://github.com/rszyma/osu-framework/tree/perf-patches), the engine of lazer, which has most of the changes
 - [niri](https://github.com/rszyma/niri/tree/max-render-time%2Badaptive)
 - [Mesa](../nix/mesa-with-fix)
-
-[Where the latency comes from](latency.md) shows where these gains fit in.

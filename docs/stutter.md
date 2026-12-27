@@ -1,15 +1,12 @@
 # The doctor: find the cause of stutter, delay and crackling
 
-The doctor is a script that checks your Linux system for what can make osu!lazer ("lazer" below) stutter, react late or crackle.
-It suggests a fix for most problems that it finds, and changes nothing by itself.
-
-It works on any desktop, with the official lazer and with [stable/winello](#stable-and-osu-winello).
-It is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer.
+The doctor is a script that checks your Linux system for what makes osu!lazer ("lazer" below) stutter, react late or crackle.
+It suggests fixes, and changes nothing by itself.
+It works on any desktop, also for [stable/winello](#stable-and-osu-winello). [Back to the wiki](../README.md)
 
 ## Run the doctor
 
-Start lazer or stable first, and leave it open.
-Some settings only change while a game runs, and the doctor also checks which CPU cores, GPU and sound output the game uses.
+Start lazer or stable first, and leave it open, so that the doctor can check it too.
 
 **On any Linux system,** download the script and run it.
 It needs only Python 3.8 or later, which most distros already have:
@@ -25,7 +22,7 @@ python3 doctor.py
 nix run github:rszyma/osu-perf#doctor
 ```
 
-This version also has the [live view and the traces](#trace-what-is-left).
+This version also has the [live view and the traces](#live-view-and-traces).
 
 ## Read the result
 
@@ -46,26 +43,15 @@ System
 | `ok` | nothing |
 | `tip` | check it yourself, the doctor cannot see it |
 
-1. Fix the warnings.
-   [What you can fix today](fixes.md) explains the most common ones.
-   A command that writes to `/sys` lasts until the next reboot at most.
-2. Run the doctor again while the game is open, to see which warnings are gone.
-3. Play a map.
-   If it still stutters, go on with step 2 of the [fixing tour](fixing-tour.md).
+Fix the warnings, run the doctor again, and play a map.
+[What you can fix today](fixes.md) explains the most common ones.
+If it still stutters, go on with the [fixing tour](fixing-tour.md).
 
 ## Stable and osu-winello
 
-Start stable, then run the same command:
-
-```console
-python3 doctor.py
-```
-
-It checks the system, and the CPU cores, the GPU, the sound output and gamemode of the game.
-It skips what is only about lazer, and the live view does not work with stable.
-
-If lazer is open too, the doctor checks lazer, so close it first.
-Or add `--pid` with the process ID of stable, which `pgrep -x 'osu!.exe'` shows.
+Start stable, then run the same command.
+The doctor checks the system and how the game runs, and skips what is only about lazer.
+If lazer is open too, close it, as the doctor would check that one.
 
 This is not tested with a real osu-winello yet, only with a stand-in for the game.
 
@@ -81,34 +67,20 @@ The last row is only in the live view, which shows all checks when you press `d`
 
 ![The doctor page of the live view, with the checks of the system, of lazer and of the last session](../images/doctor.png)
 
-Two of these four need the [patched compositor](compositor.md): its timing, and direct scanout (the display reads the frames of lazer without an extra copy).
-The check for silence needs the patched lazer.
+## Live view and traces
 
-## Trace what is left
-
-If the settings are fine and lazer still stutters, these arguments show what happens while you play.
-They need the version from Nix, and `--live` also needs a 64-bit Intel or AMD processor:
-
-| Argument | What it shows | Root |
-|---|---|---|
-| `--live` | the [live view](live-latency-breakdown.md): latency, late frames and their causes | no |
-| `--watch-sound` | why the sound cut out | yes |
-| `--watch` | which frames reached the display late | yes |
-
-Put the argument after `--`:
+These show what happens while you play.
+They need the version from Nix, and the argument comes after `--`:
 
 ```console
 nix run github:rszyma/osu-perf#doctor -- --live
 ```
 
-Where the launcher is installed, `osu-perf doctor --live` does the same.
+| Argument | What it shows | Root |
+|---|---|---|
+| `--live` | the [live view](live-latency-breakdown.md): latency, late frames and their causes | no |
+| `--watch-sound` | why the sound cut out, only with [exclusive ALSA](audio-latency.md) | yes |
+| `--watch` | which frames reached the display late, marked with `MISS` | yes |
 
-- **The first start takes longer.**
-  `--live` downloads a compiler and builds the live view, which takes some minutes.
-  The two traces download up to 1.7 GiB.
-- **The traces run until you press Ctrl+C.**
-  They ask for your password with sudo, and print a summary every 10 seconds.
-- **`--watch-sound` needs [exclusive ALSA](audio-latency.md).**
-  It prints a line for each cut, for example that the audio thread waited for a CPU, and which program ran there.
-- **`--watch` is about the compositor,** the program that draws the desktop.
-  It marks each frame that missed its refresh with `MISS`.
+The first start takes longer: `--live` compiles for some minutes, and the traces download up to 1.7 GiB.
+The traces run until you press Ctrl+C.
