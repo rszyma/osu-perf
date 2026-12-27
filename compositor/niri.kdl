@@ -33,6 +33,11 @@ layout {
     }
 }
 
+// For outputs with on-demand VRR, which session.sh turns on where the display supports it.
+window-rule {
+    variable-refresh-rate "fullscreen-only"
+}
+
 debug {
     // Composite as late as the measured render times allow.
     max-render-time "adaptive"

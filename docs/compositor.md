@@ -69,6 +69,7 @@ You do not have to set anything up:
 
 - Each monitor runs at its preferred resolution, with the highest refresh rate for it.
 - With several monitors, lazer opens on the fastest one, and the others stay on.
+- VRR (FreeSync, G-Sync) is on while a game is fullscreen, if the display supports it.
 - Mouse acceleration, animations and gaps are off.
 - The keyboard layout is the one of your system.
 
@@ -129,7 +130,15 @@ debug {
 }
 ```
 
-If your display has VRR (FreeSync, G-Sync), turn it on, so that a late frame is shown at once and not a refresh later:
+**VRR (FreeSync, G-Sync) is highly recommended,** if your display supports it:
+
+- **It removes small stutters.**
+  Drawing this late plays with fire: if "adaptive" guesses wrong, or you set the headroom too low, a frame misses its refresh.
+  With VRR, the display waits a moment for it, and does not show the old one again.
+- **It lowers the input lag even more.**
+  Because a late frame costs so little, the patched niri draws even later.
+  KDE, GNOME and Sway do not use VRR for that (from their source code, December 2026).
+  At 180 Hz, that took a frame from 4.6 ms down to 3.9 ms, from the game update to the screen (patched lazer, measured on the test desktop PC).
 
 ```kdl
 output "DP-1" {

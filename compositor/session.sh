@@ -27,6 +27,13 @@ if ! grep -qsE '^[[:space:]]*output[[:space:]]' "$config"; then
     while IFS=$'\t' read -r name mode; do
       niri msg output "$name" mode "$mode" </dev/null || true
     done
+  # VRR only while a window is fullscreen, see niri.kdl: with it, a late frame comes a bit later,
+  # not a whole refresh.
+  niri msg --json outputs |
+    jq -r '.[] | select(.current_mode != null and .vrr_supported) | .name' |
+    while read -r name; do
+      niri msg output "$name" vrr on --on-demand </dev/null || true
+    done
 fi
 
 # New windows open on the focused output, at first the one that niri sorts first, so focus the
