@@ -47,7 +47,7 @@ let
 
   # Compiled, as Python cannot keep the compiled files in the store, and the launcher starts slower
   # without them.
-  launcherCode = runCommand "osu-perf-launcher" { nativeBuildInputs = [ python3Minimal ]; } ''
+  launcherCode = runCommand "osu-perf-code" { nativeBuildInputs = [ python3Minimal ]; } ''
     mkdir $out
     cp ${../launcher}/*.py $out
     python3 -m compileall -q --invalidation-mode unchecked-hash $out

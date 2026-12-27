@@ -70,7 +70,7 @@ It shows what adds to your latency, and changes nothing.
 ### 1. On your desktop
 
 ```console
-nix run github:rszyma/osu-perf-launcher
+nix run github:rszyma/osu-perf
 ```
 
 In the menu, pick an osu!.
@@ -84,7 +84,7 @@ For faster hit sounds, open "Sound" there, and pick your sound card.
 Press Ctrl+Alt+F2, log in, and run:
 
 ```console
-nix run github:rszyma/osu-perf-launcher#tty
+nix run github:rszyma/osu-perf#tty
 ```
 
 It starts the same launcher in the [patched compositor](docs/compositor.md), next to your desktop.

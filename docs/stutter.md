@@ -59,8 +59,8 @@ Without an installation, this runs the doctor alone, which downloads much less t
 Put arguments such as `--live` after `--`:
 
 ```console
-nix run github:rszyma/osu-perf-launcher#doctor
-nix run github:rszyma/osu-perf-launcher#doctor -- --live
+nix run github:rszyma/osu-perf#doctor
+nix run github:rszyma/osu-perf#doctor -- --live
 ```
 
 The first `--live` compiles the live view, which takes a bigger download.
@@ -70,7 +70,7 @@ The doctor also runs as a plain script, on any Linux distribution with Python.
 Only `--live` and `--watch-sound` need Nix:
 
 ```console
-curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf-launcher/main/doctor/doctor.py
+curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf/main/doctor/doctor.py
 python3 doctor.py
 ```
 

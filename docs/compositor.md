@@ -33,7 +33,7 @@ You need Nix, which downloads and runs it.
    The first start takes some minutes:
 
    ```console
-   nix run github:rszyma/osu-perf-launcher#tty
+   nix run github:rszyma/osu-perf#tty
    ```
 
    The `#tty` at the end starts the launcher in the patched compositor.

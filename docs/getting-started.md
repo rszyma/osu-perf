@@ -27,7 +27,7 @@ echo "extra-experimental-features = nix-command flakes" >> ~/.config/nix/nix.con
 ## 2. Start the launcher
 
 ```console
-nix run github:rszyma/osu-perf-launcher
+nix run github:rszyma/osu-perf
 ```
 
 This does not install anything.
