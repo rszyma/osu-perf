@@ -1,26 +1,50 @@
 # Four ways to play, compared
 
 You can play the official or the patched osu!lazer ("lazer" below), on your desktop or in the [patched compositor](compositor.md) (the program that draws the desktop).
-[One launcher](launcher.md) starts all four.
+Pick the one that fits you:
+
+- **Low input lag with scores:** the official lazer in the patched compositor.
+- **Low input lag at a low frame rate:** the patched lazer in the patched compositor.
+- **A computer that is too slow for 1000 fps:** the patched lazer, on your desktop or in the patched compositor.
+- **No change to your setup:** the official lazer on your desktop.
+
+**On GNOME and KDE,** the patched compositor gains you less, because they already draw late by themselves.
+How much is left to gain is not measured.
+
+> [!WARNING]
+> The patched lazer submits no scores and gives no pp.
+
+You can try all of them without installing: the [launcher](launcher.md) runs on your desktop, and [another command](compositor.md) starts it in the patched compositor.
 This page is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
 
-| | Official lazer | Official lazer + patched compositor | Patched lazer | Patched lazer + patched compositor |
+## Side by side
+
+These numbers are for a 60 Hz display.
+The desktop here is one that draws right after each refresh, such as Hyprland or niri without the patches.
+
+| | Input lag (estimate) | Frame rate it needs | GPU load (calculated) | Scores and pp |
 |---|---|---|---|---|
-| Scores and pp | ✔ | ✔ | ✖ | ✖ |
-| **Input lag at 60 Hz**\*, if your desktop draws right after a refresh (Hyprland, niri) | about 21 ms | about 6 ms | about 20 ms | **about 5 ms** |
-| **Input lag at 60 Hz**\* on GNOME and KDE, which [draw late](fixes.md#which-compositors-draw-late) | less than 21 ms, not measured | about 6 ms | less than 20 ms, not measured | **about 5 ms** |
-| Frame rate it needs for that | 1000 fps | 1000 fps | **only 60 fps** | **only 60 fps** |
-| GPU busy at that frame rate, on a laptop (calculated) | 84 % | 84 % | **5 %** | **5 %** |
-| Hit sounds, with exclusive ALSA | up to 20 ms sooner | up to 20 ms sooner | up to 20 ms sooner | up to 20 ms sooner |
-| **Pick it if** | you want to keep your setup, and only find problems | you want the lowest input lag with scores | your laptop is too slow for 1000 fps | you want the lowest input lag of all |
+| Official lazer, on such a desktop | about 20 ms | 1000 fps | about 90 % | ✔ |
+| Official lazer, patched compositor | 5 to 6 ms | 1000 fps | about 90 % | ✔ |
+| Patched lazer, on such a desktop | about 20 ms | 60 fps | about 5 % | ✖ |
+| Patched lazer, patched compositor | 5 to 6 ms | 60 fps | about 5 % | ✖ |
 
-\* From the key press to the screen, without the keyboard and the display itself.
-These are estimates, put together from [the steps](latency.md#from-the-key-press-to-the-screen).
-If your computer cannot reach 1000 fps, the official lazer has more input lag than shown here.
+The compositor makes the largest difference in input lag.
+The patched lazer gets about the same input lag with far fewer frames, because it draws [each one just in time](low-frame-rate.md).
 
-In the official lazer, more fps means less input lag.
-It draws frames without knowing when the display needs one, so only a very high frame rate makes sure that a fresh one is ready.
-At 1000 fps on a 60 Hz display, you never see 940 of the 1000 frames.
-The patched lazer draws only the 60 that you see, each one just before the display needs it.
-So they are about as fresh as at 1000 fps.
-[How it works](low-frame-rate.md)
+[Sooner hit sounds](audio-latency.md) are possible with all four.
+
+## What the numbers depend on
+
+- **Your frame rate.**
+  If the official lazer does not reach 1000 fps, it has more input lag than in the table.
+- **Your GPU.**
+  The integrated one of [the test laptop](low-frame-rate.md#tested-hardware) needs 0.90 ms per frame.
+  So 1000 frames would keep it busy for 900 ms of each second.
+- **Wayland and OpenGL.**
+  The patched lazer needs both to reach this input lag at 60 fps.
+  OpenGL is the default of lazer on Linux.
+
+The input lag is the time from the key press to the screen, without the keyboard and the display itself.
+It is the sum of [the single steps](latency.md#from-the-key-press-to-the-screen), rounded.
+These estimates are not exact enough to show a difference between the official and the patched lazer.

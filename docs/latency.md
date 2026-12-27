@@ -1,38 +1,50 @@
 # Where the latency comes from
 
-This page follows a key press in osu!lazer ("lazer" below) on Linux, until you see it on the screen and hear it.
-It is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer.
+A key press in osu!lazer ("lazer" below) goes two ways: to your screen and to your ears.
+On both, most of the time is spent waiting, not computing:
 
-## In short
+- **To the screen, the largest wait is often for the compositor,** the program that draws the desktop.
+  It can hold a finished picture for almost a full refresh, about 16 ms at 60 Hz.
+- **To the ears, it is the sound buffer.**
+  The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 
-- **On the screen, the compositor often adds the most** (the program that draws the desktop).
-  If it draws right after a refresh, the finished picture waits almost a full refresh: about 16 ms at 60 Hz.
-- **In the sound, it is the buffer.**
-  The default of lazer is 20 ms, and [2 to 4 ms is possible](audio-latency.md).
-- **Hits do not wait for the screen.**
-  Lazer judges a key press in its next game update, also if the picture comes late.
-- **A faster GPU saves little.**
-  When a frame starts matters more than how fast it is drawn.
+Lazer itself needs 2.55 ms for a frame on the test laptop, and only 0.9 ms of that is the GPU.
+So a faster graphics card would save little there.
 
-[What you can do about it](fixes.md)
+This page is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
+If you only want less of it, go to [what you can fix today](fixes.md).
 
 ## From the key press to the screen
 
-These are the steps, with what they cost on a 60 Hz display:
+First, the key press waits for the next game update, in which lazer reads your input and moves everything.
+Then lazer draws the frame.
+Last, the compositor picks the frame up and hands it to the display, which shows it at its next refresh.
 
-| Step | Official lazer, at 1000 fps | [Patched lazer](patches.md), at 60 fps | Source |
-|---|---|---|---|
-| The key press waits for the next game update | 0.5 ms on average | only if an update is running | estimate |
-| Lazer updates, draws, and the GPU finishes the frame | 2 to 3 ms | 2 to 3 ms | estimate, the laptop below needed 2.55 ms |
-| The frame waits for the compositor, and then for the screen | 17 ms, if the compositor draws right after a refresh | 2 ms with the [patched compositor](compositor.md) | estimate, measured at 45 Hz below |
+On a 60 Hz display, the last step makes the difference:
 
-The compositor makes the same difference for both: with the patched one, the official lazer also gets to about 2 ms in the last step.
-[GNOME and KDE](fixes.md#which-compositors-draw-late) draw late by themselves, so they are somewhere in between.
-We did not measure lazer there.
+| Step | Official lazer, 1000 fps | [Patched lazer](patches.md), 60 fps |
+|---|---|---|
+| Wait for the game update | 0.5 ms | almost none |
+| Update and draw the frame | 2 to 3 ms | 2 to 3 ms |
+| **Compositor and screen,** if the compositor draws early | **about 16 ms** | **about 16 ms** |
+| **Compositor and screen,** if it draws late | **2 to 3 ms** | **2 to 3 ms** |
+| **Total,** if it draws early | **about 20 ms** | **about 20 ms** |
+| **Total,** if it draws late | **5 to 6 ms** | **5 to 6 ms** |
+
+These are estimates for the typical case, based on the measurement below.
+
+"Early" means right after a refresh.
+A frame that is finished a moment later has missed its turn, so the screen shows an older one.
+"Late" means just before the refresh, so the newest frame still gets in.
+The 2 to 3 ms are for the [patched compositor](compositor.md).
+GNOME and KDE [also draw late by themselves](fixes.md#which-compositors-draw-late), so they should be somewhere in between, but lazer is not measured there.
+
+So both versions of lazer have about the same latency.
+The difference is that the patched one needs only 60 fps for it, because of [frame pacing](low-frame-rate.md).
 
 ### Measured: 5.25 ms at 45 Hz
 
-The patched lazer in the patched compositor, on a [laptop from 2021](low-frame-rate.md#tested-hardware) (2026-12-26, 20,630 refreshes in maps):
+This is the patched lazer in the patched compositor, on a laptop from 2021:
 
 | Step | Typical | Slowest 1 % |
 |---|---|---|
@@ -45,61 +57,82 @@ The patched lazer in the patched compositor, on a [laptop from 2021](low-frame-r
 | the compositor draws the desktop | 0.29 ms | 0.52 ms |
 | the picture waits for the refresh | 1.74 ms | 2.03 ms |
 
-On the same laptop, but with a compositor that draws right after the refresh, the official lazer needed **24 ms** only from the finished frame to the screen (2.5 minutes on battery, 360 fps).
-22 ms of that was waiting for the next refresh, which takes 22.2 ms at 45 Hz.
-The two sessions differ in more than the compositor, so do not take the difference as an exact gain.
+The slowest 1 % are counted for each step alone, so that column does not add up.
+They leave out the first 2 seconds after each start of a map or break, which are slower.
 
-You can see these steps for your own computer in the [live latency breakdown](live-latency-breakdown.md).
+Even here, the longest step is a wait.
+The last three steps, from the finished frame to the screen, take 2.7 ms together.
+
+With a compositor that draws early, the same part took 24 ms on this laptop.
+22 ms of that was only the wait for the next refresh, because one refresh takes 22.2 ms at 45 Hz.
+
+Conditions:
+
+- **5.25 ms:** 2026-12-26, 20,630 refreshes in maps, plugged in, on the [test laptop](low-frame-rate.md#tested-hardware).
+- **24 ms:** the same day, 2.5 minutes with the official lazer at 360 fps, on battery.
+  The two sessions differ in more than the compositor, so the difference is not an exact gain.
+
+The [live view](live-latency-breakdown.md) shows these steps for your own computer.
 
 ## From the key press to the sound
 
-Hit sounds do not wait for a picture.
-Measured on the same laptop, with the patched lazer, the patched compositor and exclusive ALSA with a buffer of 2.2 ms (2026-12-26, 2,088 key presses):
+A hit sound does not wait for a picture, so the screen and its refresh rate do not matter here.
+The sound buffer does.
+Even with a very small one of 2.2 ms, it is two thirds of the way:
 
 | Step | Typical | Slowest 1 % |
 |---|---|---|
 | **From the key press to the sound card** | **2.71 ms** | **3.66 ms** |
-| Linux and the compositor hand the key press to lazer | 0.32 ms | 0.73 ms |
+| Linux and the compositor pass the key press to lazer | 0.32 ms | 0.73 ms |
 | it waits for the next game update | 0.12 ms | 0.82 ms |
 | lazer judges the hit | 0.38 ms | 0.88 ms |
 | the audio thread starts the sound | 0.08 ms | 0.17 ms |
-| the sound waits in the buffer of the sound card (calculated) | 1.81 ms | 2.18 ms |
+| **the sound waits in the buffer** (calculated) | **1.81 ms** | **2.18 ms** |
 
-So even with such a small buffer, the buffer is two thirds of the way.
-By default, lazer plays through the sound server of the desktop, with a buffer of 20 ms.
+All the other steps together take only 0.9 ms.
+So with the default buffer of 20 ms, almost the whole delay is the buffer.
+[Audio latency](audio-latency.md) shows how to make the buffer smaller.
+
+Conditions: the same session as the 5.25 ms above, with 2,088 key presses and exclusive ALSA (lazer plays straight to the sound card).
+The slowest 1 % are counted for each step alone here too.
+
+## What less latency does not change
+
+**A late picture does not make your hits late.**
+Lazer judges a key press in its next game update, and does not wait for the screen.
+But if you react to what you see, you react later.
+
+**The offset that lazer suggests is not a measurement of latency.**
+It is the average of how early or late you hit, so your habits are in it too.
+After a big change of the latency, your old offset can be wrong.
 
 ## What these numbers leave out
 
 - **The keyboard and the mouse.**
-  One that reports 1000 times per second adds 0.5 ms on average, and one with 125 adds 4 ms (calculated).
+  At 1000 reports per second, they add 0.5 ms on average, and at 125 they add 4 ms (calculated).
   How far a key moves until it counts adds more.
-- **The display.** Its pixels need time to change.
+- **The display.**
+  Its pixels need time to change.
 - **The sound chip and the headphones.**
   With wires, that is little.
   Bluetooth adds tens of milliseconds.
 
-One test had the whole way, from the click of a mouse to the hit sound, recorded with a microphone (March 2026, exclusive ALSA with periods of 64 frames).
-It took about 9 ms at 44.1 kHz, and about 7 ms at 192 kHz.
-Its raw data is not kept.
-
-## What less latency does not change
-
-- **Hits are not judged by the picture.**
-  So a slow display or compositor does not make your hits late by itself.
-  But if you react to what you see, you react later.
-- **The offset that lazer suggests is no measurement of latency.**
-  It is the average of how early or late you hit, so it also has your habit in it.
-  After a big change of the latency, your old offset can be wrong.
+One test covered the whole way to the sound: a microphone recorded the click of a mouse and the hit sound after it.
+That took about 9 ms at 44.1 kHz, and about 7 ms at 192 kHz.
+It is from March 2026, with exclusive ALSA and periods of 64 frames, and its raw data is not kept.
 
 ## Lazer and stable
 
-We did not measure the latency of stable yet.
-What is known to differ:
+The latency of osu!stable ("stable") is not measured yet, so this page cannot say which one is faster.
+These differences are known:
 
 | | Stable | Lazer |
 |---|---|---|
-| On Linux | runs in Wine. osu-winello has a [patched Wine for low sound latency](https://github.com/NelloKudo/osu-winello#features) | runs natively |
-| Offset | osu-winello [recommends a global offset of its own](https://github.com/NelloKudo/osu-winello#installing-osu), because of Wine | [15 ms are built in on Windows, and none on Linux](https://github.com/ppy/osu/blob/master/osu.Game/Beatmaps/FramedBeatmapClock.cs). So an offset from Windows does not fit |
-| Rules for hits, such as slider starts and note lock | the original ones | different, unless you play with the [Classic mod](https://osu.ppy.sh/wiki/en/Gameplay/Game_modifier/Classic) |
+| On Linux | runs in Wine | runs natively |
+| Built-in offset | [osu-winello recommends its own](https://github.com/NelloKudo/osu-winello#installing-osu) | [15 ms on Windows, none on Linux](https://github.com/ppy/osu/blob/master/osu.Game/Beatmaps/FramedBeatmapClock.cs) |
+| Slider starts, note lock | original rules | different, except with the [Classic mod](https://osu.ppy.sh/wiki/en/Gameplay/Game_modifier/Classic) |
 
-Two of the patches bring lazer closer to stable: [Mouse before keys and Current song time](patches.md#lazer).
+So an offset from lazer on Windows does not fit lazer on Linux.
+For the sound of stable, osu-winello has a [patched Wine with low latency](https://github.com/NelloKudo/osu-winello#features).
+
+Two of the patches bring lazer closer to stable: ["Mouse before keys" and "Current song time"](patches.md#lazer).

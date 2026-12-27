@@ -1,87 +1,148 @@
 # Live latency breakdown
 
-The live view shows where each millisecond goes while you play osu!lazer ("lazer" below) on Linux, and what made a frame late.
-It is a tool of [osu-perf](../README.md), a wiki about latency and stutter in lazer.
-It is for deep debugging: run the [doctor](stutter.md) first, which finds most problems faster.
-It does not work with stable.
+The live view records while you play osu!lazer ("lazer" below) on Linux, and shows which frames came late and which step made them late.
+It also shows how long your input takes to the screen, and when the sound cut out.
 
-![The live view after a session, with the latency, the late frames and their causes](../images/live.png)
+It is an advanced tool of [osu-perf](../README.md), so run the [doctor](stutter.md) first, which is quicker and suggests fixes.
+The live view does not work with stable.
 
 ## Start it
 
-- **With the launcher:** "Launch with live view" in the [menu](launcher.md) starts lazer together with the live view.
-- **Next to a running lazer:** `nix run github:rszyma/osu-perf#doctor -- --live`, or `osu-perf doctor --live` where the launcher is installed.
-  For the patched lazer, turn on "Frame log" in the launcher first.
+You need [Nix](launcher.md#1-install-nix).
 
-Play a map, then go back to the terminal: the live view records while the game has the focus.
-It keeps a recording of the last session, which you can open again or send to somebody who helps you.
+- **With the launcher:** pick "Launch with live view" in the [menu](launcher.md).
+- **For a lazer that already runs:** `nix run github:rszyma/osu-perf#doctor -- --live`.
+  For the patched lazer, turn on "Frame log" in the launcher before you start the game.
 
-## What it can show
+Play a map, then go back to the terminal.
+It records only while the game has the focus.
 
-It starts on any desktop.
-How much it knows depends on who tells it about the frames:
+How much you see [depends on your lazer and your desktop](#what-it-shows-on-your-setup).
+The example below has everything: the patched lazer in the [patched compositor](compositor.md) (niri, the program that draws the desktop).
 
-| | Official lazer | Patched lazer |
-|---|---|---|
-| Patched compositor (niri) | the latency from the finished frame to the screen, late frames, sound | everything |
-| Other Wayland desktops, such as KDE and GNOME | sound, clocks and temperatures, no latency | the latency, late frames and their causes, sound. What the desktop does with a frame is one step |
-| X11 | sound, clocks and temperatures, no latency | the same as the official lazer |
+## Example: from a stutter to its cause
 
-- The [patched compositor](compositor.md) reports when each frame reached the screen.
-- The [patched lazer](patches.md#lazer) reports its own steps, such as the game update, the drawing and the GPU.
-  On other Wayland desktops, it needs frame pacing for this, and the desktop has to tell when it shows a frame ([`wp_presentation`](https://wayland.app/protocols/presentation-time)).
-  We did not test it on KDE and GNOME yet.
+The pictures are from an older version: "composited" is now "scanout", "no sound" is now a part of "audio buffer", and "osu! load" is gone.
 
-## How to read the chart
+### 1. Look at the whole session
 
-At first, the chart shows the whole session, and each column is a few seconds.
+![The live view after a session, with the latency, the late frames and their causes](../images/live.png)
 
-| Row | What it shows |
-|---|---|
-| Latency | how long the frames took from the game update to the screen. The thin line goes from the fastest to the slowest frame, and half of the frames are in the thick part. Lower is better, and a short line means even frames |
-| stutter | a number where a frame came late: for how many refreshes the longest one stayed on the screen. No number means no stutter |
-| cause | the first letter of the cause. The list below the chart has the names |
-| scanout | ◆ if the compositor had to draw a frame again (bad), · if the display read the frames of lazer directly (good). The row is only there if it happened |
-| audio buffer | how full the buffer of the sound card stayed. A low bar is bad, and an `x` means that it ran empty and the sound cut out (an "xrun") |
+The top line has the result: "mostly smooth", 26 late frames in 6 minutes.
+In the chart, each column is 5 seconds, and a number in the row "stutter" means that a frame came late there.
 
-**Gray** is outside of maps, such as menus and loading.
-It does not count, as stutter there does not matter for your play.
+The list "Stutter" below the chart sorts the late frames by cause.
+Here, 62 % were "Just too late": lazer finished them up to 2 ms later than planned, and they missed the refresh.
+For 10 of these 16 frames, the reason is that the CPU took longer.
 
-Below the chart are the late frames with their causes, for example that the CPU was too slow or another program used it, and the typical way of the picture and of the sound.
+### 2. Open one late frame
 
-### Zoom in on a stutter
-
-| Key | What it does |
-|---|---|
-| `n` | goes to the next stutter |
-| `+` and `-` | zoom, from the whole session to single frames |
-| `Enter` | goes to single frames, `Esc` goes back |
-| `←` and `→` | move to the column before or after |
-| `s` | goes to the next key press with a hit sound |
-| `Tab` | shows each step of the frames and of the sound |
-| `d` | opens the doctor |
-| `?` | shows all keys |
-
-With a frame selected, you see each of its steps, and which one was longer than usual:
+Press `n` to go to the next stutter, and `Enter` to see its single frames:
 
 ![One late frame, with the time of each step](../images/frame.png)
 
-With the patched lazer, it also says why a step was slow:
+Now each column is one refresh, and the steps below belong to the frame with the ▼.
+Compare "this frame" with "typical", and look for the red numbers.
+The game update took 14.15 ms, not 0.81, and the CPU needed 17.32 ms to prepare the picture, not 0.99.
+The GPU needed only 1.41 ms, so a faster graphics card would not have helped this frame.
 
-- something else used the CPU, and the game had to wait
-- .NET paused the game to clean up its memory
-- a thread of the game slept, for example to wait for a driver
+### 3. Find out why
 
-Some stutters stay "unknown".
-Then the [kernel traces of the doctor](stutter.md#run-the-doctor) can help.
+Go back to the list "Stutter" with `Esc`.
+Next to a cause, it can name the reason, such as a CPU governor that clocks the CPU up slowly.
+If there is a known fix, a line with 💡 shows it, for one cause at a time.
+
+This session has no such line, but the most common reason was that the CPU took longer.
+So press `d` for the doctor, fix its warnings about CPU clocks, play the same map again, and compare the number of late frames.
+Leave out the first 2 seconds of a map, like the frame above: the game still loads things there, and the live view counts them apart.
+
+## The causes
+
+The row "cause" has the first letter of each cause:
+
+| Cause | What happened | What to do |
+|---|---|---|
+| **C**PU too slow | an update or the drawing took too long | press `d`, fix warnings about CPU clocks and heat |
+| **G**PU too slow | the GPU took too long | press `d`, fix warnings about GPU clocks and heat |
+| **W**aited for CPU | something else used the CPU | close the program that it names, or press `d` if it is a driver |
+| **M**emory cleanup | .NET paused the game to clean up its memory | no known fix |
+| **B**locked | a thread of the game slept | no known fix |
+| **F**reeze | no new frame for several refreshes | no known fix, but it can name the slow step |
+| **J**ust too late | the frame was finished, but missed the refresh | press `d`, fix warnings that fit the reason next to it |
+| **N**iri too slow | the frame was ready, but the compositor was late | press `d`, fix warnings about clocks |
+| **D**isplay late | the compositor was in time, but the screen was not | press `d`, then run the trace |
+| **S**low game | no new frame in time | the patched lazer shows which step |
+| **U**nknown | no step was slow | run the trace |
+
+The trace is [`--watch` of the doctor](stutter.md#trace-what-is-left), and the most common fixes are in [what you can fix today](fixes.md#less-stutter).
+
+## The rows of the chart
+
+| Row | What it shows | Good |
+|---|---|---|
+| Latency | from the game update to the screen | low and short lines |
+| stutter | how many refreshes the longest frame stayed | no number |
+| scanout | `·` direct, `◆` composited | `·`, or no row at all |
+| audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |
+
+- **Latency:** the thin line goes from the fastest to the slowest frame, and half of the frames are in the thick part.
+- **Scanout:** with direct scanout, the display reads the frames of lazer without an extra copy.
+  "Composited" means that the compositor had to draw the frame again.
+- **Gray** is outside of maps, such as menus and loading.
+  Late frames there do not count, but the audio buffer does.
+
+## The keys
+
+| Key | What it does |
+|---|---|
+| `←` and `→` | the column or frame before or after |
+| `↑` and `↓` | a faster or slower frame of the same column |
+| `n` and `N` | the next or previous stutter |
+| `+` and `-` | zoom, from the whole session to single frames |
+| `Enter` | single frames |
+| `Esc` | one level back |
+| `s` and `S` | the next or previous key press with a hit sound |
+| `Tab` | all steps of the picture and the sound, for the whole session |
+| `d` | the doctor |
+| `?` | all keys |
+| `Ctrl+Q` | quit |
 
 ## The sound
 
-With any lazer, the live view shows how much sound was left in the buffer of the sound card, and marks each time that the sound cut out.
-With exclusive ALSA, it also shows how long a sound waits for the sound card.
+An `x` in the row "audio buffer" means that the buffer ran empty and the sound cut out (an "xrun"), which you hear as a crackle.
+This works with any lazer, and the audio page tells [what to do about it](audio-latency.md#if-it-crackles).
 
-With the patched lazer and frame pacing on Wayland, it covers the whole way of a key press: until lazer judges the hit, and until its sound reaches the sound card.
-The patched niri adds its own part, from when Linux got the press.
-[An example with numbers](latency.md#from-the-key-press-to-the-sound)
+With exclusive ALSA, the live view also calculates how long a hit sound waits for the sound card.
+Through the sound server of the desktop, this is not known.
 
-If the sound cut out in your last play, the launcher tells it next to "Buffer", with what to try.
+The patched lazer adds the steps before that, from the key press until lazer judges the hit and starts the sound.
+On the test laptop, [the whole way took 2.7 ms](latency.md#from-the-key-press-to-the-sound).
+
+## What it shows on your setup
+
+The sound, the clocks and the temperatures work everywhere.
+The rest depends on who reports the frames:
+
+| Desktop | Official lazer | Patched lazer |
+|---|---|---|
+| Patched compositor (niri) | late frames, latency from the finished frame to the screen | everything |
+| Other Wayland desktops | no frames | late frames, causes, latency |
+| X11 | no frames | no frames |
+
+- **The patched compositor** reports when each frame reached the screen.
+  With the official lazer, menus count too, because it does not tell when you are in a map.
+- **The [patched lazer](patches.md#lazer)** reports its own steps, and needs frame pacing for that.
+- **On other Wayland desktops,** you see only one step after the GPU, "waits until shown".
+  The desktop has to tell when it shows a frame ([`wp_presentation`](https://wayland.app/protocols/presentation-time)).
+  This is not tested on a real KDE or GNOME yet.
+
+## Look at a session again
+
+The launcher keeps the last session in `~/.cache/osu-perf/last-session.jsonl`, until you play the next one with the live view.
+Copy the file to keep it or to send it to a helper, and open it with:
+
+```console
+nix run github:rszyma/osu-perf#doctor -- --live ~/.cache/osu-perf/last-session.jsonl
+```
+
+Without the launcher, add `--record FILE` when you start the live view.

@@ -8,17 +8,17 @@ Only the [README](../README.md) groups them.
 
 | Group | Page | What belongs there |
 |---|---|---|
-| Start | [fixing-tour.md](fixing-tour.md) | the steps against input lag, late sound and stutter, in three levels |
-| Improve | [fixes.md](fixes.md) | what helps without the patches, against input lag, late sound and stutter |
-| Improve | [audio-latency.md](audio-latency.md) | how to get hit sounds sooner, with exclusive ALSA and the size of the buffer |
-| Find the cause | [stutter.md](stutter.md) | how to find the cause with the doctor |
-| Find the cause | [live-latency-breakdown.md](live-latency-breakdown.md) | what the live view shows, and how to read its chart |
-| Research | [latency.md](latency.md) | where the latency comes from, from the key press to the screen and to the sound, and what differs in stable |
-| Research | [low-frame-rate.md](low-frame-rate.md) | frame pacing and its measurements |
-| Research | [patches.md](patches.md) | what each patch does, for lazer, niri and Mesa |
-| Try | [launcher.md](launcher.md) | from installing Nix to playing |
-| Try | [compositor.md](compositor.md) | the patched compositor (niri) |
-| Try | [comparison.md](comparison.md) | the official and the patched lazer, on the desktop and in the patched compositor, compared |
+| Start | [fixing-tour.md](fixing-tour.md) | the path through all fixes and tools, in three levels |
+| Improve | [fixes.md](fixes.md) | settings and their gain, causes of stutter |
+| Improve | [audio-latency.md](audio-latency.md) | exclusive ALSA, the buffer, crackling |
+| Research | [latency.md](latency.md) | the steps from the key press to screen and sound, stable compared |
+| Research | [low-frame-rate.md](low-frame-rate.md) | frame pacing, integrated GPUs, tested hardware |
+| Research | [patches.md](patches.md) | each patch for lazer, niri and Mesa, upstream |
+| Find the cause | [stutter.md](stutter.md) | running the doctor, what it checks, stable/winello |
+| Find the cause | [live-latency-breakdown.md](live-latency-breakdown.md) | the live view and its chart |
+| Try | [launcher.md](launcher.md) | Nix, the menu, removing everything |
+| Try | [compositor.md](compositor.md) | the `#tty` steps, shortcuts, settings, drivers |
+| Try | [comparison.md](comparison.md) | the four ways to play, side by side |
 
 ## Rules
 
@@ -30,9 +30,14 @@ Only the [README](../README.md) groups them.
   If a heading changes, its old link stays, with `<a id="old-name"></a>` above it.
 - **Each page works on its own.**
   It starts with a sentence about its topic and a link to the README, as many readers come from a search.
+- **The answer comes first:** what the reader gets or has to do.
+  Then come the details, and at the end the proof, with its test conditions and date.
 - **Each number says where it comes from:** a measurement, a link, or the word "estimate".
   The same goes for each "this helps".
 - **Say "lazer" or "stable",** not only "osu!".
   Stable on Linux is "stable/winello".
-- **Tell each thing once,** and link to it from the other pages.
+- **Tell each thing once,** on the page of its topic in the table above.
+  Other pages have at most one short sentence and a link.
+- **Table cells are short:** a few words, to compare or to look up.
+  Longer explanations go into the text.
 - For a new page or a different layout, change this page first.

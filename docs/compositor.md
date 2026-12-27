@@ -1,96 +1,136 @@
 # The patched compositor (niri)
 
-This page shows how to play osu!lazer ("lazer" below) in a compositor that adds almost no input lag.
-It is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
+The compositor is the program that draws the desktop, and many add input lag to osu!lazer ("lazer" below).
+This one, a patched [niri](https://github.com/niri-wm/niri), adds almost none.
+You can try it without installing it, while your desktop keeps running next to it.
+It also works with the official lazer, so your scores can count.
 
-The compositor is the program that draws the desktop.
-It takes the finished frames of lazer and puts them on the screen, so it adds input lag of its own.
-Many compositors draw right after a refresh.
-The picture then waits almost a full refresh before you see it: about 16 ms at 60 Hz.
+You gain about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated), if your desktop draws right after each refresh.
+GNOME and KDE do not, so you gain less there, and how much is not measured.
 
-We patched [niri](https://github.com/niri-wm/niri), a small compositor for Linux, in two ways:
-
-- **It draws just before the refresh.**
-  That is about 15 ms less input lag at 60 Hz, or 4 ms at 180 Hz, than niri without the patches.
-- **It tells lazer when each frame has to be ready,** so the patched lazer can start each frame as late as possible.
-
-It works with the official lazer too.
-You then get only the first gain, but you can submit scores and get pp as usual.
+This page is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
 
 ## Start it
 
-Start it from a TTY console (a text login outside your desktop), not from a terminal on your desktop.
-Your desktop keeps running next to it, and nothing gets installed.
-You need Nix, which downloads and runs it.
-[How to install Nix](launcher.md#1-install-nix)
+You need [Nix](launcher.md#1-install-nix) first.
+The compositor starts from a TTY, a text screen outside your desktop.
+You cannot copy and paste there, so keep this page open on a phone, or write the command down.
 
-1. Press Ctrl+Alt+F2.
-   A black screen with a login prompt opens.
-   If not, try F3 to F6.
-2. Log in with your user name and password.
+1. Press Ctrl+Alt+F3.
+   A black screen with text asks for your login.
+   If not, try F4, F5 or F6 instead of F3, and remember the key that worked.
+2. Type your user name and press Enter, and then the same with your password.
    The password stays invisible while you type.
-3. Run this command.
-   The first start takes some minutes:
+3. Run this command:
 
    ```console
    nix run github:rszyma/osu-perf#tty
    ```
 
-   The `#tty` at the end starts the launcher in the patched compositor.
-   Without it, the launcher starts on your desktop.
+   The first start takes some minutes, because it compiles the compositor.
+   Then the menu of the launcher fills the screen.
+4. Pick a build of lazer in the menu, as in [the steps of the launcher](launcher.md#3-pick-a-build-of-lazer-and-play).
+   The menu shows the build that you picked last, or the patched lazer if you never picked one.
+5. Go to "Launch", and press Enter.
+   Lazer starts when the download or the build is done.
 
-4. In the menu of the launcher, [pick a build of lazer](launcher.md#3-pick-a-build-of-lazer-and-play): the patched one for the lowest input lag, or an official one to submit scores and get pp.
-   Then press Enter on "Launch".
-5. To go back to your desktop, close the launcher and press Ctrl+Alt+F1.
-   On some systems it is another F key, often F2 or F7.
+> [!WARNING]
+> The patched lazer has no scores and no pp.
+> To get them, pick an official build in step 4.
 
-You can also switch between the two while both run, with the same keys.
+## Go back to your desktop
+
+1. Close lazer.
+   The launcher and the compositor close with it, and you see the text screen again.
+   If you are still in the menu, press Ctrl+Q instead.
+2. Press Ctrl+Alt+F2.
+   If your desktop does not show, try F1 and then F7.
+   One of these keys can show a login screen, but you are still logged in: try the next key.
+
+You can also switch while lazer runs, and come back with the key from the start.
+
+## If it does not start
+
+- **The download fails:** check your internet connection, and run the command again.
+- **The screen stays black:** go back to your desktop with the keys above.
+  The log is in `~/.local/state/osu-perf-launcher/niri.log`, and its last lines can show the reason.
+  Each start empties it, so read it before you try again.
+- **You see an error on the text screen:** it says what is wrong, and often how to fix it.
 
 ## Shortcuts
 
 Super is the Windows key.
-The launcher also shows the shortcuts at the bottom of its screen:
+The menu of the launcher shows these too:
 
 | Shortcut | Action |
 |---|---|
-| Super+Enter | open a terminal, for example to run `osu-perf doctor --live` next to lazer, which [shows why frames are late](live-latency-breakdown.md) |
+| Super+Enter | open a terminal |
 | Alt+Tab | switch between lazer, the launcher and the terminal |
-| Super+Shift+E | quit the compositor and everything in it |
+| Super+Shift+E | quit the compositor and everything in it, after you confirm |
 | Super+Shift+/ | show all shortcuts |
+
+In the terminal, you can run `osu-perf doctor --live` next to lazer, which [shows why frames are late](live-latency-breakdown.md).
 
 ## Settings
 
-The built-in config of the patched compositor turns mouse acceleration, animations and gaps off, and uses the highest refresh rate of each monitor.
-With several monitors, the launcher and lazer open on the fastest one, and the others stay on.
-To change something, write [niri settings](https://github.com/niri-wm/niri/wiki/Configuration:-Introduction) into `~/.config/osu-perf/niri.kdl`:
+You do not have to set anything up:
 
-```kdl
-output "DP-1" {
-    mode "1920x1080@144"
-}
-```
+- Each monitor runs at its preferred resolution, with the highest refresh rate for it.
+- With several monitors, lazer opens on the fastest one, and the others stay on.
+- Mouse acceleration, animations and gaps are off.
+- The keyboard layout is the one of your system.
 
-If that file has an `output`, the launcher does not change the refresh rate of any monitor.
-To pick the monitor yourself, put `focus-at-startup` into its `output`.
+To change something, write [niri settings](https://github.com/niri-wm/niri/wiki/Configuration:-Introduction) into `~/.config/osu-perf/niri.kdl`.
+For example, to set the refresh rate of a monitor:
+
+1. In the compositor, press Super+Enter to open a terminal.
+2. List your monitors and their modes:
+
+   ```console
+   niri msg outputs
+   ```
+
+   The name of each monitor is in parentheses, such as `DP-1`.
+3. Write the name and the mode into the file, with the rate exactly as in the list:
+
+   ```kdl
+   output "DP-1" {
+       mode "1920x1080@143.981"
+   }
+   ```
+
+As soon as the file has an `output`, the refresh rates of all monitors are up to you.
+To pick the monitor for lazer, put `focus-at-startup` into its `output`.
 
 ## Graphics driver
 
-The patched compositor and lazer need a graphics driver that fits Nix.
-Which one they use depends on your system:
+Programs from Nix need a graphics driver that fits them.
+On most systems, you do not have to do anything:
 
-| System | Driver |
-|---|---|
-| NixOS | the one of your system |
-| other Linux, AMD or Intel GPU | [Mesa](https://www.mesa3d.org/) (the usual graphics driver of Linux) from Nix, which the first start downloads. Only tested in a virtual machine so far |
-| other Linux, only an NVIDIA GPU | needs the [GPU support of Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md) (`targets.genericLinux.gpu.enable = true`). Not tested |
+| System | Driver | Tested |
+|---|---|---|
+| NixOS | the one of your system | yes |
+| other Linux, AMD or Intel | Mesa from Nix, downloaded at the first start | only in a virtual machine |
+| other Linux, only NVIDIA | needs Home Manager, see below | no |
+
+[Mesa](https://www.mesa3d.org/) is the usual graphics driver of Linux, and the download is some hundred MB.
+
+If your only graphics card is from NVIDIA, turn on the [GPU support of Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md) first: `targets.genericLinux.gpu.enable = true`.
+
+## What the patches change
+
+- **It draws just before the refresh.**
+  Without the patches, niri draws right after a refresh, so a finished picture waits almost a full refresh before you see it.
+  This helps every build of lazer.
+- **It tells lazer when each frame has to be ready.**
+  So the patched lazer can start each frame [as late as possible](low-frame-rate.md).
+
+The patches are [not in the normal niri](patches.md#will-these-patches-get-into-lazer-and-niri).
 
 ## Other compositors
 
-GNOME and KDE draw late by themselves, so you gain less if you come from one of these.
-[Which compositors draw late](fixes.md#which-compositors-draw-late)
+Some others [draw late too](fixes.md#which-compositors-draw-late), such as GNOME and KDE.
 
-As far as we know, only the patched niri also tells lazer when each frame has to be ready.
-In the others, the patched lazer learns it from late frames.
-We did not measure lazer in the others.
-
-[Why the patches are not in niri](patches.md#will-these-patches-get-into-lazer-and-niri)
+As far as known, only the patched niri also tells lazer when each frame has to be ready.
+In the others, the patched lazer learns it from frames that came too late.
+Lazer is not measured there.
