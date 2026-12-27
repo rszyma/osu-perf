@@ -264,7 +264,7 @@ class DoctorTest(unittest.TestCase):
             "pkill -USR1 gammastep\nend=",
         )
         self.check({**SYSTEM, **process(50, "redshift")}, "Night light", "warn", "play: pkill redshift", "[custom]")
-        self.check({**SYSTEM, **process(50, "wlsunset")}, "Night light", "info", "wlsunset runs")
+        self.assertNotIn("Night light", self.results({**SYSTEM, **process(50, "wlsunset")}))
         self.check({**SYSTEM, **process(50, "rtkit-daemon")}, "Priority limits", "info", "rtkit runs")
 
     def test_niri(self):
