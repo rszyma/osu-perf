@@ -85,12 +85,13 @@ output "DP-1" {
 
 If you have more monitors, add them too, or they may not run at their highest refresh rate.
 
-## Graphics driver
+## Graphics driver outside NixOS
 
-On NixOS, the compositor uses the driver of your system.
-On other distros, it downloads its own for AMD and Intel GPUs at the first start (tested only in a virtual machine).
+Programs from Nix often have GPU problems on other distros, because they cannot use the graphics driver of your system.
 
-A PC with only an NVIDIA card does not work there without [extra setup](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md), which is not tested yet.
+- **AMD or Intel GPU:** nothing to do, the `#tty` mode downloads a driver that works with Nix (tested only in a virtual machine).
+- **Only an NVIDIA card:** it needs the [NVIDIA setup of Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md).
+  This project has not tested the `#tty` mode with it yet.
 
 ## Use it as your desktop
 
