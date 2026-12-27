@@ -16,11 +16,11 @@ It was tested on a 45 Hz monitor, with osu! at 45 fps, and the latency stayed lo
 
 | Page | What is in it |
 |---|---|
-| [Getting started](docs/getting-started.md) | the steps from installing Nix to playing |
+| [Low latency at a low frame rate](docs/low-frame-rate.md) | how 45 fps can have low latency, why an integrated GPU is enough, the tested hardware |
+| [Stutter, delay and sound problems](docs/stutter.md) | what causes them, and how to find the cause with the doctor and the live view |
+| [What each patch does](docs/changes.md) | how much each one helps, and whether scores count with it |
 | [The patched compositor (niri)](docs/compositor.md) | how to start it, its shortcuts and settings, and how it compares to GNOME, KDE and others |
-| [Changes](docs/changes.md) | each patch, what it does, how much it helps, and whether scores count with it |
-| [Low frame rate](docs/low-frame-rate.md) | how 45 fps can have low latency, why an integrated GPU is enough, the tested hardware |
-| [Stutter, delay and sound problems](docs/stutter.md) | the doctor, the live view, and what causes stutter |
+| [Try it yourself](docs/getting-started.md) | the steps from installing Nix to playing, with the official or the patched osu! |
 
 ## Four ways to play, compared
 
