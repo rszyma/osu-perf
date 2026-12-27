@@ -3,12 +3,14 @@
 Your desktop can hold back each frame of osu!lazer ("lazer" below) for almost a full refresh.
 This one does not, which saves about 15 ms of input lag at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
 On GNOME and KDE, the gain is smaller (not measured).
+It works with the official lazer too, so your scores count.
+Everything else has less input lag too: other games, and even moving the mouse around on the desktop.
 
 It is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
 It [draws just before each refresh](patches.md#niri), and tells the patched lazer when a frame has to be ready.
 
-It runs next to your desktop, without installing anything.
-With the official lazer, your scores count.
+You can try it next to your desktop, without installing anything.
+It is also stable enough to be your everyday desktop ([setup below](#use-it-as-your-desktop)).
 
 [Back to the wiki](../README.md)
 
@@ -88,3 +90,49 @@ On NixOS, the compositor uses the driver of your system.
 On other distros, it downloads its own for AMD and Intel GPUs at the first start (tested only in a virtual machine).
 
 A PC with only an NVIDIA card does not work there without [extra setup](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md), which is not tested yet.
+
+## Use it as your desktop
+
+This is the normal niri with a few changes, so you can use it as your everyday desktop, with all your programs and your own config.
+The whole desktop then has less input lag: the mouse cursor, your programs and every game.
+
+**On NixOS,** add the input to your `flake.nix`:
+
+```nix
+inputs.niri-low-latency.url = "github:rszyma/niri?ref=max-render-time+adaptive";
+```
+
+Then use it in your configuration, where `inputs` has to be in `specialArgs`:
+
+```nix
+programs.niri.enable = true;
+programs.niri.package = inputs.niri-low-latency.packages.x86_64-linux.niri;
+```
+
+**On other distros,** build [the branch](https://github.com/rszyma/niri/tree/max-render-time%2Badaptive) in the same way as [the normal niri](https://github.com/niri-wm/niri/wiki/Getting-Started#building).
+
+In both cases, turn on late drawing in `~/.config/niri/config.kdl`:
+
+```kdl
+debug {
+    // Draw as late as the measured render times allow (default: 0, which is off).
+    // Or a fixed time before the refresh in milliseconds, such as 3.
+    max-render-time "adaptive"
+
+    // "adaptive" starts this many milliseconds earlier, to be safe (default: 0.8).
+    // Raise it if frames come late, lower it for less input lag.
+    // max-render-time-headroom 0.8
+
+    // The same while VRR is active (default: 0.2).
+    // It is lower because the display waits for a late frame.
+    // max-render-time-headroom-vrr 0.2
+}
+```
+
+If your display has VRR (FreeSync, G-Sync), turn it on, so that a late frame is shown at once and not a refresh later:
+
+```kdl
+output "DP-1" {
+    variable-refresh-rate
+}
+```
