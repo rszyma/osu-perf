@@ -142,7 +142,10 @@ class DoctorTest(unittest.TestCase):
             ):
                 doctor.print_json(doctor.Facts())
             items = json.loads(output.getvalue())
-        return {("osu " if item["section"].startswith("osu (") else "") + item["name"]: item for item in items}
+        return {
+            ("osu " if item["section"].startswith(("lazer (", "stable (")) else "") + item["name"]: item
+            for item in items
+        }
 
     def check(self, files, name, status, *texts, env=None):
         """The check gives this status, and its texts have these parts."""
@@ -192,7 +195,9 @@ class DoctorTest(unittest.TestCase):
         self.check({**SYSTEM, **cpufreq("acpi-cpufreq", "powersave")}, "CPU clocks", "warn", "lowest clock")
         self.check({**SYSTEM, **cpufreq("intel_pstate", "powersave", "balance_power")}, "CPU clocks", "warn", "slowly")
         self.check({**SYSTEM, **cpufreq("intel_pstate", "powersave", "performance")}, "CPU clocks", "info", "itself")
-        self.check({**SYSTEM, **cpufreq("acpi-cpufreq", "schedutil")}, "CPU clocks", "info", "Check again while osu")
+        self.check(
+            {**SYSTEM, **cpufreq("acpi-cpufreq", "schedutil")}, "CPU clocks", "info", "Check again while the game runs"
+        )
         self.check({**OSU, **cpufreq("acpi-cpufreq", "schedutil")}, "CPU clocks", "warn", "clocks down while idle")
 
     def test_gpu_clocks(self):
@@ -243,7 +248,7 @@ class DoctorTest(unittest.TestCase):
         self.check({**files, **off}, "Gamemode", "ok")
 
     def test_osu_and_gamemode(self):
-        self.check({**OSU, **GAMEMODE}, "osu Gamemode", "info", "osu runs without it")
+        self.check({**OSU, **GAMEMODE}, "osu Gamemode", "info", "it runs without gamemode")
         slow = cpufreq("acpi-cpufreq", "schedutil")
         self.check({**OSU, **GAMEMODE, **slow}, "osu Gamemode", "info", "turn on Gamemode")
         self.check({**OSU, f"{PID}/maps": "/lib/libgamemodeauto.so.0"}, "osu Gamemode", "ok")
@@ -292,6 +297,22 @@ class DoctorTest(unittest.TestCase):
         self.check(files, "USB audio", "warn", "1 sound card, at full speed", "! DAC: 12 Mbit/s (1 ms packets)")
         self.check({**files, f"{USB}/1-4/speed": "480"}, "USB audio", "ok", "✓ DAC: 480 Mbit/s")
 
+    def test_stable(self):
+        process_of_stable = {**process(1000, "osu!.exe"), **thread(1000, "osu!.exe")}
+        stable = {**OSU, **GAMEMODE, **cpufreq("amd-pstate-epp", "powersave", "power"), **process_of_stable}
+        results = self.results(stable, {"WAYLAND_DISPLAY": "wayland-1", "OSU_PERF_FLAKE": "x"})
+        for name in ("osu Variables", "osu Game threads", "Session"):
+            self.assertNotIn(name, results)
+        for name in ("osu CPU cores", "osu Audio", "osu Gamemode", "CPU clocks", "Wi-Fi", "Not running"):
+            self.assertEqual(name in results, name not in ("Wi-Fi", "Not running"), name)
+        self.assertEqual(results["osu Audio"]["section"], "stable (pid 1000)")
+        text = json.dumps({**results})
+        for about_lazer in ("lazer", "launcher", "--live", "frame pacing works"):
+            self.assertNotIn(about_lazer, text)
+        # With both, it is about lazer.
+        both = self.results({**OSU, **process(900, "osu!.exe")})
+        self.assertEqual(both["osu Audio"]["section"], "lazer (pid 1000)")
+
     def test_variables(self):
         result = self.check(OSU, "osu Variables", "ok", "OSU_FRAMEWORK_MAXIMUM_FPS=450 ALSAFORCE_RATE=48000")
         self.assertNotIn("WAYLAND_DISPLAY", result["detail"])
@@ -311,7 +332,7 @@ class DoctorTest(unittest.TestCase):
             **thread(1006, "Audio (GameThre", slice_ns=2800000),
             **thread(1007, "Audio (GameThre", slice_ns=2800000),
         }
-        self.check({**OSU, **stock, **bass}, "osu Game threads", "info", "this osu build keeps the default slice")
+        self.check({**OSU, **stock, **bass}, "osu Game threads", "info", "this build of lazer keeps the default slice")
 
     def test_thread_priorities(self):
         self.check(

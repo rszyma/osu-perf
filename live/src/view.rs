@@ -1680,8 +1680,8 @@ impl View<'_> {
         let hint = self.session.check(check).map(|check| check.hint.as_str());
         let command = hint
             .and_then(|hint| hint.lines().find(|line| line.contains("sudo tee")))
-            .map(|line| line.trim_start_matches("while osu runs:").trim());
-        format!("while osu! runs: {}", command.unwrap_or(otherwise))
+            .map(|line| line.trim_start_matches("while the game runs:").trim());
+        format!("while lazer runs: {}", command.unwrap_or(otherwise))
     }
 
     /// The steps of all frames, one after the other, and how much longer each one can take.

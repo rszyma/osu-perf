@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Checks the system for settings which affect latency in osu, and a running osu (the first process
-# named "osu!", or PID) for what it got. It only reads.
+# Checks the system for settings which affect the latency of osu!, and the running game for what it got:
+# lazer (the process "osu!"), else stable in Wine, such as from osu-winello ("osu!.exe"), or PID. It
+# only reads.
 #
 # With --json it prints the same checks as one line, a JSON array of
 # {"section", "status": "ok"|"info"|"warn"|"tip", "name", "detail", "hint"}.
@@ -43,6 +44,7 @@ from functools import cached_property
 
 ROOT = ""  # the tests put a made-up /proc and /sys here
 CPU = "/sys/devices/system/cpu"
+STABLE = "osu!.exe"  # the name of its process in Wine
 USAGE = """\
 usage: osu-perf-doctor [--json] [--pid PID]
        osu-perf-doctor --live [ARGS...]
@@ -319,8 +321,10 @@ class Facts:
 
     def __init__(self, pid=None):
         if pid is None:
-            pid = next((pid for pid, name in self.processes if name == "osu!"), "")
+            names = {name: pid for pid, name in reversed(self.processes)}
+            pid = names.get("osu!") or names.get(STABLE, "")
         self.pid = pid if pid and exists(f"/proc/{pid}") else ""
+        self.is_stable = bool(self.pid) and read(f"/proc/{self.pid}/comm") == STABLE
 
     # The system.
 
@@ -413,7 +417,7 @@ class Facts:
             return Gamemode(self.gamemoderun)
         return None
 
-    # The running osu.
+    # The running game.
 
     @cached_property
     def under_gamemode(self):
@@ -520,12 +524,14 @@ def run_checks(section, facts):
 @check("system", "Kernel")
 def kernel(facts):
     release = read("/proc/sys/kernel/osrelease")
+    if facts.is_stable:
+        return ok(release)
     version = re.match(r"(\d+)\.(\d+)", release)
     if version and (int(version[1]), int(version[2])) >= (6, 12):
-        return ok(f"{release}: threads can ask for a shorter scheduler slice (the patched osu-framework does)")
+        return ok(f"{release}: threads can ask for a shorter scheduler slice (the patched lazer does)")
     return warn(
-        f"{release}: before 6.12 the scheduler ignores the shorter slice which osu's game threads ask for,\n"
-        "so a busy CPU can keep a woken osu thread waiting for a default slice of about 3 ms",
+        f"{release}: before 6.12 the scheduler ignores the shorter slice which the patched lazer asks for,\n"
+        "so a busy CPU can keep a woken thread of the game waiting for a default slice of about 3 ms",
         "use Linux 6.12 or later",
     )
 
@@ -547,14 +553,15 @@ def preemption(facts):
     if mode in ("full", "rt"):
         return ok(f"{mode}: a woken thread preempts kernel code at once")
     if mode == "lazy":
-        return info(f"lazy: on a busy CPU, a woken osu thread can wait up to {tick} for the running task", fix)
+        return info(f"lazy: on a busy CPU, a woken thread of the game can wait up to {tick} for the running task", fix)
     if mode == "voluntary":
         return info(
-            "voluntary: a woken osu thread waits while another task runs kernel code, until that code yields", fix
+            "voluntary: a woken thread of the game waits while another task runs kernel code, until that code yields",
+            fix,
         )
     if not mode:
         return info("unknown: the kernel has no /proc/config.gz")
-    return warn(f"{mode}: a woken osu thread waits until another task leaves the kernel", fix)
+    return warn(f"{mode}: a woken thread of the game waits until another task leaves the kernel", fix)
 
 
 @check("system", "Clock source")
@@ -565,7 +572,7 @@ def clock_source(facts):
     if source in ("tsc", "kvm-clock", "arch_sys_counter", "hyperv_clocksource_tsc_page"):
         return ok(f"{source}: reading the time needs no system call")
     return warn(
-        f"{source}: each clock read is a system call of about a microsecond, and osu reads it many times per frame",
+        f"{source}: each clock read is a system call of about a microsecond, and the game reads it many times per frame",
         'look for "clocksource" in `journalctl -k`: the kernel switches away from tsc when it finds it unstable',
     )
 
@@ -591,7 +598,7 @@ def timer_slack(facts):
         return ok(f"{slack} ns: sleeps end on time")
     us = slack // 1000
     return info(
-        f"{us} µs (inherited by osu): its frame pacing and frame limiter can wake up to {us} µs after their deadline",
+        f"{us} µs (inherited by the game): each of its timed waits can end up to {us} µs late",
         "threads with a real-time policy get no slack",
     )
 
@@ -600,7 +607,7 @@ def timer_slack(facts):
 def clocks_down(facts, detail, hint):
     if facts.pid:
         return warn(detail, hint)
-    return info(f"{detail}. Check again while osu runs: Gamemode can change it", hint)
+    return info(f"{detail}. Check again while the game runs: Gamemode can change it", hint)
 
 
 @check("system", "CPU clocks")
@@ -610,7 +617,7 @@ def cpu_clocks(facts):
     detail = f"{'/'.join(facts.cpu_drivers)} with the {'/'.join(facts.cpu_governors)} governor"
     if facts.cpu_preferences:
         detail += f", energy preference {'/'.join(facts.cpu_preferences)}"
-    hint = f"while osu runs: echo performance | sudo tee {CPU}/cpu*/cpufreq/scaling_governor"
+    hint = f"while the game runs: echo performance | sudo tee {CPU}/cpu*/cpufreq/scaling_governor"
     if facts.cpu_slow == "lowest":
         return warn(f"{detail}: the CPU stays at its lowest clock", hint)
     if facts.cpu_slow == "slow":
@@ -639,7 +646,7 @@ def gpu_clocks(facts):
             f"{card}: auto. With frame pacing the GPU idles between frames and can clock down,\n"
             "so each frame takes longer on it"
         )
-        hint = f"while osu runs: echo high | sudo tee {path}\nafterwards: echo auto | sudo tee {path}"
+        hint = f"while the game runs: echo high | sudo tee {path}\nafterwards: echo auto | sudo tee {path}"
         results.append(clocks_down(facts, detail, hint))
     return results
 
@@ -688,7 +695,7 @@ def temperatures(facts):
 def gamemode_config(facts):
     gamemode = facts.gamemode
     if not gamemode:
-        return info("not installed. It is optional: it can raise the CPU clocks while osu runs")
+        return info("not installed. It is optional: it can raise the CPU clocks while the game runs")
     # Without gamemode, its settings do not apply to osu.
     if facts.under_gamemode is False:
         return None
@@ -734,15 +741,15 @@ def gamemode_config(facts):
         if exists("/sys/devices/cpu_core/cpus") or len(facts.l3_sizes) > 1 or mixed:
             status.add("info")
             note = (
-                "pin_cores: this CPU has different kinds of cores, and gamemode lets osu use only those "
+                "pin_cores: this CPU has different kinds of cores, and gamemode lets the game use only those "
                 "which it takes for the best"
             )
         elif not clocks:
             # gamemode issue 582.
             status.add("warn")
             note = (
-                "pin_cores: gamemode picks the cores which osu may use by their clocks. This system does not report\n"
-                "the clocks, so gamemode can pin osu to a few random cores"
+                "pin_cores: gamemode picks the cores which the game may use by their clocks. This system does not report\n"
+                "the clocks, so gamemode can pin the game to a few random cores"
             )
         if note:
             notes.insert(0, note)
@@ -751,9 +758,9 @@ def gamemode_config(facts):
     hints = [f"add to {gamemode.user_ini}:{ini}"] if ini else []
     if not re.fullmatch(r"\+?0*([1-9]|1[0-9]|20)", gamemode.renice):
         status.add("info")
-        notes.append("renice: osu keeps the nice value of the other programs")
+        notes.append("renice: the game keeps the nice value of the other programs")
         hints.insert(
-            0, "renice=10 in the [general] section gives osu nice -10, so other programs take less CPU from it"
+            0, "renice=10 in the [general] section gives the game nice -10, so other programs take less CPU from it"
         )
     worst = next(level for level in ("warn", "info", "ok") if level in status)
     return Result(worst, "\n".join([detail, *notes]), "\n".join(hints))
@@ -774,8 +781,8 @@ def priority_limits(facts):
     nice = f"nice down to {20 - nice}" if nice > 20 else "no negative nice"
     rtkit = "runs" if any(name == "rtkit-daemon" for _, name in facts.processes) else "does not run"
     return info(
-        f"osu's own threads may use {priority} and {nice}; rtkit {rtkit}.\n"
-        "osu-framework asks for neither, so these matter only to tools which do it for osu"
+        f"the game's own threads may use {priority} and {nice}; rtkit {rtkit}.\n"
+        "It asks for neither, so these matter only to tools which do it for the game"
     )
 
 
@@ -796,7 +803,7 @@ def wifi(facts):
             return ok(f"{name} ({driver}) does not go into deep sleep")
         return warn(
             f"{name} sleeps to save power, and its driver ({driver}) blocks a CPU for about 3 ms to wake it.\n"
-            "Threads of osu and the compositor have to wait for that, so the sound can crackle and frames come late",
+            "Threads of the game and the compositor have to wait for that, so the sound can crackle and frames come late",
             f"turn it off, until the next reboot or reconnect: sudo iw dev {name} set power_save off\n"
             "to keep it off on NixOS with NetworkManager: networking.networkmanager.wifi.powersave = false;\n"
             "elsewhere with NetworkManager: wifi.powersave=2 below [connection] in a file in /etc/NetworkManager/conf.d\n"
@@ -825,14 +832,14 @@ def night_light(facts):
                 else:
                     hint += "or stop it while you play: pkill redshift (start it again afterwards)\n"
                     script = f"start={pkill} redshift"
-                hint += f"Gamemode can do that when osu starts. Add to {gamemode_user_ini()}:\n[custom]\n{script}"
+                hint += f"Gamemode can do that when the game starts. Add to {gamemode_user_ini()}:\n[custom]\n{script}"
                 return warn(
-                    f"{tint} runs. It sets the colors of the screen again every 5 seconds, which makes osu stutter "
-                    "on some systems.\nIt can also stop direct scanout, so the compositor draws each frame of osu again",
+                    f"{tint} runs. It sets the colors of the screen again every 5 seconds, which makes osu! stutter "
+                    "on some systems.\nIt can also stop direct scanout, so the compositor draws each frame of the game again",
                     hint,
                 )
             return info(
-                f"{tint} runs. On some systems, it stops direct scanout, so the compositor draws each frame of osu again",
+                f"{tint} runs. On some systems, it stops direct scanout, so the compositor draws each frame of the game again",
                 f"if `osu-perf doctor --live` shows no direct scanout, stop {tint} while you play",
             )
     return None
@@ -873,12 +880,14 @@ def sdl_driver(environ):
 
 @check("system", "Session")
 def session(facts):
+    if facts.is_stable:
+        return None  # it is about the frame pacing of lazer
     variable, driver = sdl_driver(os.environ)
     if os.environ.get("WAYLAND_DISPLAY"):
         if driver != "x11":
             return ok("Wayland: frame pacing can work")
         return warn(
-            f"Wayland, but {variable} asks for X11: frame pacing works only on Wayland", f"unset {variable} for osu"
+            f"Wayland, but {variable} asks for X11: frame pacing works only on Wayland", f"unset {variable} for lazer"
         )
     if os.environ.get("SSH_CONNECTION"):
         return info("not known over SSH: run this in a terminal on the desktop to check it")
@@ -894,8 +903,10 @@ def pipewire(facts):
         runs = stat.S_ISSOCK(os.stat(f"{directory}/pipewire-0").st_mode)
     except OSError:
         runs = False
+    if facts.is_stable:
+        return ok("runs") if runs else info("not running")
     if runs:
-        return ok("runs: the launcher can take a card from it while osu plays")
+        return ok("runs: the launcher can take a card from it while lazer plays")
     return info("not running: the launcher only checks that the card is free")
 
 
@@ -971,11 +982,13 @@ def usb_audio(facts):
     return ok("\n".join([title, *lines]))
 
 
-# --- a running osu ------------------------------------------------------------
+# --- the running game ------------------------------------------------------------
 
 
 @check("osu", "Variables")
 def variables(facts):
+    if facts.is_stable:
+        return None  # they are those of lazer
     if not facts.environ:
         return info("cannot read them (another user's process?)")
     ours = re.compile(
@@ -993,6 +1006,8 @@ def variables(facts):
 # The patched osu-framework asks for a 0.5 ms slice for the game threads and BASS's threads.
 @check("osu", "Game threads")
 def game_threads(facts):
+    if facts.is_stable:
+        return None  # they are those of lazer
     game = {role: thread for role, thread in facts.threads if role not in ("", "BASS")}
     bass = [thread for role, thread in facts.threads if role == "BASS"]
     nices = {role: thread.nice if thread.policy == 0 else 0 for role, thread in game.items()}
@@ -1011,7 +1026,7 @@ def game_threads(facts):
         lines.append(f"others  {', '.join(others)}")
     missing = [role for role in ("Update", "Draw", "Audio") if role not in game]
     if len(missing) == 3:
-        lines.append("only the main thread (osu still starting, or single-threaded mode)")
+        lines.append("only the main thread (lazer still starting, or single-threaded mode)")
         return info("\n".join(lines))
     if missing:
         lines.append(f"not found: {' '.join(missing)}")
@@ -1022,13 +1037,13 @@ def game_threads(facts):
     if default_slice and len(default_slice) == len(sliced):
         # No thread asked for a slice: a build without the patch, such as the official osu.
         hints.append(
-            "this osu build keeps the default slice; the launcher's source build asks for 0.5 ms, "
+            "this build of lazer keeps the default slice; the patched lazer asks for 0.5 ms, "
             "so a busy CPU keeps its game threads waiting less"
         )
     elif default_slice:
         hints.append(
             f"{' '.join(dict.fromkeys(default_slice))} kept the default slice: a busy CPU can keep them waiting longer.\n"
-            "The patched osu-framework asks for 0.5 ms on Linux 6.12 and later"
+            "The patched lazer asks for 0.5 ms on Linux 6.12 and later"
         )
     # The main thread (Input) starts the others, which inherit its nice value.
     if "Input" in game and game["Input"].policy == 0:
@@ -1045,27 +1060,31 @@ def cpu_cores(facts):
         role: thread.cpus for role, thread in facts.threads if role in ("Input", "Update", "Draw") and thread.cpus
     }
     if not allowed:
-        return info("cannot read which ones osu may use")
+        return info("cannot read which ones the game may use")
     total = len(facts.online_cpus)
     # The list can also have CPUs which are not online.
     counts = {role: len(cpu_list(cpus) & facts.online_cpus) for role, cpus in allowed.items()}
     fewest = min(counts.values())
     if fewest == total:
-        return ok(f"osu may use all {total} CPUs")
+        return ok(f"the game may use all {total} CPUs")
     if len(set(allowed.values())) == 1:
-        detail = f"osu may use only {fewest} of {total} CPUs: {allowed.popitem()[1]}"
+        detail = f"the game may use only {fewest} of {total} CPUs: {allowed.popitem()[1]}"
     else:
         lines = [f"{role:<6}  {counts[role]} of {total} CPUs: {cpus}" for role, cpus in allowed.items()]
-        detail = "\n".join(["osu may not use all CPUs", *lines])
+        detail = "\n".join(["the game may not use all CPUs", *lines])
     if facts.under_gamemode and facts.gamemode.pins:
         hint = f"gamemode's pin_cores does this. Add to {facts.gamemode.user_ini}:\n[cpu]\npin_cores=no"
     else:
-        hint = "something limits it: taskset, a cgroup, or the command prefix in the launcher"
+        hint = "something limits it: taskset, a cgroup" + (
+            "" if facts.is_stable else ", or the command prefix in the launcher"
+        )
     # Hybrid CPUs have fast and slow cores, and some X3D CPUs have more L3 cache on one half.
     mixed = exists("/sys/devices/cpu_atom") or len(facts.l3_sizes) > 1
     if mixed and fewest >= 8:
         return info(f"{detail}\nthis CPU has different kinds of cores, so this can be on purpose", hint)
-    return warn(f"{detail}\nosu's threads and other programs share these, so a thread can wait for a free one", hint)
+    return warn(
+        f"{detail}\nthe game's threads and other programs share these, so a thread can wait for a free one", hint
+    )
 
 
 # A frame from another GPU than the monitor's has to be copied, and the compositor often draws it again.
@@ -1076,24 +1095,24 @@ def gpu(facts):
         return None
     used = gpu_of(facts.pid)
     if used not in monitors:
-        return info("this computer has several GPUs, and osu does not tell which one it uses")
+        return info("this computer has several GPUs, and the game does not tell which one it uses")
     if monitors[used]:
-        return ok(f"osu runs on a GPU with a monitor ({used})")
+        return ok(f"it runs on a GPU with a monitor ({used})")
     nvidia = ("__NV_PRIME_RENDER_OFFLOAD", "__EGL_VENDOR_LIBRARY_FILENAMES", "__GLX_VENDOR_LIBRARY_NAME")
     chosen = [name for name in ("DRI_PRIME", *nvidia) if facts.environ.get(name)]
-    how = "start osu without prime-run, nvidia-offload or DRI_PRIME"
+    how = "start the game without prime-run, nvidia-offload or DRI_PRIME"
     if chosen:
         how += f" (it has {', '.join(chosen)})"
-    else:
+    elif not facts.is_stable:
         folders = ("/usr/share/glvnd/egl_vendor.d", "/run/opengl-driver/share/glvnd/egl_vendor.d")
         mesa = next((path for path in (f"{folder}/50_mesa.json" for folder in folders) if exists(path)), "")
         if mesa and read(f"/sys/bus/pci/devices/{used}/vendor") == "0x10de":
-            how = f"start osu with __EGL_VENDOR_LIBRARY_FILENAMES={mesa}, if the other GPU uses Mesa"
+            how = f"start lazer with __EGL_VENDOR_LIBRARY_FILENAMES={mesa}, if the other GPU uses Mesa"
     return warn(
-        f"osu runs on another GPU ({used}) than the monitor ({', '.join(gpu for gpu in monitors if monitors[gpu])}).\n"
+        f"it runs on another GPU ({used}) than the monitor ({', '.join(gpu for gpu in monitors if monitors[gpu])}).\n"
         "Each frame is then copied between them, and direct scanout may not work.\n"
         "Measured on one PC with an NVIDIA card: the compositor drew each frame again, which added more than 1 ms",
-        f"{how}.\nIf the monitor's GPU is too slow for osu, plug the monitor into the other one",
+        f"{how}.\nIf the monitor's GPU is too slow for the game, plug the monitor into the other one",
     )
 
 
@@ -1108,9 +1127,11 @@ def audio(facts):
             continue
         if device:
             results.append(audio_device(facts, device[1], device[2]))
+    if not results and facts.is_stable:
+        return info("no ALSA playback device open: the sound goes through the sound server, which adds its own buffer")
     return results or info(
-        "no ALSA playback device open: osu plays through the sound server, which adds its own buffer",
-        "pick the card in the launcher, which gives it to osu alone",
+        "no ALSA playback device open: lazer plays through the sound server, which adds its own buffer",
+        "pick the card in the launcher, which gives it to lazer alone",
     )
 
 
@@ -1167,6 +1188,8 @@ def audio_device(facts, card, device):
             f"this card reads {ahead} frames ahead, and only {int(buffer) - int(period)} are left after each period: "
             "it can play old sound, which crackles"
         )
+        if facts.is_stable:
+            return warn("\n".join(lines), "use a longer buffer")
         return warn("\n".join(lines), "in the launcher, set Period size to 16 frames and Buffer to 4 periods")
     if differs:
         return warn("\n".join(lines), "the driver rounded the values to ones it supports: pick those in the launcher")
@@ -1176,17 +1199,17 @@ def audio_device(facts, card, device):
 @check("osu", "Gamemode")
 def gamemode_runs(facts):
     if facts.under_gamemode is None:
-        return info("cannot tell if osu runs under gamemoderun (another user's process?)")
+        return info("cannot tell if it runs under gamemoderun (another user's process?)")
     if facts.under_gamemode:
-        return ok("osu runs under gamemoderun")
+        return ok("it runs under gamemoderun")
     if not facts.gamemode:
         return None  # reported above
     if facts.cpu_slow and facts.gamemode.governor == "performance":
         return info(
-            "osu runs without it. It sets the performance governor while osu runs, see CPU clocks",
-            "turn on Gamemode in the launcher, under Extras",
+            "it runs without gamemode, which sets the performance governor while a game runs, see CPU clocks",
+            "start it with gamemoderun" if facts.is_stable else "turn on Gamemode in the launcher, under Extras",
         )
-    return info("osu runs without it")
+    return info("it runs without gamemode")
 
 
 # --- what this cannot see, with hints for checking it by hand -------------------
@@ -1212,13 +1235,13 @@ TIPS = [
 LIVE_TIPS = [
     (
         "Compositor",
-        "whether osu is shown directly (direct scanout), without the compositor drawing it first",
+        "whether lazer is shown directly (direct scanout), without the compositor drawing it first",
         "`osu-perf doctor --live` counts it for each frame in the patched niri",
     ),
     (
         "Hit sounds",
         "if the sound files of the skin or map start with silence, each click sounds late",
-        "`osu-perf doctor --live` checks the files which osu plays (with Frame log on)",
+        "`osu-perf doctor --live` checks the files which lazer plays (with Frame log on)",
     ),
 ]
 
@@ -1251,7 +1274,7 @@ def build(attribute, name):
 
 def live(args):
     if not HAS_LIVE:
-        fail("osu-perf-doctor: no live view here, as the patched osu! is only built for x86_64")
+        fail("osu-perf-doctor: no live view here, as the patched lazer is only built for x86_64")
     # The launcher builds it before it takes the sound card.
     path = os.environ.pop("OSU_PERF_LIVE", "")
     if not path:
@@ -1354,13 +1377,13 @@ def all_results(facts):
     """(section, results) of everything."""
     yield "System", run_checks("system", facts)
     if facts.pid:
-        yield f"osu (pid {facts.pid})", run_checks("osu", facts)
+        yield f"{'stable' if facts.is_stable else 'lazer'} (pid {facts.pid})", run_checks("osu", facts)
     else:
-        not_running = info("start osu and run this again to check what it got")
+        not_running = info("start lazer or stable, and run this again to check what it got")
         not_running.name = "Not running"
-        yield "osu", [not_running]
+        yield "Game", [not_running]
     tips = TIPS
-    if HAS_LIVE:
+    if HAS_LIVE and not facts.is_stable:
         tips = [LIVE_TIPS[0], TIPS[0], LIVE_TIPS[1], *TIPS[1:]]
     yield "Not checked here", [Result("tip", detail, hint, name) for name, detail, hint in tips]
 
