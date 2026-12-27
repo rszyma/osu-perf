@@ -197,7 +197,6 @@ pin_cores=no
 
 This is about gammastep and redshift, not about the night light of GNOME or KDE.
 They set the colors of the screen again every 5 seconds, which makes the game stutter on some systems.
-A player also reported that they stop direct scanout, where the display reads the frames of the game directly.
 
 - **Gammastep:** `pkill -USR1 gammastep` pauses it, and the same command turns it on again.
 - **Redshift:** stop it with `pkill redshift`, and start it again after you play.
