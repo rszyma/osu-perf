@@ -1,7 +1,7 @@
 # The patched compositor (niri)
 
-[osu-perf](../README.md) is a launcher and a set of patches that give osu!lazer on Linux less input lag.
-One part of it is a patched compositor.
+This page shows how to play osu!lazer ("lazer" below) in a compositor that adds almost no input lag.
+It is a part of [osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux.
 
 The compositor is the program that draws the desktop.
 It takes the finished frames of lazer and puts them on the screen, so it adds input lag of its own.
@@ -22,7 +22,7 @@ You then get only the first gain, but you can submit scores and get pp as usual.
 Start it from a TTY console (a text login outside your desktop), not from a terminal on your desktop.
 Your desktop keeps running next to it, and nothing gets installed.
 You need Nix, which downloads and runs it.
-[How to install Nix](getting-started.md)
+[How to install Nix](launcher.md#1-install-nix)
 
 1. Press Ctrl+Alt+F2.
    A black screen with a login prompt opens.
@@ -39,7 +39,7 @@ You need Nix, which downloads and runs it.
    The `#tty` at the end starts the launcher in the patched compositor.
    Without it, the launcher starts on your desktop.
 
-4. In the menu of the launcher, [pick a build of lazer](getting-started.md): the patched one for the lowest input lag, or an official one to submit scores and get pp.
+4. In the menu of the launcher, [pick a build of lazer](launcher.md#3-pick-a-build-of-lazer-and-play): the patched one for the lowest input lag, or an official one to submit scores and get pp.
    Then press Enter on "Launch".
 5. To go back to your desktop, close the launcher and press Ctrl+Alt+F1.
    On some systems it is another F key, often F2 or F7.
@@ -53,7 +53,7 @@ The launcher also shows the shortcuts at the bottom of its screen:
 
 | Shortcut | Action |
 |---|---|
-| Super+Enter | open a terminal, for example to run `osu-perf doctor --live` next to lazer, which [shows why frames are late](stutter.md) |
+| Super+Enter | open a terminal, for example to run `osu-perf doctor --live` next to lazer, which [shows why frames are late](live-latency-breakdown.md) |
 | Alt+Tab | switch between lazer, the launcher and the terminal |
 | Super+Shift+E | quit the compositor and everything in it |
 | Super+Shift+/ | show all shortcuts |
@@ -86,19 +86,11 @@ Which one they use depends on your system:
 
 ## Other compositors
 
-Many compositors draw just before the refresh already, so you gain less if you come from one of these:
+GNOME and KDE draw late by themselves, so you gain less if you come from one of these.
+[Which compositors draw late](fixes.md#which-compositors-draw-late)
 
-| Compositor | Draws late |
-|---|---|
-| GNOME (Mutter) | [yes, by itself](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/1762) |
-| KDE Plasma (KWin) | [yes, by itself](https://planet.kde.org/xavers-blog-2024-06-24-fixing-kwins-performance-on-old-hardware), and earlier when its render times vary |
-| Sway | only if you set [`max_render_time`](https://man.archlinux.org/man/sway-output.5) |
-| Hyprland | no |
-| niri without our patches | no |
-
-The 15 ms at the top of this page are the gain over a compositor that does not draw late.
-As far as we know, only our patched niri also tells lazer when each frame has to be ready.
+As far as we know, only the patched niri also tells lazer when each frame has to be ready.
 In the others, the patched lazer learns it from late frames.
 We did not measure lazer in the others.
 
-[Why our patches are not in niri](changes.md#will-these-patches-get-into-lazer-and-niri)
+[Why the patches are not in niri](patches.md#will-these-patches-get-into-lazer-and-niri)

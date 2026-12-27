@@ -1,9 +1,9 @@
-# Better VSync in osu!lazer - smooth and fast at low frame rates
+# Low latency at a low frame rate
 
-Usually, low latency in lazer needs very many frames per second, most of which nobody sees.
-[osu-perf](../README.md), a launcher and a set of patches for osu!lazer on Linux, does it with one frame per refresh of the display.
+Usually, low latency in osu!lazer ("lazer" below) needs very many frames per second, most of which nobody sees.
+[osu-perf](../README.md), a wiki about latency and stutter in lazer on Linux, has patches that do it with one frame per refresh of the display.
 This is called frame pacing.
-It needs the [patched lazer](changes.md), and works best with the [patched compositor](compositor.md) (the program that draws the desktop):
+It needs the [patched lazer](patches.md), and works best with the [patched compositor](compositor.md) (the program that draws the desktop):
 
 - Lazer draws one frame for each refresh of the display, as late as is safe.
 - The compositor also waits, and shows the frame just before the refresh.
@@ -48,8 +48,9 @@ Most of that is probably an update that was already running: on this slow CPU, o
 
 ## A big win for laptops and other mobile devices
 
-Fewer frames are less work, so the computer stays cooler and uses less power.
-This matters most on laptops and mobile devices in general, such as handhelds and phones: they run on a battery, and when they get too hot, they clock down, which causes stutter.
+Fewer frames are less work for the GPU.
+That should also mean less heat and a longer battery life, but we did not measure this yet.
+It matters most on laptops and mobile devices in general, such as handhelds and phones: they run on a battery, and when they get too hot, they clock down, which causes stutter.
 We tested only a laptop so far, and our patches need Linux.
 
 In the 45 Hz session on the test laptop, the GPU needed 0.84 ms per frame.
@@ -61,29 +62,27 @@ With that:
 | 1000, for low latency without frame pacing | about 84 % of the time |
 
 This is a calculation from the time per frame.
-We did not measure the power and the heat yet.
 
-## An integrated GPU is enough, and recommended
+## An integrated GPU is enough
 
 Lazer can run with low latency on an integrated GPU, the one inside the CPU.
-All results here come from integrated GPUs, except for one comparison with an NVIDIA card below.
+All results here come from integrated GPUs, except for one [comparison with an NVIDIA card](fixes.md#use-the-gpu-that-has-the-display).
 
 In the 45 Hz session on the test laptop, the GPU typically needed 0.84 ms to draw a frame, and at most 1.08 ms for 99 % of the frames.
 So with frame pacing, even an infinitely fast graphics card would save less than a millisecond on a typical frame.
 A dedicated graphics card makes sense for lazer only if you want very many frames per second, and frame pacing removes the need for them.
 
-If your computer has both, we recommend to run lazer on the integrated GPU, with the display connected to it:
+If your computer has both, we recommend to run lazer on the integrated GPU, with the display connected to it.
+If the display is on the other GPU, each frame has to be copied, which [adds more than 1 ms](fixes.md#use-the-gpu-that-has-the-display).
 
-- A dedicated graphics card uses more power, for almost no gain.
-- If lazer runs on one GPU and the display is connected to the other, each frame has to be copied between them.
-  In our test, this made the compositor start each frame more than 1 ms earlier, which adds as much latency.
+## Frame pacing stutters more on a badly configured system
 
-The numbers of that test, on the test desktop PC at 180 Hz with the display on the integrated GPU:
+If something holds lazer up for a millisecond or two, a paced frame can miss its refresh, and you see the previous one again.
+At 1000 fps, a slightly older frame would be ready instead, so the same delay is harder to see.
 
-| Lazer runs on | Work of the compositor per frame | It starts before the refresh by |
-|---|---|---|
-| the NVIDIA card (each frame is copied and composited) | about 1.65 ms | 2.6 to 3 ms |
-| the integrated GPU (shown directly) | 0.03 to 0.2 ms | 1.15 to 1.3 ms |
+After late frames, lazer starts to draw earlier.
+This hides small delays, but not a CPU that stays at a low clock or a driver that drops frames.
+Most of these problems [can be fixed](fixes.md#less-stutter), and the [doctor](stutter.md) looks for them.
 
 ## Why OpenGL, and not Vulkan?
 

@@ -1,135 +1,69 @@
 # osu-perf
 
-This is a research project about osu!lazer ("lazer" below), mainly on Linux.
-Its goal is to find out what causes latency, especially compared to osu!stable ("stable").
-It is broader than just the game: it also diagnoses what causes stutter, which Linux settings relieve it, and which ones are mandatory for a stutter-free experience.
+This is a wiki about latency and stutter in osu!lazer ("lazer" below), mainly on Linux.
+Its goal is to find out what causes them, especially compared to osu!stable ("stable"), and what you can do about it.
+Many of the causes are not in the game: they are Linux settings, drivers, or the program that draws the desktop.
 
-It also provides a patched osu!lazer.
-Its patches explore some of the most impactful changes that could make the game run smoothly and with low latency, even on potato computers.
-
-One breakthrough discovered here is that *you don't need high fps for low latency*.
-Lazer already has a "VSync (low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
-There is a [better way](docs/low-frame-rate.md).
-It was tested on a 45 Hz monitor, with lazer at 45 fps, and the latency stayed low (!) ([see the results](docs/low-frame-rate.md), or [try it yourself](docs/compositor.md)).
+**If you're here to fix stutter or latency with lazer on Linux,** take the [latency/stutter fixing tour](docs/fixing-tour.md).
+It starts with the [doctor](docs/stutter.md#run-the-doctor), a script that checks your Linux system for issues and works on any distro.
 
 > [!NOTE]
-> **Playing stable?**
-> To install stable on Linux, use [osu-winello](https://github.com/NelloKudo/osu-winello) instead: nothing here starts it.
-> The [doctor](docs/stutter.md#stable-and-osu-winello) also checks your system for stable/winello.
+> This wiki is about lazer. Stable/winello players should refer to the [osu-winello wiki](https://github.com/NelloKudo/osu-winello/wiki).
+> Regardless, the doctor can help detect issues for [stable/winello](docs/stutter.md#stable-and-osu-winello) too.
 
-## Documentation
+## Low latency without high fps
 
-| Page | What is in it |
-|---|---|
-| [Low latency at a low frame rate](docs/low-frame-rate.md) | how 45 fps can have low latency, why an integrated GPU is enough, the tested hardware |
-| [Stutter, delay and sound problems](docs/stutter.md) | what causes them, and how to find the cause with the doctor and the live view |
-| [What each patch does](docs/changes.md) | how much each one helps, and whether scores count with it |
-| [The patched compositor (niri)](docs/compositor.md) | how to start it, its shortcuts and settings, and how it compares to GNOME, KDE and others |
-| [Try it yourself](docs/getting-started.md) | the steps from installing Nix to playing, with the official or the patched lazer |
+One breakthrough discovered here is that *you don't need high fps for low latency*.
+Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
+There is a [better way](docs/low-frame-rate.md).
+It was tested on a 45 Hz monitor, with lazer at 45 fps, and the latency stayed low (!): [about 5 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen.
 
-## Four ways to play, compared
+To prove it, there is also a patched lazer, a patched compositor (the program that draws the desktop) and a launcher to [try them yourself](docs/launcher.md).
 
-You can play the official or the patched lazer, on your desktop or in the patched compositor (the program that draws the desktop).
-One launcher starts all four.
-The table compares only these four.
-The [tools](#tools-in-every-configuration) come on top, in each of them.
+## What is in this wiki
 
-| | Official lazer | Official lazer + patched compositor | Patched lazer | Patched lazer + patched compositor |
-|---|---|---|---|---|
-| **Total input lag on a 60 Hz display**\* | about 21 ms | about 6 ms | about 20 ms | **about 5 ms** |
-| Frame rate it needs for that | 1000 fps | 1000 fps | **only 60 fps** | **only 60 fps** |
-| GPU busy at that frame rate, on a laptop | 84 % | 84 % | **5 %** | **5 %** |
-| Hit sounds, with exclusive ALSA | up to 20 ms sooner | up to 20 ms sooner | up to 20 ms sooner | up to 20 ms sooner |
-| [Diagnoses what adds latency and stutter](docs/stutter.md) | doctor, and a live view of the sound | doctor, and a live view of late frames | doctor, and on Wayland also a live view of late frames and their causes | doctor, and a live view that also shows if the CPU or the GPU made a frame late |
-| **Why pick it** | you want to find out what adds to your latency, and keep your lazer and your desktop as they are | the lowest input lag that you can get with the official lazer | you play on a laptop that is too slow for 1000 fps, or you want to save battery and keep it cool, and stay on your desktop | the lowest input lag of all, even on a slow laptop or on battery, if you can play without scores |
-| Scores and pp | ✔ | ✔ | ✖ | ✖ |
-| **How to start it** | [on any desktop](docs/getting-started.md) | [from a TTY console](docs/compositor.md) | [on a Wayland desktop](docs/getting-started.md) | [from a TTY console](docs/compositor.md) |
+### Improve what you have now
 
-In the official lazer, more fps means less input lag.
-It draws frames without knowing when the display needs one, so only a very high frame rate makes sure that a fresh one is ready.
-At 1000 fps on a 60 Hz display, you never see 940 of the 1000 frames.
-The patched lazer draws only the 60 that you see, each one just before the display needs it.
-So they are about as fresh as at 1000 fps.
-[How it works](docs/low-frame-rate.md)
+Settings that help with the lazer you already play, without any patches.
 
-\* From the key press to the screen, without the keyboard and the display itself.
-These are estimates: we [measured 5.3 ms](docs/low-frame-rate.md) for the last column, on a laptop at 45 Hz, and added what each part costs in the others.
-Most other numbers are estimates too.
-If your computer cannot reach 1000 fps, the official lazer has more input lag than shown here.
+- [What you can fix today](docs/fixes.md) – input lag and stutter
+- [Audio latency](docs/audio-latency.md) – hit sounds up to 20 ms sooner
 
-"On your desktop" (the first and the third column) is for a compositor that draws right after each refresh.
-[GNOME and KDE draw later](docs/compositor.md#other-compositors), so they have less input lag than that.
-[What makes the difference, part by part](docs/changes.md)
+### Find out what causes your issues
 
-### Tools in every configuration
+Debugging tools for when the settings are not enough, or you don't know where to look.
+The [latency/stutter fixing tour](docs/fixing-tour.md) goes through them in three levels: quick, medium and advanced.
 
-- **The doctor.**
-  It runs more than 20 checks on your system and lazer, tells you what matters for low latency on Linux, and suggests fixes.
-  It also runs [without Nix](docs/stutter.md).
-  [What it checks](docs/stutter.md)
-- **Exclusive ALSA.** Lazer plays straight to your sound card, without the sound server of the desktop, with [alsaforce](https://github.com/rszyma/alsaforce), so hit sounds come up to 20 ms sooner.
-  Other programs cannot use that sound card while you play.
-- **A patched graphics driver (Mesa),** for fewer dropped frames in fullscreen on AMD GPUs.
-  It is off by default, and takes 5 to 20 minutes to compile.
+- [The doctor](docs/stutter.md#run-the-doctor) – checks your system and the running game
+- [Live latency breakdown](docs/live-latency-breakdown.md) – for deep debugging, if the doctor doesn't help. It shows each late frame and what made it late
 
-## How to start
+### What could be better in lazer
 
-There is no .exe to download, and nothing to install except [Nix](https://nixos.org/).
-One command downloads and starts everything.
-[Getting started](docs/getting-started.md) has all steps.
-You can start the launcher in two places, and pick the official or the patched lazer in both.
+Research on the biggest issues in lazer today, with patches that show how much there is to gain.
 
-**Not sure? Start on your desktop, and open the doctor first.**
-It shows what adds to your latency, and changes nothing.
+- [Where the latency comes from](docs/latency.md) – each step from the key press to the screen and to the sound
+- [Low latency at a low frame rate](docs/low-frame-rate.md) – why lazer should not need 1000 fps
+- [What each patch does](docs/patches.md) – the issues found so far, the biggest first
 
-### 1. On your desktop
+### Try it: the `#tty` mode
 
-```console
-nix run github:rszyma/osu-perf#launcher
-```
-
-In the menu, pick a build of lazer.
-For faster hit sounds, open "Sound" there, and pick your sound card.
-[More about it](docs/getting-started.md)
-
-![The menu of the launcher, with the settings and Launch](images/launcher.png)
-
-### 2. In the patched compositor, for the lowest latency
-
-Press Ctrl+Alt+F2, log in, and run:
+It runs lazer in a [patched compositor](docs/compositor.md), next to your desktop, without installing it:
 
 ```console
 nix run github:rszyma/osu-perf#tty
 ```
 
-It starts the same launcher in the [patched compositor](docs/compositor.md), next to your desktop.
-The first start takes some minutes to compile.
-With the official lazer, you can submit scores and get pp as usual, and still get the largest gain, the one from the compositor.
+It is for deep debugging, if the [doctor](docs/stutter.md) doesn't help:
 
-The live view shows the latency while you play, and why a frame was late:
+- **See the waterfall:** every step of a frame, from the game update to the screen, and how long each one took.
+- **Find out who is to blame:** your system, or a game that is too heavy for your PC.
+  On a normal desktop, the tools cannot always tell.
 
-![The live view after a session, with the latency, the late frames and their causes](images/live.png)
+![The waterfall of one late frame, with the time of each step](images/frame.png)
 
-### If you pick the patched lazer
+For the full picture, pick the patched lazer in the menu. It has no scores and no pp.
+The [launcher](docs/launcher.md) also runs on your normal desktop, and [this table](docs/comparison.md) compares all the ways to play.
 
-> [!WARNING]
-> With the patched lazer, you get no pp and cannot submit scores.
-> I have no plans for it to compete with the official lazer.
-> It exists only so that players can see how much better lazer could work if the osu! devs put a bit more effort into performance.
-> The optimizations were found and written by an LLM, but I directed the work and stayed in the loop.
-
-## Good to know
-
-- **Frame pacing stutters more on a badly configured system,** because each frame has little spare time.
-  Most causes are software and can be fixed.
-  [How to find them](docs/stutter.md)
-- **Keep lazer on OpenGL, the default on Linux.**
-  Frame pacing does not work with Vulkan yet, and Vulkan does not make lazer faster by itself.
-  [Why](docs/low-frame-rate.md#why-opengl-and-not-vulkan)
-- **We hope that the ideas get into the official lazer one day.**
-  The patches cannot, as they are.
-  [What is in the way](docs/changes.md#will-these-patches-get-into-lazer-and-niri)
-
-Thanks to [n0x86](https://github.com/xxrgo), whose [lazer fork](https://github.com/xxrgo/lazer-input-and-audio) gave us the ideas for two patches: drawing the cursor at its newest position, and judging a tap with the current song time.
+Thanks to [n0x86](https://github.com/xxrgo), whose [lazer fork](https://github.com/xxrgo/lazer-input-and-audio) gave me the ideas for two patches: drawing the cursor at its newest position, and judging a tap with the current song time.
 
 This project is not affiliated with osu! or ppy.

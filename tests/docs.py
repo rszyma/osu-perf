@@ -27,7 +27,9 @@ class Docs(unittest.TestCase):
         counts = {
             "System": len(re.findall(r'^@check\("system"', doctor, re.MULTILINE)),
             "Running game": len(re.findall(r'^@check\("osu"', doctor, re.MULTILINE)),
-            "Measured while you play": len(re.findall(r"fn check_\w+\(&self\) -> Option<Check>", read("live/src/session.rs"))),
+            "Measured while you play": len(
+                re.findall(r"fn check_\w+\(&self\) -> Option<Check>", read("live/src/session.rs"))
+            ),
         }
         for where, count in counts.items():
             self.assertGreater(count, 0)
@@ -42,13 +44,10 @@ class Docs(unittest.TestCase):
         def length(period, periods):
             return period * periods * 1000 / DEFAULT_RATE
 
-        page = "docs/getting-started.md"
-        self.expect(page, f"picks a {length(period, periods):.1f} ms buffer by default, instead of the {OSU_BUFFER} ms")
-        self.expect(page, f'set "Buffer" one step higher, to {length(period, periods + 1):.1f} ms')
-        self.expect(page, f'set "Period size" one step lower, to {period // 2} frames')
-        self.expect(page, f"halves the buffer to {length(period // 2, periods):.1f} ms")
+        text = f"The launcher starts with {length(period, periods):.1f} ms ({period} x {periods})"
+        self.expect("docs/audio-latency.md", text)
         saved = round(OSU_BUFFER - length(period, periods))
-        self.expect("docs/changes.md", f"about {saved} ms with the [default buffer of the launcher]")
+        self.expect("docs/patches.md", f"about {saved} ms with the [default buffer of the launcher]")
 
 
 if __name__ == "__main__":
