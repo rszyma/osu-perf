@@ -65,7 +65,7 @@
           )
         ) fixes;
       launcherFor = system: rec {
-        default = osu-perf;
+        default = launcher;
 
         # The launcher: picks how to build osu and its latency settings on one screen, then
         # builds osu from the parts below (with the system's nix) and runs it.
@@ -75,6 +75,7 @@
           flake = "path:${self}";
           inherit lockedVersions;
         };
+        launcher = osu-perf;
         doctor = osu-perf.doctor;
         # `osu-perf doctor` gets these only when they are needed, for --live and --watch.
         inherit (osu-perf) live;
