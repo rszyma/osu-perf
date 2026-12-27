@@ -4,7 +4,8 @@ When you move the cursor or press a key in osu!lazer, you see it on the screen, 
 On both ways, most of the time is waiting:
 
 - **To the screen, for the compositor,** the program that draws the desktop.
-  It can hold a finished picture for almost a full refresh, about 16 ms at 60 Hz.
+  On Hyprland, niri and Sway, a finished frame waits about 16 ms there at 60 Hz.
+  GNOME and KDE [are faster by themselves](fixes.md#which-compositors-draw-late), and the [patched niri](patched-niri.md) needs only 2 to 3 ms.
 - **To the ears, for the sound buffer.**
   The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 
