@@ -37,7 +37,7 @@ The [fixing tour](docs/fixing-tour.md) uses these in the right order, from quick
 
 - [The doctor](docs/stutter.md): checks your system and the running game
 - [Live view](docs/live-latency-breakdown.md): shows late frames and what made them late
-- [The patched compositor](docs/patched-niri.md), or `#tty` mode: for deep debugging, if the doctor does not help
+- [The patched niri](docs/patched-niri.md), or `#tty` mode: a compositor with less input lag, to try once or to use every day
 
 With the patched lazer in the `#tty` mode, the live view follows each frame to the screen.
 So you see the waterfall below, and find out what is to blame: your system, the game, or a PC that is too slow for it.
