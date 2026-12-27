@@ -18,23 +18,22 @@ if ! niri msg --json outputs | jq -e 'any(.[]; .current_mode != null)' >/dev/nul
 fi
 
 # niri takes the mode that the monitor prefers, which often is 60 Hz. Without a refresh rate,
-# "mode" picks the highest one of that resolution. An output in the user's config stays as it is.
+# "mode" picks the highest one of that resolution. VRR is on only while a window is fullscreen, see
+# niri.kdl: with it, a late frame comes a bit later, not a whole refresh.
+# An output in the user's config, by its name or by its make, model and serial, stays as it is.
 config="$HOME/.config/osu-perf/niri.kdl"
-if ! grep -qsE '^[[:space:]]*output[[:space:]]' "$config"; then
-  niri msg --json outputs |
-    jq -r '.[] | select(.current_mode != null and (.is_custom_mode | not))
-      | [.name, (.modes[.current_mode] | "\(.width)x\(.height)")] | @tsv' |
-    while IFS=$'\t' read -r name mode; do
-      niri msg output "$name" mode "$mode" </dev/null || true
-    done
-  # VRR only while a window is fullscreen, see niri.kdl: with it, a late frame comes a bit later,
-  # not a whole refresh.
-  niri msg --json outputs |
-    jq -r '.[] | select(.current_mode != null and .vrr_supported) | .name' |
-    while read -r name; do
-      niri msg output "$name" vrr on --on-demand </dev/null || true
-    done
-fi
+in_config() {
+  grep -sE '^[[:space:]]*output[[:space:]]' "$config" | grep -iF -e "\"$1\"" -e "\"$2\"" >/dev/null
+}
+niri msg --json outputs |
+  jq -r '.[] | select(.current_mode != null)
+    | [.name, "\(.make) \(.model) \(.serial // "Unknown")", .is_custom_mode, .vrr_supported,
+      (.modes[.current_mode] | "\(.width)x\(.height)")] | @tsv' |
+  while IFS=$'\t' read -r name monitor custom vrr mode; do
+    if in_config "$name" "$monitor"; then continue; fi
+    [ "$custom" = true ] || niri msg output "$name" mode "$mode" </dev/null || true
+    [ "$vrr" = false ] || niri msg output "$name" vrr on --on-demand </dev/null || true
+  done
 
 # New windows open on the focused output, at first the one that niri sorts first, so focus the
 # fastest one. osu! goes to fullscreen on SDL's first display, which is the largest one without

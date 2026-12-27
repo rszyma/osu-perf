@@ -79,11 +79,10 @@ For example, to set the monitor for lazer and its refresh rate, press Super+Ente
 ```kdl
 output "DP-1" {
     mode "1920x1080@143.981"
+    variable-refresh-rate on-demand=true // VRR, only in fullscreen
     focus-at-startup // lazer opens on this monitor
 }
 ```
-
-If you have more monitors, add them too, or they may not run at their highest refresh rate.
 
 ## Graphics driver outside NixOS
 
