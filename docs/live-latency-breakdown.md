@@ -8,7 +8,7 @@ It does not work with stable. [Back to the wiki](../README.md)
 
 ## Start it
 
-You need [Nix](launcher.md#1-install-nix).
+You need [Nix with flakes](launcher.md#1-install-nix).
 
 - **With the launcher:** pick "Launch with live view" in the [menu](launcher.md).
 - **For a lazer that already runs:** `nix run github:rszyma/osu-perf#doctor -- --live`.
@@ -22,7 +22,7 @@ How much you see [depends on your lazer and your desktop](#what-it-shows-on-your
 The pictures are from an older version, so some rows have other names now.
 
 **1. Look at the whole session.**
-Each column is 5 seconds, and a number in the row "stutter" marks a late frame.
+A number in the row "stutter" marks a late frame.
 The list below the chart sorts them by cause:
 
 ![The live view after a session, with the latency, the late frames and their causes](../images/live.png)
@@ -33,7 +33,7 @@ Compare "this frame" with "typical":
 
 ![One late frame, with the time of each step](../images/frame.png)
 
-Here, the game update and the CPU took far too long.
+Here, the CPU took far too long.
 The GPU did not, so a faster graphics card would not have helped.
 
 **3. Find out why.**
@@ -49,14 +49,14 @@ The row "cause" has the first letter of each:
 |---|---|---|
 | **C**PU too slow | an update or the drawing took too long | `d`: CPU clocks, heat |
 | **G**PU too slow | the GPU took too long | `d`: GPU clocks, heat |
-| **W**aited for CPU | something else used the CPU | close the program that it names |
-| **M**emory cleanup | .NET paused the game | no known fix |
+| **W**aited for CPU | something else used the CPU | see the reason next to it |
+| **M**emory cleanup | .NET paused the game | rare in the patched lazer |
 | **B**locked | a thread of the game slept | no known fix |
 | **F**reeze | no new frame for several refreshes | no known fix |
 | **J**ust too late | finished, but missed the refresh | see the reason next to it |
 | **N**iri too slow | the compositor was late | `d`: clocks |
-| **D**isplay late | the screen was late | [trace it](stutter.md#live-view-and-traces) |
-| **S**low game | no new frame in time | use the patched lazer |
+| **D**isplay late | shown too late | [trace it](stutter.md#live-view-and-traces) |
+| **S**low game | no new frame in time | the patched lazer tells why |
 | **U**nknown | no step was slow | [trace it](stutter.md#live-view-and-traces) |
 
 ## The rows of the chart
@@ -65,7 +65,7 @@ The row "cause" has the first letter of each:
 |---|---|---|
 | Latency | from the game update to the screen | low and short lines |
 | stutter | how many refreshes the longest frame stayed | no number |
-| scanout | `·` direct, `◆` drawn again by the compositor | `·`, or no row at all |
+| scanout | `·` direct, `◆` drawn again by the compositor | `·`, or in niri, no row |
 | audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |
 
 An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](audio-latency.md#if-it-crackles).
@@ -102,7 +102,7 @@ It needs frame pacing for all of this.
 ## Keep or send a session
 
 The launcher keeps the last session in `~/.cache/osu-perf/last-session.jsonl`, until you play the next one.
-Copy it to keep it or to send it to a helper.
+Copy it to keep or send it.
 To open it:
 
 ```console

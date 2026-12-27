@@ -14,11 +14,13 @@ It starts with the [doctor](docs/stutter.md#run-the-doctor), a script that check
 ## Low latency without high fps
 
 One breakthrough discovered here is that *you don't need high fps for low latency*.
-Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
-There is a [better way](docs/low-frame-rate.md).
-It was tested with a patched lazer (no scores, no pp) on a 45 Hz monitor at 45 fps, and the latency stayed low (!): [about 5 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen.
+On a 45 Hz monitor, with lazer at only 45 fps, a frame took [about 5 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen.
 
-To prove it, there is also a patched lazer, a patched compositor (the program that draws the desktop) and a launcher to [try them yourself](docs/launcher.md).
+Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
+There is a [better way](docs/low-frame-rate.md): draw each frame just before the display needs it.
+
+If you say that stable feels better than lazer, you're not crazy.
+[Play the patched lazer in the patched compositor](docs/compositor.md), and feel how good lazer could be.
 
 ## What is in this wiki
 
@@ -37,16 +39,16 @@ The [fixing tour](docs/fixing-tour.md) uses these in the right order, from quick
 - [Live view](docs/live-latency-breakdown.md): shows late frames and what made them late
 - [The patched compositor](docs/compositor.md), or `#tty` mode: for deep debugging, if the doctor does not help
 
-In the `#tty` mode, the live view can follow each frame until it is on the screen.
+With the patched lazer in the `#tty` mode, the live view follows each frame to the screen.
 So you see the waterfall below, and find out what is to blame: your system, the game, or a PC that is too slow for it.
 
 ![The waterfall of one late frame, with the time of each step](images/frame.png)
 
-This frame took 44 ms, not the typical 6 ms, mostly because of the game update and the CPU.
+This frame took 44 ms, not the typical 6 ms, mostly because of the CPU.
 
 ### What could be better in lazer
 
-Research on where lazer loses time, and what changes when you patch it.
+The biggest latency and stutter issues found in lazer so far, and patches for them.
 
 - [Where the latency comes from](docs/latency.md): from the key press to the screen and to the sound
 - [Low latency at a low frame rate](docs/low-frame-rate.md): how 45 fps can be enough

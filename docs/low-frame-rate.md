@@ -2,13 +2,12 @@
 
 You do not need high fps for low latency.
 A home and office laptop from 2021 ran osu!lazer ("lazer" below) at **45 fps on a 45 Hz display**.
-From the game update to the screen, a frame took **5.25 ms**, a quarter of one refresh.
+From the game update to the screen, a frame typically took **5.25 ms**, a quarter of one refresh.
 
 This needs the [patched lazer](patches.md), and works best with the [patched compositor](compositor.md) (the program that draws the desktop).
 You can try both without installing them.
 [Back to the wiki](../README.md)
 
-<a id="the-measurement"></a>
 ## Why it works
 
 The display shows one frame per refresh, so only the age of that one frame counts.
@@ -32,7 +31,7 @@ Example without pacing, the frame starts too early: 21 ms old
 |<------------------------ 22.2 ms ------------------------->|
 ```
 
-At 1000 fps, a fresh frame is always ready, but the display never shows more than 950 of them.
+At 1000 fps, a fresh frame is always ready, but more than 950 of them are never shown.
 **Frame pacing** draws only the frame that you see, and starts it as late as is safe:
 
 | | 1000 fps | 45 fps with pacing |
@@ -42,7 +41,7 @@ At 1000 fps, a fresh frame is always ready, but the display never shows more tha
 | Compositor and refresh | about 2 ms | 2.03 ms |
 | **Age on the screen** | **4.5 to 5.5 ms** (calculated) | **5.25 ms** (measured) |
 
-Both need a compositor that draws late, too.
+Both need a compositor that also draws late.
 Otherwise, each frame [waits almost a full refresh longer](latency.md#from-the-key-press-to-the-screen).
 
 ## The VSync modes of lazer
@@ -53,15 +52,16 @@ Neither of them aims a frame at the next refresh (from the source code, not meas
   That costs 17 to 33 ms at 60 Hz (estimate).
 - **"VSync (VRR low latency)"** draws slightly fewer frames than the display can show, such as 58 fps at 60 Hz.
   With VRR (FreeSync, G-Sync), the display waits for each frame, and the author reports [about 3 times less input lag](https://github.com/ppy/osu-framework/commit/e9a9dd821) than with VSync.
-  Without VRR, the latency drifts, and about 2 refreshes per second get no new frame.
+  Without VRR, the latency drifts, and 2 or more refreshes per second get no new frame (calculated).
 
 Frame pacing gives each refresh its own frame, always at the same short time before it, so it does not need VRR.
-The two are not compared on a VRR display yet.
+Frame pacing and the VRR mode are not compared on a VRR display yet.
 
 ## Hits are not judged at 45 fps
 
 Lazer judges hits in its game updates, which run apart from the drawing.
-In the patched lazer, a key press also starts an update at once: half of the presses waited less than 0.12 ms for it, and 99 % less than 0.82 ms.
+In the patched lazer, a key press also starts an update at once.
+On the test laptop, half of the presses waited less than 0.12 ms for it, and 99 % less than 0.82 ms.
 
 Keep lazer on "Multithreaded" (Settings > Graphics > Renderer > Threading mode).
 In single-threaded mode, updates wait for the drawing.
@@ -83,7 +83,7 @@ That should also mean less heat and a longer battery life, but neither is measur
 ## An integrated GPU is enough
 
 The 5.25 ms come from an integrated GPU, the one inside the CPU.
-With frame pacing, even an infinitely fast graphics card would save less than a millisecond per frame.
+With frame pacing, even an infinitely fast graphics card would typically save less than a millisecond per frame.
 
 If your computer has both, run lazer on the integrated GPU, and connect the display to it.
 [Copying frames between two GPUs](fixes.md#use-the-gpu-that-has-the-display) costs more than 1 ms.
@@ -91,7 +91,8 @@ If your computer has both, run lazer on the integrated GPU, and connect the disp
 ## Why OpenGL and not Vulkan
 
 Frame pacing works only with OpenGL so far, the default of lazer on Linux.
-Vulkan is on the to-do list, but it is not faster by itself: it helps games that need a lot of CPU time to draw, and lazer draws simple 2D pictures.
+Vulkan is on the to-do list, and not measured in lazer yet.
+It mostly helps games that need a lot of CPU time to draw, and lazer draws simple 2D pictures.
 
 ## Tested hardware
 
@@ -106,6 +107,7 @@ Both run NixOS with its stock Linux 7.3 kernel and the patched compositor.
 Intel GPUs, and displays on an NVIDIA card, are not tested yet.
 Results from other hardware are welcome.
 
+<a id="the-measurement"></a>
 ## How it was measured
 
 On the laptop, 2026-12-26, plugged in, at high clocks, with the GPU [kept from sleeping](fixes.md#keep-the-gpu-awake).

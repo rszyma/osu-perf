@@ -16,7 +16,7 @@ curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf/main/doctor/doctor.p
 python3 doctor.py
 ```
 
-**With [Nix](launcher.md#1-install-nix),** one command does both:
+**With [Nix and flakes](launcher.md#1-install-nix),** one command does both:
 
 ```console
 nix run github:rszyma/osu-perf#doctor

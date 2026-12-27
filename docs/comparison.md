@@ -8,13 +8,12 @@ Pick the one that fits you:
 - **A computer that is too slow for 1000 fps:** the patched lazer, on your desktop or in the patched compositor.
 - **No change to your setup:** the official lazer on your desktop.
 
-**On GNOME and KDE,** the patched compositor gains you less, because they already draw late by themselves.
-How much is left to gain is not measured.
+**On GNOME and KDE,** the gain of the patched compositor is smaller (not measured), because they already draw late.
 
 > [!WARNING]
 > The patched lazer submits no scores and gives no pp.
 
-You can try all of them without installing: the [launcher](launcher.md) runs on your desktop, and [another command](compositor.md) starts it in the patched compositor.
+You can try all of them without installing: start the [launcher](launcher.md) on your desktop, or in the patched compositor.
 [Back to the wiki](../README.md)
 
 ## Side by side

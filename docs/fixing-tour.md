@@ -16,7 +16,7 @@ For stable/winello, the tour ends here.
 
 ## Level 2: medium
 
-You need [Nix](launcher.md#1-install-nix) from here on.
+You need [Nix with flakes](launcher.md#1-install-nix) from here on.
 Your scores still count.
 
 3. **Get your [hit sounds sooner](audio-latency.md)** with exclusive ALSA.
@@ -25,22 +25,15 @@ Your scores still count.
    It shows if the sound cuts out, and if the CPU or the GPU is too hot or clocks down.
 5. **Play in the [patched compositor](compositor.md)** (`#tty`), again with the live view.
    Now it also shows late frames.
-   If the stutter is gone, it probably came from your desktop.
+   If the stutter is gone, it probably came from your desktop, so you can keep playing here.
 
 ## Level 3: advanced
 
 The patched lazer has no scores and no pp, so use it only to find the cause.
 
-6. **Play the [patched lazer](patches.md#lazer) in the patched compositor.**
-   The live view then names the cause of each late frame:
-
-   | It says | Look at |
-   |---|---|
-   | "Waited for CPU", "Niri too slow" | your system: [fixes for stutter](fixes.md#less-stutter) |
-   | "CPU too slow" or "GPU too slow", with low clocks | your system: [fixes for stutter](fixes.md#less-stutter) |
-   | "CPU too slow" or "GPU too slow" for most frames, with high clocks | the game is too heavy for your PC: try a [lower refresh rate](low-frame-rate.md) |
-   | "Memory cleanup", or a heavy frame now and then | the game: no known fix |
-   | "Unknown", "Display late" | step 7 |
-
+6. **Play the patched lazer in the patched compositor.**
+   The live view then names [the cause of each late frame](live-latency-breakdown.md#the-causes):
+   - **Your system:** another program used the CPU, or the clocks are low.
+   - **Your PC is too slow:** most frames take too long, although the clocks are high.
+   - **The game:** memory cleanup, or a heavy frame now and then.
 7. **[Trace](stutter.md#live-view-and-traces) the rest:** `--watch` for the picture, `--watch-sound` for the sound.
-   If a trace names a program, close it while you play.

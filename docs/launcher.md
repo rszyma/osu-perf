@@ -12,9 +12,9 @@ You need Linux on a 64-bit Intel or AMD processor, but no gaming PC and no fast 
 Nix runs programs without mixing them into your system, on any distro.
 
 1. Install Nix with a command from [its download page](https://nixos.org/download/).
-   The page recommends the first one for systems with SELinux disabled.
-   Fedora has SELinux on, and osu-perf is not tested there yet.
-2. Turn on two features that the launcher needs:
+   The first one is only for systems with SELinux disabled.
+   Fedora has it on, so take the second one there (not tested yet).
+2. Turn on flakes, also if you already had Nix:
 
    ```console
    mkdir -p ~/.config/nix
@@ -49,7 +49,8 @@ If the download fails, run the command again.
    | patched lazer | lazer with [experimental patches](patches.md#lazer), compiled in 1 to 2 minutes |
 
 2. Go to the one that you want, and press Enter.
-   If the system lazer is "not found in $PATH", as is probable with a Flatpak or an AppImage, take lazer-tracking.
+   If the system lazer is "not found in $PATH", take lazer-tracking.
+   If yours is a Flatpak, its maps are probably missing there.
 3. Press Esc twice, which brings you to "Launch", and press Enter.
    Lazer starts when the download or the build is done.
 
@@ -57,43 +58,45 @@ If the download fails, run the command again.
 > The patched lazer submits no scores, gives no pp and has no multiplayer.
 > To keep them, pick an official build.
 
-The launcher remembers what you picked, so next time you only press Enter.
+The launcher remembers what you picked, so next time, run the same command and press Enter.
 
 ### Sound
 
 Open "Sound" in the menu, and pick your sound card as "ALSA device".
-Hit sounds then come [about 16 ms sooner](audio-latency.md) (estimate), with the official lazer too.
+Hit sounds then come about 16 ms sooner (estimate), with the official lazer too.
+Other programs are silent on that card while you play.
+[Audio latency](audio-latency.md) has the details.
 
 ### The other settings
 
 You can leave them as they are.
-The menu explains each one below the list:
+"Frames and input" works only with the patched lazer:
 
 ![The settings for frames and input, at their defaults](../images/settings.png)
 
 ## 4. Try the patched compositor
 
-It has the lowest input lag, also with the official lazer, and runs next to your desktop.
-[Start it](compositor.md), or [compare](comparison.md) all the ways to play first.
+The compositor is the program that draws the desktop, and the patched one adds almost no input lag.
+[Start it](compositor.md) next to your desktop, or [compare](comparison.md) all the ways to play first.
 
 ## Systems that need more
 
 - **X11 desktop:** the launcher works, but [frame pacing](low-frame-rate.md) (low latency at a low frame rate) needs Wayland.
 - **Only an NVIDIA card, and not NixOS:** the system lazer works as usual.
-  The other two builds need [an extra driver setup](compositor.md#graphics-driver).
+  The other two builds need [extra setup](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md), which is not tested yet.
 - **ARM, such as a Raspberry Pi:** only the [doctor](stutter.md) works.
 
 Outside NixOS, lazer-tracking and the patched lazer are not tested on a real graphics card yet.
 
 ## Remove everything
 
-The second command also deletes everything else from Nix that is not in use:
+The second command deletes everything from Nix that is not in use:
 
 ```console
 rm -rf ~/.local/state/osu-perf-launcher ~/.cache/osu-perf ~/.config/osu-perf
 nix-collect-garbage
 ```
 
-Your lazer data stays, and so does [Nix](https://nix.dev/manual/nix/latest/installation/uninstall).
+Your lazer data stays, and Nix too ([how to uninstall it](https://nix.dev/manual/nix/latest/installation/uninstall)).
 If you picked a sound card in the launcher, lazer still uses it.
 Pick another output device in lazer: Settings > Audio.

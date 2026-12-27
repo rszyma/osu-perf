@@ -6,7 +6,7 @@ On both, most of the time is waiting:
 - **To the screen, for the compositor,** the program that draws the desktop.
   It can hold a finished picture for almost a full refresh, about 16 ms at 60 Hz.
 - **To the ears, for the sound buffer.**
-  The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md).
+  The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 
 If you only want less of it, see [what you can fix today](fixes.md). [Back to the wiki](../README.md)
 
@@ -20,11 +20,12 @@ On a 60 Hz display (estimates, based on the measurement below):
 | Update and draw the frame | 2 to 3 ms | 2 to 3 ms |
 | **Compositor and screen,** if the compositor draws early | **about 16 ms** | **about 16 ms** |
 | **Compositor and screen,** if it draws late | **2 to 3 ms** | **2 to 3 ms** |
-| **Total** | **about 20 ms, or 5 to 6 ms** | **about 20 ms, or 5 to 6 ms** |
+| **Total,** early | **about 20 ms** | **about 20 ms** |
+| **Total,** late | **5 to 6 ms** | **5 to 6 ms** |
 
 "Early" means right after a refresh, so your frame has to wait for the next one.
-"Late" means just before the refresh, as in the [patched compositor](compositor.md).
-GNOME and KDE [also draw late](fixes.md#which-compositors-draw-late), but lazer is not measured there.
+"Late" means just before the refresh, and the 2 to 3 ms are for the [patched compositor](compositor.md).
+GNOME and KDE [also draw late](fixes.md#which-compositors-draw-late), but are not measured.
 
 Both versions of lazer have about the same latency, but the patched one needs [only 60 fps](low-frame-rate.md) for it.
 
@@ -64,7 +65,7 @@ Even a very small one of 2.2 ms is two thirds of the way:
 | the audio thread starts the sound | 0.08 ms | 0.17 ms |
 | **the sound waits in the buffer** (calculated) | **1.81 ms** | **2.18 ms** |
 
-This is the same session, with 2,088 key presses and [exclusive ALSA](audio-latency.md).
+From the same session as the 5.25 ms, with 2,088 key presses and [exclusive ALSA](audio-latency.md).
 
 ## What less latency does not change
 
@@ -79,7 +80,7 @@ This is the same session, with 2,088 key presses and [exclusive ALSA](audio-late
 
 - **The keyboard and the mouse:** 0.5 ms on average at 1000 reports per second, and 4 ms at 125 (calculated).
 - **The display:** its pixels need time to change.
-- **The headphones:** little with wires, but Bluetooth adds tens of milliseconds.
+- **The sound chip and the headphones:** Bluetooth adds tens of milliseconds.
 
 ## Lazer and stable
 

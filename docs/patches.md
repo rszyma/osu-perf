@@ -51,7 +51,7 @@ Two problems in it cost frames or GPU time when lazer runs in fullscreen on an A
   The [patch](../nix/mesa-with-fix/egl-wayland-trim-buffers-by-time.patch) keeps them for longer, so fewer frames get dropped.
 - **Direct scanout fix:** with some integrated GPUs of Ryzen 7000 and 9000, the display cannot read the frames of lazer directly.
   The compositor then copies each one.
-  This was found in niri.
+  This is tested only in niri.
   The [patch](../nix/mesa-with-fix/radeonsi-no-undisplayable-dcc-for-scanout.patch), together with a [second one](../nix/mesa-with-fix/egl-wayland-surface-feedback-dmabuf-v6.patch) by a Mesa contributor, removes that copy.
 
 **Try it:** turn on "Patched Mesa" in the launcher, which has both fixes.
@@ -73,7 +73,7 @@ Frame pacing, fewer garbage collections and the short scheduler slice have the l
 ### Frame pacing
 
 The official lazer does not know when the display needs a frame.
-So [only a very high frame rate](https://github.com/ppy/osu/wiki/Latency-and-unlimited-frame-rates) makes sure that a fresh one is ready, and most of the frames are never shown.
+So only a very high frame rate makes sure that a fresh one is ready, and most of the frames are never shown.
 
 With frame pacing, lazer draws one frame per refresh, and finishes it just before the compositor needs it.
 So at 180 fps, [or even 45](low-frame-rate.md), the input lag is about the same as at 1000 fps (calculated, not measured side by side).
