@@ -47,7 +47,7 @@ class Screen:
 
     def run(self):
         """Shows the screen until the user picks Launch: fails on Ctrl+Q. The cursor starts on Launch, so Enter
-        builds and starts osu with the remembered picks."""
+        builds and starts lazer with the remembered picks."""
         self.terminal.take()
         first = True
         while True:
@@ -64,7 +64,7 @@ class Screen:
             elif self.open and self.open != PROFILE and SETTINGS[self.open].range:
                 typing = "[0-9]"
             # Keys pressed before the first frame, such as Enter while nix still downloads the launcher, would
-            # start osu before anyone sees the menu.
+            # start lazer before anyone sees the menu.
             if first:
                 self.terminal.drop_keys()
                 first = False
@@ -100,14 +100,14 @@ class Screen:
         return advice and advice.next
 
     def rows(self):
-        live_about = "Starts osu, and shows here what makes it stutter."
+        live_about = "Starts lazer, and shows here what makes it stutter."
         if self.estimates.for_live_view():
             live_about += " The first time, it needs the Rust compiler."
         # Launch comes first, so that an open group does not move it.
         rows = [
-            Row(f"{'Launch':<25} {self.estimates.for_launch(self.picks)}", "launch", "Starts osu."),
+            Row(f"{'Launch':<25} {self.estimates.for_launch(self.picks)}", "launch", "Starts lazer."),
             Row(f"{'Launch with live view':<25} {self.estimates.for_live_view()}".rstrip(), "launch_live", live_about),
-            Row("Doctor", "doctor", "Checks the settings of the system and a running osu."),
+            Row("Doctor", "doctor", "Checks the settings of the system and the running game."),
             Row(""),
         ]
         # The heading of the settings: they are the ones of the profile.
@@ -175,15 +175,15 @@ class Screen:
         if unused:
             value = "—"
             if id == "periods" and picks.applies("period"):
-                # osu asks for 10 ms, and BASS makes it at least two periods.
-                value = f"{2 * DEFAULT_PERIOD_MS} ms · osu default"
+                # lazer asks for 10 ms, and BASS makes it at least two periods.
+                value = f"{2 * DEFAULT_PERIOD_MS} ms · lazer default"
             label = f"{title}{value}".replace(RESET, RESET + DIM)
             about = f"{capitalized(unused)}\n\n{GRAY}{text}\n\n{setting.explain(picks)}"
             return Row(f"{DIM}{label}{RESET}", id, about)
 
         value, extra = setting.label(picks[id], picks), ""
         if picks[id] == "unset":
-            extra = "osu default"
+            extra = "lazer default"
         elif picks[id] == "locked":
             value = setting.place("locked")  # the usual source needs no name here
         elif hasattr(setting, "place") and not picks[id].startswith("ref:"):
@@ -274,7 +274,7 @@ class Screen:
     # --- the keys -----------------------------------------------------------------
 
     def handle(self, action):
-        """Does what the key is for. Returns whether osu launches."""
+        """Does what the key is for. Returns whether lazer launches."""
         at = self.at
         if action == "esc":
             self.close()
@@ -438,12 +438,12 @@ class Screen:
 
     def ask_command(self, setting):
         now = self.picks[setting.id]
-        header = f"{setting.title}: osu's command goes after it, e.g. mangohud"
+        header = f"{setting.title}: lazer's command goes after it, e.g. mangohud"
         typed = self.terminal.ask(header, "" if now == "none" else now.removeprefix("cmd:"))
         if typed is None:
             return ""
         if not setting.valid(f"cmd:{typed}"):
-            self.status = f"{setting.title}: no command typed; pick none to start osu without one"
+            self.status = f"{setting.title}: no command typed; pick none to start lazer without one"
             return ""
         return f"cmd:{typed}"
 

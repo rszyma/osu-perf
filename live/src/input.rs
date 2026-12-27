@@ -279,7 +279,7 @@ impl SoundBuffer {
             Some((period, periods)) => {
                 let least = self.ms((period * (periods - 1)).into());
                 format!(
-                    "in the launcher, set Period size to {period} frames and Buffer to {periods} periods: osu! can then be {least:.2} ms late, now {:.2} ms",
+                    "in the launcher, set Period size to {period} frames and Buffer to {periods} periods: lazer can then be {least:.2} ms late, now {:.2} ms",
                     self.ms(self.room())
                 )
             }

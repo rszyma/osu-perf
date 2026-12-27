@@ -1,6 +1,6 @@
 """The settings of the launcher, each with its texts, its values, and when it applies.
 
-Values are text, as in the remembered files: "unset" leaves osu's own value. To add a setting, write a
+Values are text, as in the remembered files: "unset" leaves lazer's own value. To add a setting, write a
 class: it shows on its page in the order of this file."""
 
 import inspect
@@ -11,13 +11,13 @@ import sound
 import system
 from common import DOT, FRAME_LOG, GRAY, RESET, capitalized, die, good, have_terminal, milliseconds, tilde, warn
 
-# osu's own sample rate and period (in ms), and osu-framework's update rate. They stay when the variables
+# lazer's own sample rate and period (in ms), and osu-framework's update rate. They stay when the variables
 # are not set.
 DEFAULT_RATE = 44100
 DEFAULT_PERIOD_MS = 10
 DEFAULT_UPDATE_RATE = 1000
 
-PAGES = {"game": "osu!", "graphics": "Graphics", "sound": "Sound", "input": "Frames and input", "extras": "Extras"}
+PAGES = {"game": "lazer", "graphics": "Graphics", "sound": "Sound", "input": "Frames and input", "extras": "Extras"}
 SETTINGS = {}  # by id
 NOT_SUBMITTED = "unofficial: scores are not submitted, no pp"
 
@@ -33,18 +33,18 @@ class Need:
 
 
 def reads_framework_settings(picks):
-    """Whether the picked osu reads the settings of the patched osu-framework."""
+    """Whether the picked lazer reads the settings of the patched osu-framework."""
     return picks["osu"] == "source" or (picks["osu"] == "path" and system.path_kind() == "patched")
 
 
-SOURCE_BUILD = Need("only for the patched osu", lambda picks: picks["osu"] == "source")
-PATCHED_OSU = Need("only for the patched osu", reads_framework_settings)
+SOURCE_BUILD = Need("only for the patched lazer", lambda picks: picks["osu"] == "source")
+PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
 PACING = Need("only with frame pacing on", lambda picks: picks["pacing"] != "0")
 DEVICE = Need("only with an ALSA device picked", lambda picks: picks["device"] != "skip")
 PROFILE_TOOLS = Need("needs pw-dump and wpctl on your system", lambda picks: system.has_profile_tools())
-# The variables also work without a device: alsaforce uses them for the one which osu opens.
+# The variables also work without a device: alsaforce uses them for the one which lazer opens.
 RATE_USED = Need(DEVICE.text, lambda picks: DEVICE.met(picks) or picks.lock("rate"))
 PERIOD_USED = Need(DEVICE.text, lambda picks: DEVICE.met(picks) or picks.lock("period"))
 PERIOD_SET = Need("only with a period size set", lambda picks: picks["period"] != "unset")
@@ -141,7 +141,7 @@ class Number(Setting):
     pattern = r"[1-9][0-9]*"
     unit = ""
     usual = ()
-    own = None  # osu's own value, which "unset" means. Only usual values which are better show.
+    own = None  # lazer's own value, which "unset" means. Only usual values which are better show.
 
     @property
     def range(self):
@@ -170,12 +170,12 @@ class Number(Setting):
         return value > own
 
 
-# --- osu! -----------------------------------------------------------------------
+# --- lazer -----------------------------------------------------------------------
 
 
 class Osu(Setting):
-    id, page, title, what, file = "osu", "game", "osu", "osu build", "osu"
-    about = "which osu! to run"
+    id, page, title, what, file = "osu", "game", "lazer", "lazer build", "osu"
+    about = "which lazer to run"
     values = ("path", "release", "source")
     estimated = True
     warns_in_row = True
@@ -188,7 +188,7 @@ class Osu(Setting):
         return value
 
     def label(self, value, picks):
-        return {"source": "patched osu!", "release": "lazer-tracking", "path": "system osu!"}[value]
+        return {"source": "patched lazer", "release": "lazer-tracking", "path": "system lazer"}[value]
 
     def fact(self, value, picks):
         if value == "release":
@@ -206,7 +206,7 @@ class Osu(Setting):
     def describe(self, value, picks):
         if value == "source":
             return (
-                "osu! and osu-framework with the latency patches, built on this computer from the two sources below. "
+                "lazer and osu-framework with the latency patches, built on this computer from the two sources below. "
                 "That takes 1-2 minutes after a change."
             )
         if value == "release":
@@ -217,8 +217,8 @@ class Osu(Setting):
                 "It does not have the latency patches, so frame pacing, the update rate and the key delay do not apply."
             )
         if system.path_kind() == "missing":
-            return "The osu! which is installed on this computer. None was found in $PATH."
-        return f"The osu! which is installed on this computer, without a build: {system.path_osu()}"
+            return "The lazer which is installed on this computer. None was found in $PATH."
+        return f"The lazer which is installed on this computer, without a build: {system.path_osu()}"
 
     def explain(self, picks):
         return self.describe(picks["osu"], picks)
@@ -320,8 +320,8 @@ def newest(name):
 
 
 class OsuSource(Source):
-    id, title, what, file = "osu_src", "osu source", "osu source", "osu-source"
-    about = "where the code of the patched osu comes from"
+    id, title, what, file = "osu_src", "lazer source", "lazer source", "osu-source"
+    about = "where the code of the patched lazer comes from"
     input, repository = "osu-with-patches", "osu"
 
 
@@ -337,10 +337,10 @@ class FrameworkSource(Source):
 class Video(Setting):
     id, page, title, what = "video", "graphics", "Display protocol", "display protocol"
     file, env = "display-protocol", "SDL_VIDEO_DRIVER"
-    about = "whether osu runs natively on Wayland, or on X11 through Xwayland"
+    about = "whether lazer runs natively on Wayland, or on X11 through Xwayland"
     help = """
         Without this setting the release lets its SDL pick, which can be X11 even on Wayland. X11 is mainly to compare, and a fallback when Wayland breaks.
-        The patched Mesa and the frame pacing apply only on Wayland: on X11, osu uses GLX with the system's Mesa.
+        The patched Mesa and the frame pacing apply only on Wayland: on X11, lazer uses GLX with the system's Mesa.
     """
     values = ("wayland", "x11")
     switches = True
@@ -362,7 +362,7 @@ class Video(Setting):
 
 class Mesa(Setting):
     id, page, title, what, file = "mesa", "graphics", "Patched Mesa", "patched Mesa", "mesa-fix"
-    about = "osu's own Mesa with the fixes below; the rest of the desktop keeps the system's Mesa"
+    about = "lazer's own Mesa with the fixes below; the rest of the desktop keeps the system's Mesa"
     help = """
         Building it takes 5-20 minutes.
         It comes from a pinned nixpkgs, so it rebuilds rarely, and its version can be older than the system's Mesa. That does no harm:
@@ -395,7 +395,7 @@ class MesaScanout(Switch):
     help = """
         It helps with compositors with linux-dmabuf v6 (e.g. niri), whose hints Mesa ignores, and with AMD iGPUs without
         displayable DCC.
-        Without it, the compositor can composite each frame of fullscreen osu on Wayland.
+        Without it, the compositor can composite each frame of fullscreen lazer on Wayland.
     """
     default = "1"
     needs = (WAYLAND, PATCHED_MESA)
@@ -407,9 +407,9 @@ class MesaScanout(Switch):
 class AlsaDevice(Setting):
     id, page, title, what = "device", "sound", "ALSA device", "audio device"
     file, env = "soundcard", "OSU_PERF_LAUNCHER_CARD"
-    about = "the sound card osu plays on directly, without PipeWire in between, for lower audio latency"
+    about = "the sound card lazer plays on directly, without PipeWire in between, for lower audio latency"
     help = """
-        A picked card is set as osu's output device before it starts, and PipeWire lets go of the card while osu runs.
+        A picked card is set as lazer's output device before it starts, and PipeWire lets go of the card while lazer runs.
         Nothing else can play on it until the game closes.
         The rows below need a picked card.
     """
@@ -432,13 +432,13 @@ class AlsaDevice(Setting):
         return list(dict.fromkeys(["skip", *sound.DEVICE_NAMES, picks["device"]]))
 
     def label(self, value, picks):
-        return "as set in osu" if value == "skip" else value
+        return "as set in lazer" if value == "skip" else value
 
     def fact(self, value, picks):
         return "" if value == "skip" else sound.DEVICE_NAMES.get(value) or warn("not plugged in")
 
     def describe(self, value, picks):
-        return "osu's output device setting stays as it is." if value == "skip" else ""
+        return "lazer's output device setting stays as it is." if value == "skip" else ""
 
     def warning(self, picks):
         if picks["device"] == "skip":
@@ -453,12 +453,12 @@ class AlsaDevice(Setting):
 class CardProfile(Setting):
     id, page, title, row = "cardprofile", "sound", "Card profile", "  Card profile"
     what, file, env = "card profile", "card-profile", "OSU_PERF_LAUNCHER_CARD_PROFILE"
-    about = "which outputs of the card are on; the wrong one can mute osu"
+    about = "which outputs of the card are on; the wrong one can mute lazer"
     help = """
         The same profiles as in pwvucontrol or pavucontrol. A profile picks the outputs of the card, such as its headphone jack, and sets
-        its switches and volumes. osu plays on the card directly, but these stay as the profile left them, so a wrong one can also mute osu.
-        A profile picked here is turned on before osu takes the card, and comes back when the game closes, also if another one was on before.
-        At current, the card keeps the profile which it has when osu starts.
+        its switches and volumes. lazer plays on the card directly, but these stay as the profile left them, so a wrong one can also mute lazer.
+        A profile picked here is turned on before lazer takes the card, and comes back when the game closes, also if another one was on before.
+        At current, the card keeps the profile which it has when lazer starts.
     """
     default = "current"
     needs = (DEVICE, PROFILE_TOOLS)
@@ -502,10 +502,10 @@ class CardProfile(Setting):
 class Volume(Number):
     id, page, title, row, what = "volume", "sound", "Volume", "  Volume", "volume"
     file, env = "volume", "OSU_PERF_LAUNCHER_VOLUME"
-    about = "how loud the card plays while osu runs"
+    about = "how loud the card plays while lazer runs"
     help = """
-        The volume keys of the desktop do not reach osu: they work through PipeWire, which lets go of the card while osu runs.
-        At the desktop volume, the card stays at the volume it had before osu started. A percentage sets the card's own volume
+        The volume keys of the desktop do not reach lazer: they work through PipeWire, which lets go of the card while lazer runs.
+        At the desktop volume, the card stays at the volume it had before lazer started. A percentage sets the card's own volume
         controls to the same loudness as that percentage on the desktop (PipeWire's scale: 50% is -18 dB). Outputs which are muted,
         such as the speakers while headphones are plugged in, stay muted. PipeWire sets the desktop volume again when the game closes.
         Cards with a volume knob of their own, such as many USB DACs, often have no volume control for the system: there it does nothing.
@@ -526,11 +526,11 @@ class Volume(Number):
         return "desktop volume" if value == "desktop" else f"{value}%"
 
     def fact(self, value, picks):
-        return "as before osu starts" if value == "desktop" else f"{sound.volume_db(value)} dB"
+        return "as before lazer starts" if value == "desktop" else f"{sound.volume_db(value)} dB"
 
     def describe(self, value, picks):
         if value == "desktop":
-            return "The card keeps the volume which the desktop had before osu starts."
+            return "The card keeps the volume which the desktop had before lazer starts."
         return f"As loud as {value}% on the desktop."
 
 
@@ -541,9 +541,9 @@ class CardSize(Number):
         if picks[self.id] == "unset":
             return ""
         if picks["device"] == "skip":
-            # Through PipeWire they only size osu's connection to it, and PipeWire's quantum and buffer add
+            # Through PipeWire they only size lazer's connection to it, and PipeWire's quantum and buffer add
             # their latency on top.
-            return warn("pick a card as the ALSA device: with osu's Default output, PipeWire adds its own latency")
+            return warn("pick a card as the ALSA device: with lazer's Default output, PipeWire adds its own latency")
         return self.card_warning(picks)
 
     def card_warning(self, picks):
@@ -558,11 +558,11 @@ class Rate(CardSize):
         Most audio latency comes from the period and buffer rows. The rate changes latency only inside the card: its converters
         delay sound by a fixed number of samples, which a higher rate makes shorter, by half a millisecond at most. Many cards run at one
         rate inside and convert the others, so there a higher rate gains nothing.
-        A higher rate costs more: osu mixes more samples and a USB card moves more data, so a short period starts to crackle sooner, and
+        A higher rate costs more: lazer mixes more samples and a USB card moves more data, so a short period starts to crackle sooner, and
         a longer period to stop it adds more latency than the rate can save.
         A period of the same number of frames is shorter at a higher rate. That is only a shorter period, which the period row gives at any rate.
         A rate the card does not support falls back to another one, which can be worse
-        (`osu-perf doctor` shows the rate the card got while osu runs). If unsure, keep 44100 Hz.
+        (`osu-perf doctor` shows the rate the card got while lazer runs). If unsure, keep 44100 Hz.
     """
     limits, unit = (8000, 384000), "Hz"
     usual = ("192000", "96000", "48000")
@@ -577,7 +577,7 @@ class Rate(CardSize):
         supported = {True: good("supported"), False: warn("not supported by the card"), None: ""}[
             picks.card.plays(rate)
         ]
-        return " · ".join(filter(None, ["osu default" if value == "unset" else "", supported]))
+        return " · ".join(filter(None, ["lazer default" if value == "unset" else "", supported]))
 
     def describe(self, value, picks):
         rate = DEFAULT_RATE if value == "unset" else value
@@ -598,10 +598,10 @@ class Period(CardSize):
         So a hit sound waits for the next write, up to one period, and then for the other periods in the buffer:
         64 frames and 3 periods are 2.9 to 4.35 ms at 44100 Hz.
         With the same buffer, shorter periods crackle less and make this wait more even, but not shorter. For a shorter wait, make the buffer shorter too.
-        Shorter periods wake osu more often, which takes some CPU time.
-        At the osu default, osu keeps its own period and a buffer of 20 ms, and the buffer row does not apply.
+        Shorter periods wake lazer more often, which takes some CPU time.
+        At the lazer default, lazer keeps its own period and a buffer of 20 ms, and the buffer row does not apply.
     """
-    # For a picked card, in frames at osu's sample rate. With osu's own, the buffer stays at 20 ms, and
+    # For a picked card, in frames at lazer's sample rate. With lazer's own, the buffer stays at 20 ms, and
     # exclusive ALSA gains little.
     default = "64"
     limits, unit = (8, 8192), "frames"
@@ -625,7 +625,7 @@ class Period(CardSize):
         return self.label(value, picks).partition(" (")[0]
 
     def fact(self, value, picks):
-        return "osu default" if value == "unset" else f"{value} frames"
+        return "lazer default" if value == "unset" else f"{value} frames"
 
     def card_warning(self, picks):
         # snd-usb-audio rounds shorter ones up, as the card gets one packet per ms.
@@ -641,11 +641,11 @@ class Periods(CardSize):
     about = "fewer plays hit sounds sooner; too few can crackle"
     help = """
         The buffer, in periods of the period size above. A hit sound waits for its whole length at most, and for one period less at least.
-        That least wait is also how late osu can be before the sound cuts out. So if it crackles, add a period here first.
+        That least wait is also how late lazer can be before the sound cuts out. So if it crackles, add a period here first.
         Crackles can come only under CPU load, and as rarely as once a minute or two: play a few full maps before you keep a setting. Almost all cards need at least 2: with 1 there is nothing to play while
         the game writes.
     """
-    default = "3"  # osu can be as late as with 2 periods of twice the size, and hit sounds come sooner
+    default = "3"  # lazer can be as late as with 2 periods of twice the size, and hit sounds come sooner
     limits, unit = (2, 16), "periods"
     usual = ("2", "3", "4", "5", "6")
     needs = (PERIOD_USED, PERIOD_SET)
@@ -671,7 +671,7 @@ class Pacing(Switch):
     file, env = "frame-pacing", "OSU_FRAMEWORK_FRAME_PACING"
     about = "a better VSync: input latency comparable to 1000+ FPS, and even frames"
     help = """
-        With it enabled, osu measures how long frames take to render,
+        With it enabled, lazer measures how long frames take to render,
         and based on this, times each next frame to finish just before the compositor needs it.
 
         Advantages:
@@ -680,12 +680,12 @@ class Pacing(Switch):
 
         Caveats:
         - Works only on Wayland with OpenGL; other setups (e.g. X11 or Vulkan) draw as if it were off.
-        - It replaces the frame limiter of osu, which is locked in the settings of osu meanwhile.
-        - Requires patched osu, so no pp or multiplayer.
-        - A frame can be late when the system wakes osu late for it: mostly when the CPU is busy, or with kernel preemption other than full.
+        - It replaces the frame limiter of lazer, which is locked in the settings of lazer meanwhile.
+        - Requires patched lazer, so no pp or multiplayer.
+        - A frame can be late when the system wakes lazer late for it: mostly when the CPU is busy, or with kernel preemption other than full.
           Then a slightly older frame shows instead (a whole refresh older with 1 frame per refresh). `osu-perf doctor` checks the settings for this.
-          The patched osu asks for a short scheduler slice, which makes this rarer on Linux 6.12 or later; older kernels ignore it.
-          Real-time priority would make it rarer too, but osu does not ask for it, so a realtime group or rtkit alone changes nothing.
+          The patched lazer asks for a short scheduler slice, which makes this rarer on Linux 6.12 or later; older kernels ignore it.
+          Real-time priority would make it rarer too, but lazer does not ask for it, so a realtime group or rtkit alone changes nothing.
     """
     needs = (PATCHED_OSU, WAYLAND)
     warns_in_row = True
@@ -703,7 +703,7 @@ class Pacing(Switch):
         """What to do about the warning, for below the list."""
         if not system.pacing_blocker():
             return ""
-        return "osu! is set to Vulkan. Pick Automatic or OpenGL in osu!: Settings > Graphics > Renderer."
+        return "lazer is set to Vulkan. Pick Automatic or OpenGL in lazer: Settings > Graphics > Renderer."
 
 
 class Slots(Number):
@@ -755,8 +755,8 @@ class Fresh(Switch):
         The cursor, the hit objects and the judgement all use the same update, so they stay in step.
         It costs at most one more update per refresh. It helps less with a higher update rate.
 
-        To compare, look for "update age" in osu's performance log: it shows how old the updates of the shown frames were,
-        with this on and off. It needs osu's multi-threaded mode.
+        To compare, look for "update age" in lazer's performance log: it shows how old the updates of the shown frames were,
+        with this on and off. It needs lazer's multi-threaded mode.
     """
     default = "1"
     needs = (PATCHED_OSU, WAYLAND, PACING)
@@ -794,7 +794,7 @@ class LateCursor(Switch):
     file, env = "late-cursor", "OSU_FRAMEWORK_LATE_CURSOR"
     about = "draws the cursor at the newest mouse position; experimental"
     help = """
-        osu reads the mouse at the start of a game update, and draws the cursor later, on another thread.
+        lazer reads the mouse at the start of a game update, and draws the cursor later, on another thread.
         With this on, it reads the mouse again just before it draws the cursor, and draws the cursor there.
         The slower the updates and the drawing, the more it helps.
 
@@ -802,8 +802,8 @@ class LateCursor(Switch):
 
         Caveats:
         - The cursor can be slightly ahead of its trail and of the rest of the frame.
-        - Only for a mouse: with osu's own tablet driver, or a tablet which the system reports as a pen, nothing changes.
-        - Needs osu and osu-framework sources with OSU_FRAMEWORK_LATE_CURSOR; others ignore it.
+        - Only for a mouse: with lazer's own tablet driver, or a tablet which the system reports as a pen, nothing changes.
+        - Needs lazer and osu-framework sources with OSU_FRAMEWORK_LATE_CURSOR; others ignore it.
     """
     default = "0"  # new, and not tried on enough computers yet
     needs = (PATCHED_OSU,)
@@ -830,7 +830,7 @@ class UpdateRate(Number):
         # Input arrives at a random time, so it waits half a frame on average for the next one.
         rate = DEFAULT_UPDATE_RATE if value == "unset" else int(value)
         wait = f"input waits {milliseconds(1, rate * 2)} on average"
-        return f"{wait} · osu default" if value == "unset" else wait
+        return f"{wait} · lazer default" if value == "unset" else wait
 
 
 class KeyDelay(Number):
@@ -876,15 +876,15 @@ class KeyDelay(Number):
 class Gamemode(Switch):
     id, page, title, what = "gamemode", "extras", "Gamemode", "gamemode"
     file, env = "gamemode", "OSU_PERF_LAUNCHER_GAMEMODE"
-    about = "runs osu with gamemode, which applies its performance settings while osu runs"
+    about = "runs lazer with gamemode, which applies its performance settings while lazer runs"
     help = """
         Its config tells which settings, for example the CPU governor.
-        Its renice and ioprio settings also apply to osu.
+        Its renice and ioprio settings also apply to lazer.
 
-        It is off by default, because gamemode's default config can pin osu to a few CPU cores.
-        `osu-perf doctor` shows the config, and which cores osu got.
+        It is off by default, because gamemode's default config can pin lazer to a few CPU cores.
+        `osu-perf doctor` shows the config, and which cores lazer got.
     """
-    default = "0"  # its default config can pin osu to a few cores (pin_cores)
+    default = "0"  # its default config can pin lazer to a few cores (pin_cores)
 
     def unused_because(self, picks):
         return system.no_gamemode()
@@ -895,11 +895,11 @@ class FrameLog(Switch):
     file, env = "frame-log", "OSU_FRAMEWORK_FRAME_LOG"
     about = "only for `osu-perf doctor --live` in another terminal; Launch with live view has it on"
     help = f"""
-        osu writes down when each frame was updated, drawn and shown, in {tilde(FRAME_LOG)}.
+        lazer writes down when each frame was updated, drawn and shown, in {tilde(FRAME_LOG)}.
         "Launch with live view" always turns it on. You need it here only to run "osu-perf doctor --live" yourself.
-        `osu-perf doctor --live` reads it while you play. With it off, the live panel cannot tell the parts of osu apart.
+        `osu-perf doctor --live` reads it while you play. With it off, the live panel cannot tell the parts of lazer apart.
 
-        The file grows by about 100 MB per hour at 180 Hz. osu empties it at each start, so only the last session stays.
+        The file grows by about 100 MB per hour at 180 Hz. lazer empties it at each start, so only the last session stays.
         Needs an osu-framework source with OSU_FRAMEWORK_FRAME_LOG; others ignore it.
     """
     default = "0"  # it writes about 100 MB per hour at 180 Hz
@@ -912,16 +912,16 @@ class FrameLog(Switch):
 class Prefix(Setting):
     id, page, title, what = "prefix", "extras", "Command prefix", "command prefix"
     file, env = "command-prefix", "OSU_PERF_LAUNCHER_PREFIX"
-    about = "a command to start osu with, e.g. mangohud or taskset"
+    about = "a command to start lazer with, e.g. mangohud or taskset"
     help = """
         For example taskset -c 2-5, or env VAR=value.
-        osu's command goes after it as its arguments, as with %command% in Steam's launch options:
+        lazer's command goes after it as its arguments, as with %command% in Steam's launch options:
 
         COMMAND gamemoderun alsaforce -- osu! ARGS (gamemoderun only with the Gamemode row on).
 
         bash reads it, so quotes, $VARIABLES and VAR=value before the command work.
-        The command must start osu itself, and stay until osu exits: the sound card goes back to PipeWire once it exits.
-        Ctrl+C and the signals of the launcher go to it, not to osu.
+        The command must start lazer itself, and stay until lazer exits: the sound card goes back to PipeWire once it exits.
+        Ctrl+C and the signals of the launcher go to it, not to lazer.
     """
     default = "none"
     old_values = {}
@@ -947,7 +947,7 @@ class Prefix(Setting):
         return "for example mangohud" if value == "<cmd>" else ""
 
     def describe(self, value, picks):
-        return f"Starts osu as: {self.label(value, picks)} … osu!" if value.startswith("cmd:") else ""
+        return f"Starts lazer as: {self.label(value, picks)} … osu!" if value.startswith("cmd:") else ""
 
 
 # --- what the screen shows of a page ------------------------------------------------
@@ -977,7 +977,7 @@ def summary(page, picks):
 
     if page == "game":
         add("osu")
-        add("osu_src", "locked", f"osu: {label('osu_src')}")
+        add("osu_src", "locked", f"lazer: {label('osu_src')}")
         add("fw_src", "locked", f"Framework: {label('fw_src')}")
     elif page == "graphics":
         add("video")
@@ -1032,4 +1032,4 @@ def summary_of_changes(picks):
 
 
 def about_text(setting):
-    return setting.about if setting.about.startswith("osu") else capitalized(setting.about)
+    return setting.about if setting.about.startswith(("osu", "lazer")) else capitalized(setting.about)

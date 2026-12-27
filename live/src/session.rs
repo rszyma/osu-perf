@@ -1037,8 +1037,8 @@ impl Session {
         };
         // A few are normal while the window opens or the focus changes.
         let bad = composited * 100 > frames;
-        let hint = "something was over osu!, such as a notification, or osu! was not in fullscreen; the row \"scanout\" of the chart shows when";
-        let other_gpu = "osu! runs on another GPU than the monitor, which is probably why: see \"GPU\" in the doctor";
+        let hint = "something was over lazer, such as a notification, or lazer was not in fullscreen; the row \"scanout\" of the chart shows when";
+        let other_gpu = "lazer runs on another GPU than the monitor, which is probably why: see \"GPU\" in the doctor";
         let hint = if self.is_on_other_gpu(summary) {
             other_gpu
         } else {
@@ -1236,7 +1236,7 @@ impl Session {
                 causes.join(", ")
             )
         } else if buffer.shared {
-            "pick your sound card as ALSA device in the launcher, so that osu! has it for itself"
+            "pick your sound card as ALSA device in the launcher, so that lazer has it for itself"
                 .to_owned()
         } else {
             let step = buffer.next_step_text();
@@ -2387,7 +2387,7 @@ mod tests {
         );
         expect(
             &panel(Story::Collected, ""),
-            ".NET paused osu! for up to 4.08 ms",
+            ".NET paused lazer for up to 4.08 ms",
         );
         expect(
             &panel(Story::Blocked, ""),
@@ -2649,7 +2649,7 @@ mod tests {
         let recording = Simulation::default().run(&story("smooth"));
         let gpu = "\"monitor_gpu\":{\"device\":\"0000:05:00.0\"},\"gpu_level\"";
         let other = recording.replace("\"gpu_level\"", gpu);
-        let reason = "probably because osu! runs on another GPU than the monitor";
+        let reason = "probably because lazer runs on another GPU than the monitor";
         // Direct scanout can still work.
         assert!(!panel(&play(&other)).contains("another GPU"));
         let drawn =
@@ -2666,7 +2666,7 @@ mod tests {
         );
 
         // Another compositor does not tell, so it is a guess.
-        let guess = "maybe no direct scanout, as osu! runs on another GPU";
+        let guess = "maybe no direct scanout, as lazer runs on another GPU";
         assert!(panel(&play(&without_niri(&other, None))).contains(guess));
         assert!(!panel(&play(&without_niri(&recording, None))).contains(guess));
     }
@@ -2780,7 +2780,7 @@ mod tests {
             row(&text, "waits for next write").contains("≈0.67    ≈1.33"),
             "{text}"
         );
-        assert!(row(&text, "osu! judges it").contains('█'), "{text}");
+        assert!(row(&text, "lazer judges it").contains('█'), "{text}");
         assert!(row(&text, "audio thread starts").contains('█'), "{text}");
         let buffer = row(&text, "waits in the buffer");
         assert!(buffer.contains("≈1.33    ≈1.33"), "{text}");
@@ -2826,7 +2826,7 @@ mod tests {
         let text = panel(&play(&old));
         assert!(text.contains("  Key presses, "), "{text}");
         assert!(text.contains("  played to sound card"), "{text}");
-        assert!(!text.contains("osu! judges it"), "{text}");
+        assert!(!text.contains("lazer judges it"), "{text}");
 
         // The official osu!, without any frames.
         let stock = without_niri(&without_late_and_states(&recording), None);
@@ -2978,7 +2978,7 @@ mod tests {
         let row = |name: &str| text.lines().find(|line| line.contains(name)).unwrap();
         let (judge, _) = press.sound.unwrap();
         let judge = format!("{:.2}", judge as f32 / 1000.);
-        assert!(row("osu! judges it").contains(&judge), "{text}");
+        assert!(row("lazer judges it").contains(&judge), "{text}");
         assert!(row("through niri").contains("0.10"), "{text}");
         let without = frames
             .iter()
@@ -3045,7 +3045,7 @@ mod tests {
             // Which way the sound goes, at both ends of the bars.
             let flow: Vec<char> = lines[at.unwrap() - 2].chars().collect();
             let flow: String = flow[from..].iter().collect();
-            let source = ["osu! ", "sound server "];
+            let source = ["lazer ", "sound server "];
             assert!(
                 source.iter().any(|source| flow.starts_with(source)),
                 "{flow}"
@@ -3546,7 +3546,7 @@ mod tests {
         assert!(session.focused && session.has_played() && !session.has_frames());
         assert!(session.sound_report().is_some());
         let text = panel(&session);
-        for wanted in ["the official osu! does not tell", "sound ", "clocks "] {
+        for wanted in ["the official lazer does not tell", "sound ", "clocks "] {
             assert!(text.contains(wanted), "{wanted}:\n{text}");
         }
 

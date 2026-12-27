@@ -825,7 +825,7 @@ impl View<'_> {
         lines.push(self.headline());
         if session.counts_menus() && session.summary.lost > 0 {
             let text =
-                "Menus and loading count too, as this osu! does not tell when it is in a map.";
+                "Menus and loading count too, as this lazer does not tell when it is in a map.";
             lines.push(Line::plain(text));
         }
 
@@ -912,8 +912,8 @@ impl View<'_> {
             let rest: f32 = steps[NIRI..].iter().sum();
             line.push(
                 match (session.full(), &session.without_niri) {
-                    (true, None) => format!("   osu! {osu:.2}, niri {rest:.2}"),
-                    (true, Some(_)) => format!("   osu! {osu:.2}, until shown {rest:.2}"),
+                    (true, None) => format!("   lazer {osu:.2}, niri {rest:.2}"),
+                    (true, Some(_)) => format!("   lazer {osu:.2}, until shown {rest:.2}"),
                     (false, _) => "   from when a frame is ready".to_owned(),
                 },
                 PLAIN,
@@ -936,8 +936,8 @@ impl View<'_> {
             let (before, card) = steps.split_at(steps.len() - card_steps(buffer).len());
             let (before, card) = (sum(before), sum(card));
             let who = match session.press_times.through_niri.count() {
-                0 => "osu!",
-                _ => "osu! and niri",
+                0 => "lazer",
+                _ => "lazer and niri",
             };
             let total = before + card;
             let text = format!("{total:.2} ms   {who} {before:.2}, buffer {card:.2}");
@@ -1076,12 +1076,12 @@ impl View<'_> {
         let place = desktop(game);
         let texts = match self.session.log() {
             (false, _) => [
-                format!("No latency and stutter here: the official osu! does not tell when its frames are shown, and neither does {place}."),
-                "The patched osu! can tell it: pick it in osu-perf, and start it with the live view.".to_owned(),
+                format!("No latency and stutter here: the official lazer does not tell when its frames are shown, and neither does {place}."),
+                "The patched lazer can tell it: pick it in osu-perf, and start it with the live view.".to_owned(),
             ],
             (true, false) => [
-                "osu! has not told about its frames yet. They come after a few seconds with its window in front.".to_owned(),
-                format!("If not: frame pacing must be on, and osu! must run on Wayland, on a desktop that tells when it shows a frame. This is {place}."),
+                "lazer has not told about its frames yet. They come after a few seconds with its window in front.".to_owned(),
+                format!("If not: frame pacing must be on, and lazer must run on Wayland, on a desktop that tells when it shows a frame. This is {place}."),
             ],
             (true, true) => [
                 "Waiting for the first frames.".to_owned(),
@@ -1090,7 +1090,7 @@ impl View<'_> {
         };
         let mut lines: Vec<Line> = texts.into_iter().map(Line::plain).collect();
         lines.push(Line::plain(
-            "The sound and the settings below, and the doctor, work with each osu! and desktop.",
+            "The sound and the settings below, and the doctor, work with any lazer and desktop.",
         ));
         lines
     }
@@ -1142,7 +1142,7 @@ impl View<'_> {
         let slowest = refreshes_us.clone().max();
         let refresh = slowest.map_or(session.output.refresh(), |us| us as f32 / 1000.);
         let from = if session.full() {
-            "  Latency, from the osu! update to the screen"
+            "  Latency, from the lazer update to the screen"
         } else {
             "  Latency, from when a frame is ready to the screen"
         };
@@ -1704,7 +1704,7 @@ impl View<'_> {
         let mut rows = Vec::new();
         if full {
             rows.push(("", "update to screen", total, &spread.total, None));
-            rows.push(("├─ ", "osu!", sum(0..NIRI), &spread.osu, None));
+            rows.push(("├─ ", "lazer", sum(0..NIRI), &spread.osu, None));
         } else {
             rows.push(("", "ready to screen", total, &spread.niri, None));
         }
@@ -1777,7 +1777,7 @@ impl View<'_> {
         let steps = frame.steps();
         let known = full && frame.full;
         let which = if full && !frame.full {
-            "osu!'s steps of this frame are missing".to_owned()
+            "lazer's steps of this frame are missing".to_owned()
         } else {
             let mut text = self.rank(selection).unwrap_or_default();
             text.push_str(&format!("at {}", self.clock_millis(frame.shown)));
@@ -1829,7 +1829,7 @@ impl View<'_> {
             if full && (i == 0 || i == NIRI) {
                 let end = if i == 0 { NIRI } else { STEPS };
                 let (prefix, name) = if i == 0 {
-                    ("├─ ", "osu!")
+                    ("├─ ", "lazer")
                 } else {
                     ("└─ ", "niri")
                 };
@@ -2060,7 +2060,7 @@ impl View<'_> {
         let cells: Vec<Option<Frame>> = frames_in.iter().map(|f| worst(session, f)).collect();
 
         let what = if full {
-            "  Latency of each frame, from the osu! update to the screen"
+            "  Latency of each frame, from the lazer update to the screen"
         } else {
             "  Latency of each frame, from when it is ready to the screen"
         };
@@ -2352,7 +2352,7 @@ impl View<'_> {
         let source = if buffer.shared {
             "sound server "
         } else {
-            "osu! "
+            "lazer "
         };
         let card = " sound card";
         let room = columns.saturating_sub(source.len() + card.len());
@@ -2567,7 +2567,7 @@ impl View<'_> {
                     "Key delay" => delay.min(ms(press.to_update)),
                     "waits for update" => (ms(press.to_update) - delay).max(0.),
                     "press to update" => ms(press.to_update),
-                    "osu! judges it" => ms(judge),
+                    "lazer judges it" => ms(judge),
                     "audio thread starts" => ms(start),
                     _ => step.typical,
                 };
@@ -2659,7 +2659,7 @@ impl View<'_> {
         let osu = color(Color::Osu);
         let slow_judge = slow(&times.judges).max(judge);
         steps.push(SoundStep::new(
-            "osu! judges it",
+            "lazer judges it",
             judge,
             slow_judge,
             "█",
@@ -2779,7 +2779,7 @@ impl View<'_> {
         let keyboard = if self.session.press_times.through_niri.count() > 0 {
             "the keyboard"
         } else {
-            "the way of the press to osu!"
+            "the way of the press to lazer"
         };
         let text = if self.session.press_times.to_sound.count() > 0 {
             format!("     not included: {keyboard}, the sound chip, the headphones, {silence}")
@@ -2854,10 +2854,10 @@ impl View<'_> {
                 parts.splice(0..0, self.frame_rate());
             }
             if !parts.is_empty() {
-                items.push(("osu!", parts.join(", "), false));
+                items.push(("lazer", parts.join(", "), false));
             }
             if !session.full() && session.has_frames() {
-                let text = "unknown: only the patched osu! tells them, with Frame log on";
+                let text = "unknown: only the patched lazer tells them, with Frame log on";
                 items.push(("steps", text.to_owned(), true));
             }
         } else if let Some(rate) = self.frame_rate() {
@@ -2885,7 +2885,7 @@ impl View<'_> {
             0 => "all frames direct scanout".to_owned(),
             drawn => {
                 let why = if session.is_on_other_gpu(summary) {
-                    "\nprobably because osu! runs on another GPU than the monitor"
+                    "\nprobably because lazer runs on another GPU than the monitor"
                 } else {
                     ""
                 };
@@ -2907,7 +2907,7 @@ impl View<'_> {
                 let other_gpu = clocks.is_some_and(|clocks| clocks.monitor_gpu.is_some());
                 if other_gpu {
                     text +=
-                        "\nmaybe no direct scanout, as osu! runs on another GPU than the monitor";
+                        "\nmaybe no direct scanout, as lazer runs on another GPU than the monitor";
                 }
                 ("desktop", text, other_gpu)
             }
@@ -3202,7 +3202,7 @@ fn held_text(held: &Held, up_to: &str) -> String {
     let (thread, ms) = (held.thread(), held.ms);
     match held.why {
         Why::Waited => format!("the {thread} thread waited {up_to}{ms:.2} ms for a CPU"),
-        Why::Collected => format!(".NET paused osu! for {up_to}{ms:.2} ms"),
+        Why::Collected => format!(".NET paused lazer for {up_to}{ms:.2} ms"),
         Why::Slept => {
             format!("the {thread} thread slept {up_to}{ms:.2} ms, probably for a lock or a driver")
         }
@@ -3329,7 +3329,7 @@ fn help() -> Vec<Line> {
         ),
         (
             "d",
-            "check the settings of the system and of osu!, as osu-perf doctor does",
+            "check the settings of the system and of lazer, as osu-perf doctor does",
         ),
         ("?", "these keys"),
         ("Ctrl+Q", "quit"),

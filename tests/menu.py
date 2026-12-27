@@ -1,6 +1,6 @@
 """Tests the menu of the launcher with key presses in a virtual terminal.
 
-nix, the sound cards and osu! are stand-ins. Run it with `nix flake check`, or one test with
+nix, the sound cards and lazer are stand-ins. Run it with `nix flake check`, or one test with
 `python3 tests/menu.py <osu-perf>/bin/osu-perf NAME`. -v prints what it saw.
 """
 
@@ -237,7 +237,7 @@ def layout():
     for rows in (50, 24):
         m = Launcher(rows=rows)
         assert m.line().startswith("› Launch")
-        for group in ("osu!", "Graphics", "Sound", "Frames and input", "Extras"):
+        for group in ("lazer", "Graphics", "Sound", "Frames and input", "Extras"):
             m.go(group)
             m.press("enter")
             assert "osu-perf" in m.screen.display[0], "the first line is gone"
@@ -279,7 +279,7 @@ def no_gray_values(group):
 
 
 def no_gray_values_osu():
-    no_gray_values("osu! ")
+    no_gray_values("lazer ")
 
 
 def no_gray_values_graphics():
@@ -311,7 +311,7 @@ def blue_differs_from_a_new_profile():
     def color():
         return m.screen.buffer[m.row()][28].fg
 
-    for group in ("Profile", "osu! ", "Graphics", "Sound", "Frames and input", "Extras"):
+    for group in ("Profile", "lazer ", "Graphics", "Sound", "Frames and input", "Extras"):
         m.go(group)
         line = m.screen.buffer[m.row()]
         assert BLUE not in {line[x].fg for x in range(100)}, m.line()
@@ -344,7 +344,7 @@ def summary_names_the_mesa_fixes_which_are_off():
 
 def summary_has_the_buffer_of_the_card():
     for picks, text, color in (
-        ({}, "as set in osu", "default"),
+        ({}, "as set in lazer", "default"),
         ({"soundcard": "Fake 0"}, "Fake,0 · 4.35 ms buffer", "default"),
         ({"soundcard": "Fake 0", "period": "64"}, "Fake,0 · 2.90 ms buffer", BLUE),
         ({"soundcard": "Fake 0", "period": "unset"}, "Fake,0 · 20 ms buffer", "default"),
@@ -360,7 +360,7 @@ def settings_of_osu_which_turn_off_the_pacing():
     for ini, env, text, what in (
         ("Renderer = Automatic\nFrameSync = Limit2x\n", {}, "", ""),
         ("Renderer = OpenGL\nFrameSync = Unlimited\n", {}, "", ""),
-        ("VolumeUniversal = 1\nRenderer = Deferred_Vulkan\n", {}, "Vulkan", "Pick Automatic or OpenGL in osu!"),
+        ("VolumeUniversal = 1\nRenderer = Deferred_Vulkan\n", {}, "Vulkan", "Pick Automatic or OpenGL in lazer"),
         ("Renderer = Vulkan\n", {"OSU_GRAPHICS_RENDERER": "gl"}, "", ""),
         ("FrameSync = VSync", {}, "", ""),
     ):
@@ -462,7 +462,7 @@ def choices_which_ask_have_a_dot():
     m = Launcher()
     for group, name, asks in (
         ("Frames and input", "Update rate", ["other"]),
-        ("osu! ", "osu source", ["local branch…", "local files…", "flake ref…"]),
+        ("lazer ", "lazer source", ["local branch…", "local files…", "flake ref…"]),
         ("Extras", "Command prefix", ["command…"]),
     ):
         m.open(group, name)
@@ -498,13 +498,13 @@ def list_of_choices():
 
 def only_the_picked_osu_is_explained():
     m = Launcher()
-    m.open("osu! ", "│ osu  ")
-    assert re.search(r"patched osu! +⚠ unofficial: scores are not submitted, no pp$", m.line())
+    m.open("lazer ", "│ lazer  ")
+    assert re.search(r"patched lazer +⚠ unofficial: scores are not submitted, no pp$", m.line())
     assert m.text().count("not submitted") == 1
     names = {
-        "patched osu!": "with the latency patches",
+        "patched lazer": "with the latency patches",
         "lazer-tracking": "ppy's official build, packaged in https://github.com/",
-        "system osu!": "installed on this computer",
+        "system lazer": "installed on this computer",
     }
     for name, text in names.items():
         for _ in range(3):
@@ -514,15 +514,15 @@ def only_the_picked_osu_is_explained():
         assert [n for n, t in names.items() if t in m.text()] == [name], name
     m.press("enter")
     for name, text in names.items():
-        m.go(("◉ " if name == "system osu!" else "○ ") + name)
+        m.go(("◉ " if name == "system lazer" else "○ ") + name)
         assert [n for n, t in names.items() if t in m.text()] == [name], name
 
 
 def list_of_an_unused_setting_closes():
     m = Launcher()
-    m.open("osu! ", "osu source")
+    m.open("lazer ", "lazer source")
     m.press("enter")
-    m.go("│ osu  ", "up")
+    m.go("│ lazer  ", "up")
     m.press("right")
     assert "—" in m.text() and "○" not in m.text()
     assert "enter open" in m.text() and "enter pick" not in m.text()
@@ -535,12 +535,12 @@ def system_osu_is_missing():
                 super().script(name, text)
 
     m = NoOsu(osu="path")
-    m.go("osu!")
-    assert re.search(r"osu! +system osu! +⚠ not found in \$PATH$", m.line()), m.line()
-    m.open("osu! ", "│ osu  ")
-    assert re.search(r"osu +system osu! +⚠ not found in \$PATH$", m.line()), m.line()
+    m.go("lazer")
+    assert re.search(r"lazer +system lazer +⚠ not found in \$PATH$", m.line()), m.line()
+    m.open("lazer ", "│ lazer  ")
+    assert re.search(r"lazer +system lazer +⚠ not found in \$PATH$", m.line()), m.line()
     m.press("enter")
-    assert re.search(r"◉ system osu! +⚠ not found in \$PATH$", m.line()), m.line()
+    assert re.search(r"◉ system lazer +⚠ not found in \$PATH$", m.line()), m.line()
 
 
 def sources():
@@ -549,8 +549,8 @@ def sources():
     git = ["git", "-C", clone, "-c", "user.name=t", "-c", "user.email=t"]
     subprocess.run(["git", "init", "-q", "-b", "my-branch", clone], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "t"], check=True)
-    m.open("osu! ", "osu source")
-    assert re.search(r"osu source +github:\S+/osu/[0-9a-f]{7}$", m.line())
+    m.open("lazer ", "lazer source")
+    assert re.search(r"lazer source +github:\S+/osu/[0-9a-f]{7}$", m.line())
     m.press("enter")
     assert re.search(r"› ◉ bundled +github:\S+/osu/[0-9a-f]{7}$", m.line())
     assert re.search(r"○ newest +github:\S+/osu/\S+", m.text())
@@ -566,18 +566,18 @@ def sources():
         m.press("enter")
         assert "◉ " + value.split(" ·")[0] in m.line()
     m.press("esc", "esc")
-    assert "patched osu! · osu: branch my-branch" in m.line()
+    assert "patched lazer · lazer: branch my-branch" in m.line()
 
 
 def local_clones_need_git():
     m = Launcher(env={"PATH": "/nonexistent"})
-    m.open("osu! ", "osu source")
+    m.open("lazer ", "lazer source")
     m.press("enter")
     for name in ("local branch…", "local files…"):
         assert re.search(f"{name} +needs git on your system", m.text()), name
         m.go(name)
         m.press("enter")
-        assert "osu source: needs git on your system" in m.text()
+        assert "lazer source: needs git on your system" in m.text()
 
 
 def compositor(home, interfaces):
@@ -643,7 +643,7 @@ def late_cursor():
     assert "late cursor" in m.line()
     m = Launcher(osu="path")
     m.open("Frames and input", "Late cursor")
-    assert "Late cursor             —" in m.line() and "Only for the patched osu" in m.text()
+    assert "Late cursor             —" in m.line() and "Only for the patched lazer" in m.text()
 
 
 def undo():
@@ -714,11 +714,11 @@ def sound_with_a_device():
     m.open("Sound", "ALSA device")
     assert "Fake,0 · Fake Audio: ALC257 Analog" in m.line()
     m.press("enter")
-    assert "○ DX1,0" in m.text() and "○ as set in osu" in m.text()
+    assert "○ DX1,0" in m.text() and "○ as set in lazer" in m.text()
     m.press("esc")
     m.go("Sample rate")
     m.press("enter")
-    assert re.search(r"◉ 44100 Hz +osu default · ✔ supported", m.text())
+    assert re.search(r"◉ 44100 Hz +lazer default · ✔ supported", m.text())
     assert re.search(r"○ 192000 Hz +⚠ not supported", m.text())
     m.press("esc")
     m.go("Buffer")
@@ -726,9 +726,9 @@ def sound_with_a_device():
     m.go("Period size", "up")
     assert re.search(r"Period size +1.45 ms \(64 frames\)$", m.line()), m.line()
     m.press("right", "right", "right")
-    assert "10 ms · osu default" in m.line(), m.line()
+    assert "10 ms · lazer default" in m.line(), m.line()
     m.go("Buffer")
-    assert "20 ms · osu default" in m.line()
+    assert "20 ms · lazer default" in m.line()
     m.go("Period size", "up")
     m.press("left")
     assert "5.80 ms (256 frames) ●" in m.line()
@@ -813,7 +813,7 @@ def the_last_play_crackled():
     m.open("Sound", "Buffer")
     assert m.line().endswith("⚠ last play: 9 crackles in 4 min, try 5 periods"), m.line()
     for text in (
-        "Last play, 5 minutes ago: osu!", "7× in maps, 2× in menus", "t try it",
+        "Last play, 5 minutes ago: lazer", "7× in maps, 2× in menus", "t try it",
         r"now +try\n", r"Period size +16 frames +16 frames\n", r"Buffer +4 periods +5 periods\n",
         r"Hit sounds wait +1\.09 to 1\.45 ms +1\.45 to 1\.81 ms\n", r"late by +1\.09 ms +1\.45 ms\n",
     ):  # fmt: skip
@@ -851,7 +851,7 @@ def period_of_a_picked_card():
         ({"rate": "96000"}, "ALSAFORCE_PERIOD=128 ALSAFORCE_BUFFER=384"),
         # From before the default was 3 periods.
         ({"period": "64"}, "ALSAFORCE_PERIOD=64 ALSAFORCE_BUFFER=128"),
-        # The osu default stays when somebody picked it.
+        # The lazer default stays when somebody picked it.
         ({"period": "unset"}, ""),
         ({"soundcard": "skip"}, ""),
     ):
@@ -1034,7 +1034,7 @@ def what_is_left_to_build():
         ("", "✔ ready"),
         (ONE_DOWNLOAD, "↓ download 271.7 MiB"),
         (TWO_DOWNLOADS, "↓ download 1.4 GiB"),
-        (BUILDS % 2 + OSU_BUILD + SMALL_BUILD, r"build osu \(1-2 min\)"),
+        (BUILDS % 2 + OSU_BUILD + SMALL_BUILD, r"build lazer \(1-2 min\)"),
         (BUILDS % 2 + SMALL_BUILD * 2, "a short build"),
     ):
         m = Launcher(nix=nix)
@@ -1049,10 +1049,10 @@ def each_osu_tells_what_is_left_to_build():
     # Also the ones which are not picked.
     for osu in ("path", "release", "source"):
         m = Launcher(osu=osu, nix=ONE_DOWNLOAD)
-        m.open("osu! ", "│ osu ")
+        m.open("lazer ", "│ lazer ")
         m.press("enter")
         m.wait(lambda m=m: "checking" not in m.text())
-        for name in ("lazer-tracking", "patched osu!"):
+        for name in ("lazer-tracking", "patched lazer"):
             assert re.search(f"[○◉] {name} .*↓ download 271.7 MiB", m.text()), (osu, name)
 
 

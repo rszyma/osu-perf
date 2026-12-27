@@ -57,7 +57,7 @@ def table(rate, now, after):
             milliseconds(least, rate),
         )
 
-    names = ("Period size", "Buffer", "Hit sounds wait", "osu! can be late by")
+    names = ("Period size", "Buffer", "Hit sounds wait", "lazer can be late by")
     rows = [("", "now", "try"), *zip(names, column(*now), column(*after))]
     # The tab keeps the columns of a line.
     return "\n".join(f"\t{name:<22}{left:<20}{right}".rstrip() for name, left, right in rows)
@@ -71,7 +71,7 @@ def advice(picks):
     ahead = picks.card.reads_ahead
     if ahead and now[0] * (now[1] - 1) <= ahead:
         text = "too short for this card"
-        details = f"This card reads {ahead} frames ahead, further than osu! has written, so it plays old sound."
+        details = f"This card reads {ahead} frames ahead, further than lazer has written, so it plays old sound."
         return finished(picks, text, text, now, SAFE, details)
 
     play = last_play()
@@ -85,7 +85,7 @@ def advice(picks):
     text, short = f"last play: {crackles} in {duration(seconds)}", f"last play: {crackles}"
     if count * 2 > seconds:
         text = short = "last play: crackled all the time"
-    details = f"Last play, {ago(time.time() - play['at'])}: osu! was too late to refill the buffer."
+    details = f"Last play, {ago(time.time() - play['at'])}: lazer was too late to refill the buffer."
     in_maps = play.get("in_maps")
     if isinstance(in_maps, int):
         details += f"\n\n{in_maps}× in maps, {max(count - in_maps, 0)}× in menus or while loading"

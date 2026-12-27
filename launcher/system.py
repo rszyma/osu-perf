@@ -15,13 +15,13 @@ from common import FRAMEWORK_INI, LOCKED_VERSIONS, SELF_FLAKE, output_of, read_f
 
 @cache
 def path_osu():
-    """The osu! in PATH, or None."""
+    """The lazer in PATH, or None."""
     return shutil.which("osu!")
 
 
 @cache
 def path_kind():
-    """What the osu! in PATH is, from the name of its nix store path: official (nixpkgs'
+    """What the lazer in PATH is, from the name of its nix store path: official (nixpkgs'
     osu-lazer-bin), patched (this launcher's build), unofficial (nixpkgs' osu-lazer, built from
     source), unknown, or missing."""
     if not path_osu():
@@ -39,7 +39,7 @@ def path_kind():
 
 @cache
 def no_gamemode():
-    """Why gamemoderun cannot start osu; empty if it can. The gamemoderun of the system must match the
+    """Why gamemoderun cannot start lazer; empty if it can. The gamemoderun of the system must match the
     gamemoded which it runs, so the launcher has none."""
     if "libgamemodeauto" in os.environ.get("LD_PRELOAD", ""):
         return "on already: the launcher runs under gamemoderun"
@@ -56,13 +56,13 @@ def has_profile_tools():
 
 @cache
 def has_git():
-    """Whoever has a clone of osu has git, so the launcher does not bring it."""
+    """Whoever has a clone of lazer has git, so the launcher does not bring it."""
     return bool(shutil.which("git"))
 
 
 @cache
 def pacing_blocker():
-    """The setting of osu! which turns off the frame pacing: "Vulkan" or ""."""
+    """The setting of lazer which turns off the frame pacing: "Vulkan" or ""."""
     ini = dict(re.findall(r"^\s*(\w+)\s*=\s*(.*?)\s*$", read_file(FRAMEWORK_INI), re.MULTILINE))
     # These variables win over the setting.
     fixed = os.environ.get("OSU_GRAPHICS_RENDERER") or os.environ.get("OSU_GRAPHICS_SURFACE")
@@ -176,7 +176,7 @@ def driver_versions():
 
 @cache
 def needs_system_nixpkgs():
-    """Why osu has to be built with the system's nixpkgs, or "" if the locked one works. On NixOS osu
+    """Why lazer has to be built with the system's nixpkgs, or "" if the locked one works. On NixOS lazer
     loads the system's Mesa from /run/opengl-driver, which needs a glibc and a libstdc++ at least as new
     as its own. With older ones, EGL fails."""
     # The flake registry has the system's nixpkgs when NixOS is built from a flake.

@@ -91,7 +91,7 @@ class Picks:
 
     @property
     def rate(self):
-        """The sample rate which osu uses."""
+        """The sample rate which lazer uses."""
         return DEFAULT_RATE if self["rate"] == "unset" or not self.applies("rate") else int(self["rate"])
 
     @property
@@ -133,7 +133,7 @@ class Picks:
                 f"{name} does not play {self['rate']} Hz (it plays {self.card.rates_text}); pick another rate"
             )
         if SETTINGS["osu"].warning(self).find("not found") >= 0:
-            problems.append("no osu! in $PATH; pick another osu")
+            problems.append("no lazer (osu!) in $PATH; pick another lazer")
         for id in ("osu_src", "fw_src"):
             clone = SETTINGS[id].clone(self[id])
             if self.applies(id) and clone and not os.path.isdir(clone):

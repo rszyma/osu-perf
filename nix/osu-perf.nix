@@ -75,7 +75,7 @@ let
   desktopItem = makeDesktopItem {
     name = "osu-perf";
     desktopName = "Osu Perf Launcher";
-    comment = "Build and start osu! with latency settings";
+    comment = "Build and start lazer with latency settings";
     exec = "${lib.getExe xdg-terminal-exec} ${lib.getExe launcher} --hold";
     icon = "applications-games";
     categories = [ "Game" ];

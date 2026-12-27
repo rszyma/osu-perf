@@ -1,4 +1,4 @@
-"""The sound cards: what they can do, and taking one from the sound server while osu runs."""
+"""The sound cards: what they can do, and taking one from the sound server while lazer runs."""
 
 import glob
 import json
@@ -14,7 +14,7 @@ from functools import cached_property
 
 from common import CARD_TOOL, FRAMEWORK_INI, die, info, output_of, read_file, read_line
 
-# key: "<card id>,<device>". index: the number of the card. name: how BASS, and so osu, names it.
+# key: "<card id>,<device>". index: the number of the card. name: how BASS, and so lazer, names it.
 Device = namedtuple("Device", "key index name")
 
 
@@ -76,7 +76,7 @@ class Card:
 
     @cached_property
     def reads_ahead(self):
-        """How many frames the card reads before it plays them, or 0 if that is unknown. What osu writes
+        """How many frames the card reads before it plays them, or 0 if that is unknown. What lazer writes
         later than that is not heard, and the driver does not notice. The controllers with
         AZX_DCAPS_PRESET_AMD_SB in the kernel (sound/hda/controllers/intel.c, AMD_FIFO_SIZE)."""
         path = f"/sys/class/sound/card{self.index}/device"
@@ -164,11 +164,11 @@ def current_profile(item):
     return current[0].get("index") if current else None
 
 
-# --- osu's setting ----------------------------------------------------------------
+# --- lazer's setting ----------------------------------------------------------------
 
 
 def set_osu_device(name):
-    """Points osu at the device. osu reads the file on start and writes it on exit. A symlinked file gets
+    """Points lazer at the device. lazer reads the file on start and writes it on exit. A symlinked file gets
     edited at its target, so the symlink stays."""
     path = os.path.realpath(FRAMEWORK_INI)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -208,7 +208,7 @@ def programs_with(path):
 
 
 class HeldCard:
-    """The card, taken for osu. $CARD_TOOL reserves it over D-Bus: PipeWire (or PulseAudio) closes it, and
+    """The card, taken for lazer. $CARD_TOOL reserves it over D-Bus: PipeWire (or PulseAudio) closes it, and
     desktop audio keeps going on the other cards. It gets the card back when the tool ends. PipeWire
     leaves the mixer of the card as it was. Where the card cannot be reserved, only the busy check runs."""
 
@@ -216,15 +216,15 @@ class HeldCard:
         self.key, self.index, self.holder = "", None, None
 
     def find(self, key):
-        """Finds the device, and gives its name in osu. Warns when an earlier device has the same name:
-        osu picks the first one."""
+        """Finds the device, and gives its name in lazer. Warns when an earlier device has the same name:
+        lazer picks the first one."""
         devices = list_devices()
         position = next((i for i, device in enumerate(devices) if device.key == key), None)
         if position is None:
             die(f"no playback device {key}")
         self.key, self.index, name = devices[position]
         if name in [device.name for device in devices[:position]]:
-            info(f'warning: an earlier device has the same name "{name}"; osu plays on that one')
+            info(f'warning: an earlier device has the same name "{name}"; lazer plays on that one')
         return name
 
     def set_profile(self, name):
@@ -283,7 +283,7 @@ class HeldCard:
 
     def set_volume(self, percent):
         """Sets the card to this volume on PipeWire's scale, as the desktop's volume keys do not reach it
-        while osu runs. The playback controls which are on (or have no switch) go to 0 dB, and Master takes
+        while lazer runs. The playback controls which are on (or have no switch) go to 0 dB, and Master takes
         the level, or the first of them if there is no Master. Muted controls stay muted."""
         level = volume_db(percent)
         done = subprocess.run(

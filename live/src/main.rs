@@ -33,20 +33,20 @@ use view::{Candles, DoctorPage, Selection, View, Zoom};
 const USAGE: &str = "\
 usage: osu-perf doctor --live [FILE] [--record FILE] [--osu-log FILE] [--app APP_ID] [--print]
 
-Shows how the frames of osu! get to the screen while you play, and what makes it stutter.
+Shows how the frames of lazer get to the screen while you play, and what makes it stutter.
 Start it, play, then come back to this window: it records while the game has the focus.
 
   FILE            show a recording instead
   --record FILE   also write what it reads to FILE, to look at it again or to send it
-  --osu-log FILE  osu!'s frame log (default: $OSU_FRAMEWORK_FRAME_LOG, or the launcher's)
-  --app APP_ID    another game instead of osu!
+  --osu-log FILE  lazer's frame log (default: $OSU_FRAMEWORK_FRAME_LOG, or the launcher's)
+  --app APP_ID    another game instead of lazer
   --print         print the panel once at the end, without keys
   --ready FILE    write to FILE when the panel starts, for scripts
 
-It works on each desktop and with each osu!, but not everywhere with everything:
+It works on each desktop and with each lazer, but not everywhere with everything:
   the patched niri        the way of each frame. When it runs as another user, sudo asks for a password.
-  another desktop         the patched osu! tells about its frames itself, with its frame log and on Wayland.
-                          With the official osu!, only the sound, the clocks and the settings.
+  another desktop         the patched lazer tells about its frames itself, with its frame log and on Wayland.
+                          With the official lazer, only the sound, the clocks and the settings.
 The output of `niri msg --json render-times` can also come through a pipe.";
 
 pub enum Event {
@@ -207,8 +207,8 @@ fn run(args: Args) -> Result<(), String> {
     if from_launcher && interactive && sources::osu_runs() {
         app.last_latency.update(&app.session, live);
         eprintln!(
-            "osu-perf: the live view is closed, but osu! still runs.\n\
-             osu-perf: this window waits until you quit osu!, to give the sound card back.\n\
+            "osu-perf: the live view is closed, but lazer still runs.\n\
+             osu-perf: this window waits until you quit lazer, to give the sound card back.\n\
              osu-perf: to open it again: osu-perf doctor --live, in another terminal"
         );
         return Ok(());

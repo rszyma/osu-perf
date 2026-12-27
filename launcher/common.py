@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-# The package sets these. They are not for osu, so they leave the environment.
+# The package sets these. They are not for lazer, so they leave the environment.
 ALSAFORCE = os.environ.pop("ALSAFORCE", "")
 BASH_PROGRAM = os.environ.pop("BASH_PROGRAM", "bash")
 CARD_TOOL = os.environ.pop("CARD_TOOL", "")
@@ -24,7 +24,7 @@ def xdg(variable, default):
 STATE = xdg("XDG_STATE_HOME", ".local/state") + "/osu-perf-launcher"
 # osu-framework keeps its settings, the audio device among them, here.
 FRAMEWORK_INI = xdg("XDG_DATA_HOME", ".local/share") + "/osu/framework.ini"
-# The frame log of the Frame log row. osu empties it at each start.
+# The frame log of the Frame log row. lazer empties it at each start.
 CACHE = xdg("XDG_CACHE_HOME", ".cache") + "/osu-perf"
 FRAME_LOG = f"{CACHE}/frames.jsonl"
 LAST_SESSION = f"{CACHE}/last-session.jsonl"

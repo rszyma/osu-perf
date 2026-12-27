@@ -1,4 +1,4 @@
-"""Building osu! and Mesa with the system's nix, and what a build has to do first."""
+"""Building lazer and Mesa with the system's nix, and what a build has to do first."""
 
 import glob
 import os
@@ -26,14 +26,14 @@ def patches_mesa(picks):
 
 
 def needs_driver(picks):
-    """Whether osu needs Mesa from Nix. An installed osu uses the driver of its system."""
+    """Whether lazer needs Mesa from Nix. An installed lazer uses the driver of its system."""
     return picks["osu"] != "path" and system.lacks_driver()
 
 
 def build_args(picks):
-    """The flake outputs to build, first osu! and then Mesa, and the options for nix."""
+    """The flake outputs to build, first lazer and then Mesa, and the options for nix."""
     outputs, options = [], []
-    # The locked nixpkgs changes rarely, so osu is not rebuilt after each update of the system.
+    # The locked nixpkgs changes rarely, so lazer is not rebuilt after each update of the system.
     if system.needs_system_nixpkgs():
         options += ["--override-input", "nixpkgs", "nixpkgs"]
     if picks["osu"] == "source":
@@ -48,7 +48,7 @@ def build_args(picks):
     elif needs_driver(picks):
         outputs.append("mesa")
     if outputs and not shutil.which("nix"):
-        die("nix not found: osu-perf builds osu with the system's nix")
+        die("nix not found: osu-perf builds lazer with the system's nix")
     return outputs, options
 
 
@@ -138,7 +138,7 @@ class Estimates:
             self.stop(self.launch_key)
         self.launch_key = key
         self.start(picks)
-        return "checking if osu has to be built…" if key in self.running else self.text(picks)
+        return "checking if lazer has to be built…" if key in self.running else self.text(picks)
 
 
 def parse_estimate(log):
@@ -150,7 +150,7 @@ def parse_estimate(log):
         if name.startswith("mesa-"):
             names.append("Mesa (5-20 min)")
         elif re.fullmatch("osu-lazer-.*-source", name):
-            names.append("osu (1-2 min)")
+            names.append("lazer (1-2 min)")
         elif name.startswith("osu-perf-live-"):
             names.append("the live view (about 1 min)")
         else:
@@ -177,17 +177,17 @@ def estimate_error(log):
 class Build:
     osu: str  # the program
     mesa: str = ""  # the patched Mesa
-    driver: str = ""  # Mesa from Nix, for systems where osu finds no other one
+    driver: str = ""  # Mesa from Nix, for systems where lazer finds no other one
 
 
 def build(picks):
-    """Builds the picked osu (and Mesa). The state directory keeps a GC root of the newest build of each kind
+    """Builds the picked lazer (and Mesa). The state directory keeps a GC root of the newest build of each kind
     (osu-source, osu-release, and each Mesa: mesa-fix-trim, …), so a garbage collection keeps them all, and
     switching between them does not rebuild."""
     outputs, options = build_args(picks)
     installed = system.path_osu() if picks["osu"] == "path" else ""
     if installed is None:
-        die("no osu! in $PATH")
+        die("no lazer (osu!) in $PATH")
     if not outputs:
         return Build(installed)
 
@@ -213,7 +213,7 @@ def build(picks):
 
 
 def build_live_view():
-    """The path of the live view, or "" if it cannot be built: osu also runs without it."""
+    """The path of the live view, or "" if it cannot be built: lazer also runs without it."""
     info("getting the live view: the first time, this downloads the Rust compiler and takes some minutes")
     command = ["nix", "build", "--print-out-paths", "--no-link", *installables(["live"])]
     done = subprocess.run(command, stdout=subprocess.PIPE, text=True, check=False)
@@ -233,10 +233,10 @@ def run_build(command):
         try:
             out = process.communicate(timeout=3)[0]
         except subprocess.TimeoutExpired:
-            notify("Building osu…", f"The log is in {log_path}")
+            notify("Building lazer…", f"The log is in {log_path}")
             out = process.communicate()[0]
     if process.returncode != 0:
-        notify("-u", "critical", "osu build failed", "\n".join(read_file(log_path).split("\n")[-6:]))
+        notify("-u", "critical", "lazer build failed", "\n".join(read_file(log_path).split("\n")[-6:]))
         die(f"the build failed; see {log_path}")
     return out
 
