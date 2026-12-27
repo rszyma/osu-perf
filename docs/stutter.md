@@ -34,13 +34,18 @@ In a terminal with the launcher, the same command is `osu-perf doctor --live`.
 
 ![The doctor, with its checks of the system and of lazer](../images/doctor.png)
 
-## What works with which setup
+### Find more: the live view and the patches
 
-With the [patched lazer and the patched compositor](compositor.md), you get some extra checks, because both report what they do in each frame:
+The doctor looks at settings.
+To see what happens in each frame, use the **live view** (`--live`): it runs next to lazer, and shows the latency, each late frame and what made it late.
+How much it can find depends on what tells it about the frames:
 
-- The patched compositor reports when each frame reached the screen, also with the official lazer.
-- The patched lazer reports its own steps, such as the game update, the drawing and the GPU.
-  So the live view can say which step made a frame late.
+- **Official lazer on your desktop:** the sound, clocks and temperatures.
+- **With the [patched compositor](compositor.md) (niri):** also when each frame reached the screen, so it finds the late ones. This works with the official lazer, so scores count.
+- **With the patched lazer:** also each step inside the game, such as the update, the drawing and the GPU, so it can say which one made a frame late.
+- **With both:** everything, from the key press to the screen and to the sound card.
+
+## What the live view shows on which desktop
 
 The live view starts on any desktop.
 What it can show depends on what you use:
