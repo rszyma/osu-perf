@@ -4,7 +4,7 @@
 One part of it is a patched compositor.
 
 The compositor is the program that draws the desktop.
-It takes the finished frames of osu! and puts them on the screen, so it adds input lag of its own.
+It takes the finished frames of lazer and puts them on the screen, so it adds input lag of its own.
 Many compositors draw right after a refresh.
 The picture then waits almost a full refresh before you see it: about 16 ms at 60 Hz.
 
@@ -12,9 +12,9 @@ We patched [niri](https://github.com/niri-wm/niri), a small compositor for Linux
 
 - **It draws just before the refresh.**
   That is about 15 ms less input lag at 60 Hz, or 4 ms at 180 Hz, than niri without the patches.
-- **It tells osu! when each frame has to be ready,** so the patched osu! can start each frame as late as possible.
+- **It tells lazer when each frame has to be ready,** so the patched lazer can start each frame as late as possible.
 
-It works with the official osu! too.
+It works with the official lazer too.
 You then get only the first gain, but you can submit scores and get pp as usual.
 
 ## Start it
@@ -39,7 +39,7 @@ You need Nix, which downloads and runs it.
    The `#tty` at the end starts the launcher in the patched compositor.
    Without it, the launcher starts on your desktop.
 
-4. In the menu of the launcher, [pick an osu!](getting-started.md): the patched one for the lowest input lag, or an official one to submit scores and get pp.
+4. In the menu of the launcher, [pick a build of lazer](getting-started.md): the patched one for the lowest input lag, or an official one to submit scores and get pp.
    Then press Enter on "Launch".
 5. To go back to your desktop, close the launcher and press Ctrl+Alt+F1.
    On some systems it is another F key, often F2 or F7.
@@ -53,15 +53,15 @@ The launcher also shows the shortcuts at the bottom of its screen:
 
 | Shortcut | Action |
 |---|---|
-| Super+Enter | open a terminal, for example to run `osu-perf doctor --live` next to osu!, which [shows why frames are late](stutter.md) |
-| Alt+Tab | switch between osu!, the launcher and the terminal |
+| Super+Enter | open a terminal, for example to run `osu-perf doctor --live` next to lazer, which [shows why frames are late](stutter.md) |
+| Alt+Tab | switch between lazer, the launcher and the terminal |
 | Super+Shift+E | quit the compositor and everything in it |
 | Super+Shift+/ | show all shortcuts |
 
 ## Settings
 
 The built-in config of the patched compositor turns mouse acceleration, animations and gaps off, and uses the highest refresh rate of each monitor.
-With several monitors, the launcher and osu! open on the fastest one, and the others stay on.
+With several monitors, the launcher and lazer open on the fastest one, and the others stay on.
 To change something, write [niri settings](https://github.com/niri-wm/niri/wiki/Configuration:-Introduction) into `~/.config/osu-perf/niri.kdl`:
 
 ```kdl
@@ -75,7 +75,7 @@ To pick the monitor yourself, put `focus-at-startup` into its `output`.
 
 ## Graphics driver
 
-The patched compositor and osu! need a graphics driver that fits Nix.
+The patched compositor and lazer need a graphics driver that fits Nix.
 Which one they use depends on your system:
 
 | System | Driver |
@@ -97,8 +97,8 @@ Many compositors draw just before the refresh already, so you gain less if you c
 | niri without our patches | no |
 
 The 15 ms at the top of this page are the gain over a compositor that does not draw late.
-As far as we know, only our patched niri also tells osu! when each frame has to be ready.
-In the others, the patched osu! learns it from late frames.
-We did not measure osu! in the others.
+As far as we know, only our patched niri also tells lazer when each frame has to be ready.
+In the others, the patched lazer learns it from late frames.
+We did not measure lazer in the others.
 
-[Why our patches are not in niri](changes.md#will-these-patches-get-into-osu-and-niri)
+[Why our patches are not in niri](changes.md#will-these-patches-get-into-lazer-and-niri)

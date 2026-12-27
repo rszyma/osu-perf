@@ -26,7 +26,7 @@ class Docs(unittest.TestCase):
         doctor = read("doctor/doctor.py")
         counts = {
             "System": len(re.findall(r'^@check\("system"', doctor, re.MULTILINE)),
-            "Running osu!": len(re.findall(r'^@check\("osu"', doctor, re.MULTILINE)),
+            "Running game": len(re.findall(r'^@check\("osu"', doctor, re.MULTILINE)),
             "Measured while you play": len(re.findall(r"fn check_\w+\(&self\) -> Option<Check>", read("live/src/session.rs"))),
         }
         for where, count in counts.items():
