@@ -2,30 +2,39 @@
 
 This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
 It lowers the input lag of everything: osu!lazer, other games, and even moving the mouse around on the desktop.
-It saves about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
-Compared to GNOME and KDE, the gain is smaller (not measured).
-
-A compositor can hold back each finished frame for almost a full refresh.
-The patched niri [draws just before each refresh](patches.md#niri) instead, and tells the patched lazer when a frame has to be ready.
-It works with the official lazer too, so your scores count.
-
-You can try it next to your desktop, without installing anything.
-It is also stable enough to be your everyday desktop ([setup below](#use-it-as-your-desktop)).
+It saves up to about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
+It also has a synergy with the patched lazer: together, they give you low input lag without high fps.
 
 [Back to the wiki](../README.md)
 
+## How it works
+
+**It draws late.**
+A compositor can hold back each finished frame for almost a full refresh.
+The patched niri [draws just before each refresh](patches.md#niri) instead.
+GNOME and KDE also draw late, so the gain is smaller there (not measured).
+
+**The synergy: it tells the patched lazer when the next frame has to be ready.**
+So lazer draws only one frame per refresh, just in time, and you get [low input lag without high fps](low-frame-rate.md).
+On other desktops, the patched lazer has to learn the time from late frames.
+
+**One day, every desktop could tell every game.**
+A KDE developer has [proposed a Wayland standard](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/454) for it.
+Here you can already play with it.
+
 ## Start it
 
-You need [Nix with flakes](launcher.md#1-install-nix) first.
-The compositor starts from a TTY, a text screen outside your desktop.
-You cannot paste there, so keep this page open on a phone.
+These steps start it as an ephemeral **one-off**, next to your desktop.
+For a permanent setup, see the steps in [Use it as your desktop](#use-it-as-your-desktop) below.
 
-1. Press Ctrl+Alt+F3.
-   A black screen with text asks for your login.
+1. [Install Nix](launcher.md#1-install-nix), if you do not have it yet.
+2. Open this page on your phone, because you cannot paste in the next steps.
+3. Press Ctrl+Alt+F3.
+   This opens a TTY, a black text screen outside your desktop, which asks for your login.
    If not, try F4, F5 or F6 instead of F3.
-2. Type your user name and press Enter, and then the same with your password.
+4. Type your user name and press Enter, and then the same with your password.
    The password stays invisible while you type.
-3. Run this command:
+5. Run this command:
 
    ```console
    nix run github:rszyma/osu-perf#tty
@@ -33,11 +42,11 @@ You cannot paste there, so keep this page open on a phone.
 
    The first start takes some minutes, because it compiles the compositor.
    Then the menu of the launcher fills the screen.
-4. [Pick a build of lazer](launcher.md#3-pick-a-build-of-lazer-and-play), go to "Launch", and press Enter.
+6. [Pick a build of lazer](launcher.md#3-pick-a-build-of-lazer-and-play), go to "Launch", and press Enter.
 
 > [!WARNING]
 > The patched lazer has no scores and no pp.
-> To get them, pick an official build in step 4.
+> To get them, pick an official build in step 6.
 
 To go back to your desktop, close lazer and press Ctrl+Alt+F2 (on some systems F1 or F7).
 
