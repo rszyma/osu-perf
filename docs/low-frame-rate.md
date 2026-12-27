@@ -3,8 +3,8 @@
 You do not need high fps for low latency.
 A home and office laptop from 2021 ran osu!lazer at **45 fps on a 45 Hz display**, and a frame typically took only **5.25 ms** from the game update to the screen.
 
-This needs the [patched lazer](patches.md), and works best with the [patched compositor](patched-niri.md) (the program that draws the desktop).
-You can try both without installing them.
+This needs the [patched lazer](patches.md), and works best in the [patched niri](patched-niri.md), a compositor (the program that draws the desktop).
+Read this page first, then come back here and [try it yourself](patched-niri.md#start-it) with Nix, as an ephemeral one-off.
 
 [Back to the wiki](../README.md)
 
