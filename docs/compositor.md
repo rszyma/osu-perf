@@ -1,13 +1,13 @@
 # The patched compositor (niri)
 
-Your desktop can hold back each frame of osu!lazer ("lazer" below) for almost a full refresh.
-This one does not, which saves about 15 ms of input lag at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
-On GNOME and KDE, the gain is smaller (not measured).
-It works with the official lazer too, so your scores count.
-Everything else has less input lag too: other games, and even moving the mouse around on the desktop.
+This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
+It lowers the input lag of everything: osu!lazer ("lazer" below), other games, and even moving the mouse around on the desktop.
+It saves about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
+Compared to GNOME and KDE, the gain is smaller (not measured).
 
-It is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
-It [draws just before each refresh](patches.md#niri), and tells the patched lazer when a frame has to be ready.
+A compositor can hold back each finished frame for almost a full refresh.
+The patched niri [draws just before each refresh](patches.md#niri) instead, and tells the patched lazer when a frame has to be ready.
+It works with the official lazer too, so your scores count.
 
 You can try it next to your desktop, without installing anything.
 It is also stable enough to be your everyday desktop ([setup below](#use-it-as-your-desktop)).
