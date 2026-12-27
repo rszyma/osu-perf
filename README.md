@@ -12,12 +12,12 @@ osu! already has a "VSync (low latency)" mode, but contrary to its name, it is n
 There is a [better way](docs/low-frame-rate.md).
 It was tested on a 45 Hz monitor, with osu! at 45 fps, and the latency stayed low (!) ([see the results](docs/low-frame-rate.md), or [try it yourself](docs/compositor.md)).
 
-## What the launcher can start
+## Four ways to play, compared
 
-All of this comes in one launcher.
-It starts osu! in one of four configurations, with the official or the patched osu!, on your desktop or in our patched compositor (the program that draws the desktop).
+You can play the official or the patched osu!, on your desktop or in the patched compositor (the program that draws the desktop).
+One launcher starts all four.
 The table compares only these four.
-The [tools of the launcher](#tools-in-every-configuration) come on top, in each of them.
+The [tools](#tools-in-every-configuration) come on top, in each of them.
 
 | | Official osu! | Official osu! + patched compositor | Patched osu! | Patched osu! + patched compositor |
 |---|---|---|---|---|
