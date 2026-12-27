@@ -8,7 +8,7 @@ Read this page first, then come back here and [try it yourself](patched-niri.md#
 
 [Back to the wiki](../README.md)
 
-## Why it works
+## How it works
 
 The display shows one frame per refresh, so only the age of that one frame counts.
 Here is one refresh at 45 Hz, in three ways:
