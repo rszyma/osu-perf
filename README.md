@@ -16,6 +16,7 @@ It starts with the [doctor](docs/stutter.md#run-the-doctor), a script that check
 One breakthrough discovered here is that *you don't need high fps for low latency*.
 On a 45 Hz monitor, with lazer at only 45 fps, a frame took [about 5 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen.
 
+VSync costs latency, but far less than people think, if it is done right.
 Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
 There is a [better way](docs/low-frame-rate.md): draw each frame just before the display needs it.
 
