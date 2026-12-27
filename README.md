@@ -12,6 +12,16 @@ osu! already has a "VSync (low latency)" mode, but contrary to its name, it is n
 There is a [better way](docs/low-frame-rate.md).
 It was tested on a 45 Hz monitor, with osu! at 45 fps, and the latency stayed low (!) ([see the results](docs/low-frame-rate.md), or [try it yourself](docs/compositor.md)).
 
+## Documentation
+
+| Page | What is in it |
+|---|---|
+| [Getting started](docs/getting-started.md) | the steps from installing Nix to playing |
+| [The patched compositor (niri)](docs/compositor.md) | how to start it, its shortcuts and settings, and how it compares to GNOME, KDE and others |
+| [Changes](docs/changes.md) | each patch, what it does, how much it helps, and whether scores count with it |
+| [Low frame rate](docs/low-frame-rate.md) | how 45 fps can have low latency, why an integrated GPU is enough, the tested hardware |
+| [Stutter, delay and sound problems](docs/stutter.md) | the doctor, the live view, and what causes stutter |
+
 ## Four ways to play, compared
 
 You can play the official or the patched osu!, on your desktop or in the patched compositor (the program that draws the desktop).
@@ -114,16 +124,6 @@ The live view shows the latency while you play, and why a frame was late:
 - **We hope that the ideas get into the official osu! one day.**
   The patches cannot, as they are.
   [What is in the way](docs/changes.md#will-these-patches-get-into-osu-and-niri)
-
-## Documentation
-
-| Page | What is in it |
-|---|---|
-| [Getting started](docs/getting-started.md) | the steps from installing Nix to playing |
-| [The patched compositor (niri)](docs/compositor.md) | how to start it, its shortcuts and settings, and how it compares to GNOME, KDE and others |
-| [Changes](docs/changes.md) | each patch, what it does, how much it helps, and whether scores count with it |
-| [Low frame rate](docs/low-frame-rate.md) | how 45 fps can have low latency, why an integrated GPU is enough, the tested hardware |
-| [Stutter, delay and sound problems](docs/stutter.md) | the doctor, the live view, and what causes stutter |
 
 Thanks to [n0x86](https://github.com/xxrgo), whose [lazer fork](https://github.com/xxrgo/lazer-input-and-audio) gave us the ideas for two patches: drawing the cursor at its newest position, and judging a tap with the current song time.
 
