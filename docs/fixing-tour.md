@@ -1,6 +1,6 @@
 # Latency/stutter fixing tour
 
-**Goal: no stutter at all in osu!lazer ("lazer") on Linux, and low latency.**
+**Goal: no stutter at all in osu!lazer on Linux, and low latency.**
 Almost all stutter is fixable in software, even on old potato laptops.
 Go step by step, and stop when the game feels good. [Back to the wiki](../README.md)
 

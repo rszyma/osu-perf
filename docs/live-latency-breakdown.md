@@ -1,6 +1,6 @@
 # Live latency breakdown
 
-The live view records while you play osu!lazer ("lazer" below) on Linux.
+The live view records while you play osu!lazer on Linux.
 It shows which frames came late, which step made them late, and when the sound cut out.
 
 It is an advanced tool, so run the [doctor](stutter.md) first.

@@ -1,6 +1,6 @@
 # Audio latency
 
-Hit sounds in osu!lazer ("lazer" below) on Linux can come up to 20 ms sooner (estimate), and your scores still count.
+Hit sounds in osu!lazer on Linux can come up to 20 ms sooner (estimate), and your scores still count.
 
 By default, lazer plays through the sound server of the desktop ([PipeWire](https://pipewire.org/) on most distros), with a buffer of 20 ms.
 That buffer is most of the delay.

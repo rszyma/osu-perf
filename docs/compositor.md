@@ -1,7 +1,7 @@
 # The patched compositor (niri)
 
 This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
-It lowers the input lag of everything: osu!lazer ("lazer" below), other games, and even moving the mouse around on the desktop.
+It lowers the input lag of everything: osu!lazer, other games, and even moving the mouse around on the desktop.
 It saves about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
 Compared to GNOME and KDE, the gain is smaller (not measured).
 

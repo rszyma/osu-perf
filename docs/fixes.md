@@ -1,6 +1,6 @@
 # What you can fix today
 
-These settings give osu!lazer ("lazer" below) on Linux less input lag, sooner hit sounds and less stutter.
+These settings give osu!lazer on Linux less input lag, sooner hit sounds and less stutter.
 Your scores still count. [Back to the wiki](../README.md)
 
 **Run [the doctor](stutter.md#run-the-doctor) first,** which finds most of these problems.

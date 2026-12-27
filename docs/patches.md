@@ -1,6 +1,6 @@
 # What each patch does
 
-The biggest causes of latency and stutter in osu!lazer ("lazer" below) on Linux that [osu-perf](../README.md) has found so far, and the fixes:
+The biggest causes of latency and stutter in osu!lazer on Linux that [osu-perf](../README.md) has found so far, and the fixes:
 
 | Issue | Fix | Gain | Works with the official lazer (scores count) |
 |---|---|---|---|

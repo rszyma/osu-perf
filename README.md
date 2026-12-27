@@ -1,7 +1,7 @@
 # osu-perf
 
-This is a wiki about latency and stutter in osu!lazer ("lazer" below), mainly on Linux.
-Its goal is to find out what causes them, especially compared to osu!stable ("stable"), and what you can do about it.
+This is a wiki about latency and stutter in osu!lazer, mainly on Linux.
+Its goal is to find out what causes them, especially compared to osu!stable, and what you can do about it.
 Many of the causes are not in the game: they are Linux settings, drivers, or the program that draws the desktop.
 
 **If you're here to fix stutter or latency with lazer on Linux,** take the [latency/stutter fixing tour](docs/fixing-tour.md).

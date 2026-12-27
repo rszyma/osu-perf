@@ -1,6 +1,6 @@
 # The doctor: find the cause of stutter, delay and crackling
 
-The doctor is a script that checks your Linux system for what makes osu!lazer ("lazer" below) stutter, react late or crackle.
+The doctor is a script that checks your Linux system for what makes osu!lazer stutter, react late or crackle.
 It suggests fixes, and changes nothing by itself.
 It works on any desktop, also for [stable/winello](#stable-and-osu-winello). [Back to the wiki](../README.md)
 

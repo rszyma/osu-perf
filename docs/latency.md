@@ -1,6 +1,6 @@
 # Where the latency comes from
 
-A key press in osu!lazer ("lazer" below) goes two ways: to your screen and to your ears.
+A key press in osu!lazer goes two ways: to your screen and to your ears.
 On both, most of the time is waiting:
 
 - **To the screen, for the compositor,** the program that draws the desktop.
@@ -84,7 +84,7 @@ From the same session as the 5.25 ms, with 2,088 key presses and [exclusive ALSA
 
 ## Lazer and stable
 
-The latency of osu!stable ("stable") is not measured yet.
+The latency of osu!stable is not measured yet.
 These differences are known:
 
 | | Stable | Lazer |

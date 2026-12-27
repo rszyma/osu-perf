@@ -1,7 +1,7 @@
 # Low latency at a low frame rate
 
 You do not need high fps for low latency.
-A home and office laptop from 2021 ran osu!lazer ("lazer" below) at **45 fps on a 45 Hz display**.
+A home and office laptop from 2021 ran osu!lazer at **45 fps on a 45 Hz display**.
 From the game update to the screen, a frame typically took **5.25 ms**, a quarter of one refresh.
 
 This needs the [patched lazer](patches.md), and works best with the [patched compositor](compositor.md) (the program that draws the desktop).

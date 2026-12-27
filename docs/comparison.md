@@ -1,6 +1,6 @@
 # Four ways to play, compared
 
-You can play the official or the patched osu!lazer ("lazer" below), on your desktop or in the [patched compositor](compositor.md) (the program that draws the desktop).
+You can play the official or the patched osu!lazer, on your desktop or in the [patched compositor](compositor.md) (the program that draws the desktop).
 Pick the one that fits you:
 
 - **Low input lag with scores:** the official lazer in the patched compositor.
