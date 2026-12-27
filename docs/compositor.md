@@ -65,7 +65,7 @@ The menu of the launcher shows these too:
 
 ## Settings of the compositor
 
-You do not have to set anything up:
+The `#tty` mode starts with these settings:
 
 - Each monitor runs at its preferred resolution, with the highest refresh rate for it.
 - With several monitors, lazer opens on the fastest one, and the others stay on.
