@@ -51,17 +51,11 @@ To go back to your desktop, close lazer and press Ctrl+Alt+F2 (on some systems F
 
 ## Shortcuts in the compositor
 
-Super is the Windows key.
-The menu of the launcher shows these too:
-
 | Shortcut | Action |
 |---|---|
-| Super+Enter | open a terminal |
-| Alt+Tab | switch between lazer, the launcher and the terminal |
-| Super+Shift+E | quit the compositor and everything in it, after you confirm |
+| Alt+Tab | switch windows |
+| Super (Windows key)+Shift+E | quit the compositor (asks first) |
 | Super+Shift+/ | show all shortcuts |
-
-"Launch with live view" in the menu [shows late frames](live-latency-breakdown.md) while you play.
 
 ## Settings of the compositor
 
