@@ -85,7 +85,10 @@ From the same session as the 5.25 ms, with 2,088 key presses and [exclusive ALSA
 ## What these numbers leave out
 
 - **The keyboard, the tablet and the mouse:** 0.5 ms on average at 1000 reports per second, and 4 ms at 125 (calculated).
-- **The display:** its pixels need time to change.
+- **The way down the screen:** the display draws the picture from top to bottom.
+  It reaches the middle about 8 ms later at 60 Hz, and 3 ms later at 180 Hz (calculated).
+  Only [tearing](fixes.md#tearing) skips that.
+- **The pixels of the display:** they need time to change.
 - **The sound chip and the headphones:** Bluetooth adds tens of milliseconds.
 
 ## Lazer and stable
