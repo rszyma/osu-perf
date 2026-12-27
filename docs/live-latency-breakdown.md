@@ -4,7 +4,9 @@ The live view records while you play osu!lazer on Linux.
 It shows which frames came late, which step made them late, and when the sound cut out.
 
 It is an advanced tool, so run the [doctor](stutter.md) first.
-It does not work with stable. [Back to the wiki](../README.md)
+It does not work with stable.
+
+[Back to the wiki](../README.md)
 
 ## Start it
 
