@@ -8,7 +8,7 @@ exec 3>&1
 case "${1:-}" in
   -h | --help)
     echo "Usage: osu-perf-with-compositor [--window] [OSU-PERF ARGS...]"
-    echo "Starts the patched niri on a TTY console (Ctrl+Alt+F2), with osu-perf in it."
+    echo "Starts the patched niri on a TTY console (Ctrl+Alt+F3), with osu-perf in it."
     echo "       --window   open niri as a window of this desktop, only to look at it"
     echo "Your own niri settings: ~/.config/osu-perf/niri.kdl"
     exit
@@ -27,7 +27,7 @@ die() {
 if [ "$window" = 0 ]; then
   if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
     die "this starts a compositor of its own, so it must run outside of your desktop." \
-      "Press Ctrl+Alt+F2, log in, and run it there. Ctrl+Alt+F1 (or F7) goes back to the desktop." \
+      "Press Ctrl+Alt+F3, log in, and run it there. Ctrl+Alt+F2 (or F1, F7) goes back to the desktop." \
       "To only look at it in a window, add --window."
   fi
   if [[ ! "$(tty)" =~ ^/dev/tty[0-9]+$ ]]; then
@@ -37,7 +37,7 @@ if [ "$window" = 0 ]; then
       kmscon_tty="/dev/tty${XDG_VTNR:-}"
       exec 3>/dev/tty
     else
-      die "this must run on a TTY console, not over SSH or in tmux. Press Ctrl+Alt+F2 and log in there."
+      die "this must run on a TTY console, not over SSH or in tmux. Press Ctrl+Alt+F3 and log in there."
     fi
   fi
 fi
