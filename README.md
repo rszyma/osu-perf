@@ -50,7 +50,7 @@ This frame took 44 ms, not the typical 6 ms, mostly because of the CPU.
 
 The biggest latency and stutter issues found in lazer so far, and patches for them.
 
-- [Where the latency comes from](docs/latency.md): from the key press to the screen and to the sound
+- [Where the latency comes from](docs/latency.md): from your input to the screen and to the sound
 - [Low latency at a low frame rate](docs/low-frame-rate.md): how 45 fps can be enough
 - [What each patch does](docs/patches.md): the problem behind each patch, and the gain
 - [Four ways to play, compared](docs/comparison.md): official or patched, for fast and slow PCs

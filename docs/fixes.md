@@ -18,7 +18,7 @@ A reboot undoes the `sudo` commands, except the file for NetworkManager.
 | [A compositor that draws late](#which-compositors-draw-late) | up to 15 ms at 60 Hz, 4 ms at 180 Hz | 15 ms estimate, 4 ms calculated |
 | [The GPU that has the display](#use-the-gpu-that-has-the-display) | more than 1 ms | measured on one PC |
 | Plug in the charger of a laptop | about 0.9 ms | measured on one laptop at 45 Hz |
-| Plug the keyboard and the mouse into the computer, not into a USB 2.0 hub | up to 0.4 ms | estimate |
+| Plug the keyboard and the tablet or mouse into the computer, not into a USB 2.0 hub | up to 0.4 ms | estimate |
 | [Frame limiter on "Unlimited"](#set-the-frame-limiter-to-unlimited) (only lazer) | less lag with more fps | gain not measured |
 
 ### Which compositors draw late

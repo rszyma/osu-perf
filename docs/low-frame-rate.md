@@ -42,7 +42,7 @@ At 1000 fps, a fresh frame is always ready, but more than 950 of them are never 
 | **Age on the screen** | **4.5 to 5.5 ms** (calculated) | **5.25 ms** (measured) |
 
 Both need a compositor that also draws late.
-Otherwise, each frame [waits almost a full refresh longer](latency.md#from-the-key-press-to-the-screen).
+Otherwise, each frame [waits almost a full refresh longer](latency.md#from-your-input-to-the-screen).
 
 ## The VSync modes of lazer
 
@@ -111,7 +111,7 @@ Results from other hardware are welcome.
 ## How it was measured
 
 On the laptop, 2026-12-26, plugged in, at high clocks, with the GPU [kept from sleeping](fixes.md#keep-the-gpu-awake).
-[The keyboard, the mouse and the pixels of the display](latency.md#what-these-numbers-leave-out) are not included.
+[The keyboard, the tablet or mouse, and the pixels of the display](latency.md#what-these-numbers-leave-out) are not included.
 
 | Session | Refreshes in maps | Late frames | Typical latency |
 |---|---|---|---|

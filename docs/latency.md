@@ -1,17 +1,20 @@
 # Where the latency comes from
 
-A key press in osu!lazer goes two ways: to your screen and to your ears.
-On both, most of the time is waiting:
+When you move the cursor or press a key in osu!lazer, you see it on the screen, and you hear your hits.
+On both ways, most of the time is waiting:
 
 - **To the screen, for the compositor,** the program that draws the desktop.
   It can hold a finished picture for almost a full refresh, about 16 ms at 60 Hz.
 - **To the ears, for the sound buffer.**
   The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 
-If you only want less of it, see [what you can fix today](fixes.md). [Back to the wiki](../README.md)
+If you only want less of it, see [what you can fix today](fixes.md).
 
-## From the key press to the screen
+[Back to the wiki](../README.md)
 
+## From your input to the screen
+
+The cursor, with a tablet or a mouse, takes the same way as the key presses, because lazer draws both into the same frame.
 On a 60 Hz display (estimates, based on the measurement below):
 
 | Step | Official lazer, 1000 fps | [Patched lazer](patches.md), 60 fps |
@@ -78,7 +81,7 @@ From the same session as the 5.25 ms, with 2,088 key presses and [exclusive ALSA
 
 ## What these numbers leave out
 
-- **The keyboard and the mouse:** 0.5 ms on average at 1000 reports per second, and 4 ms at 125 (calculated).
+- **The keyboard, the tablet and the mouse:** 0.5 ms on average at 1000 reports per second, and 4 ms at 125 (calculated).
 - **The display:** its pixels need time to change.
 - **The sound chip and the headphones:** Bluetooth adds tens of milliseconds.
 

@@ -109,7 +109,7 @@ It needs Linux 6.12 or later.
 
 Two patches judge a tap more exactly, and are on by default.
 
-- **[Mouse before keys](https://github.com/rszyma/osu-framework/commit/321241ac5):** lazer moves the cursor first, and then handles the key press.
+- **[Cursor before keys](https://github.com/rszyma/osu-framework/commit/321241ac5):** lazer moves the cursor first, and then handles the key press.
   So a tap counts where the cursor is now, not where it was one game update ago.
 - **[Current song time](https://github.com/rszyma/osu/commit/5f9087cdca):** lazer moves the song time forward first, and then judges the tap.
   So a tap is no longer judged up to 1 ms too early.

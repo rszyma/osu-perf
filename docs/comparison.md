@@ -46,5 +46,5 @@ The patched lazer gets about the same input lag with far fewer frames, because i
   OpenGL is the default of lazer on Linux.
 
 The input lag is the time from the key press to the screen, without the keyboard and the display itself.
-It is the sum of [the single steps](latency.md#from-the-key-press-to-the-screen), rounded.
+It is the sum of [the single steps](latency.md#from-your-input-to-the-screen), rounded.
 These estimates are not exact enough to show a difference between the official and the patched lazer.

@@ -1,7 +1,7 @@
 # The patched niri (compositor)
 
 This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
-It lowers the input lag of everything: osu!lazer, other games, and even moving the mouse around on the desktop.
+It lowers the input lag of everything: osu!lazer, other games, and even moving the cursor around on the desktop.
 It saves up to about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
 It also has a synergy with the patched lazer: together, they give you low input lag without high fps.
 
@@ -98,7 +98,7 @@ Programs from Nix often have GPU problems on other distros, because they cannot 
 ## Use it as your desktop
 
 This is the normal niri with a few changes, so you can use it as your everyday desktop, with all your programs and your own config.
-The whole desktop then has less input lag: the mouse cursor, your programs and every game.
+The whole desktop then has less input lag: the cursor, your programs and every game.
 
 **On NixOS,** add the input to your `flake.nix`:
 
