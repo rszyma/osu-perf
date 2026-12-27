@@ -57,11 +57,14 @@ For stable, the osu-winello wiki has [settings for each desktop](https://github.
 With tearing, a frame does not wait for the refresh at all: it replaces the old one while the display is still showing it.
 At a very high frame rate, that should save the most input lag, but you can see a horizontal line where the two frames meet.
 
-**Recommended instead: the [patched niri](patched-niri.md).**
-It gets a good part of the way there (calculated), with a clean picture.
+**First try better VSync, and then tearing.**
+The [patched niri](patched-niri.md) gets a good part of the way there (calculated), with a clean picture.
 With [frame pacing](low-frame-rate.md) in the patched lazer, it does not even need a high frame rate.
 
-If you want tearing anyway, it only works in fullscreen, and depends on the desktop (from their docs and code, not tried with lazer yet):
+Tearing is the last resort, and makes the most sense in osu!standard, where the cursor follows your hand.
+In mania, taiko and catch, better stay with VSync: you read the notes ahead, so smooth scrolling helps more than a few ms.
+
+It only works in fullscreen, and depends on the desktop (from their docs and code, not tried with lazer yet):
 
 - **KDE:** allowed by default, but only for games that ask for it.
   For others, force "Allow tearing" in a window rule.
