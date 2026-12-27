@@ -5,7 +5,9 @@ On both ways, most of the time is waiting:
 
 - **To the screen, for the compositor,** the program that draws the desktop.
   On Hyprland, niri and Sway, a finished frame waits about 16 ms there at 60 Hz.
-  GNOME and KDE [are faster by themselves](fixes.md#which-compositors-draw-late), and the [patched niri](patched-niri.md) needs only 2 to 3 ms.
+  GNOME and KDE [are faster by themselves](fixes.md#which-compositors-draw-late).
+  **Recommended: the [patched niri](patched-niri.md),** with only 2 to 3 ms and a clean picture.
+  [Tearing](fixes.md#tearing) can be even faster (not measured), but you see a line across the picture.
 - **To the ears, for the sound buffer.**
   The default of lazer is 20 ms, and [0.4 to 4 ms is possible](audio-latency.md), depending on the sound card.
 

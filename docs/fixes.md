@@ -18,6 +18,7 @@ A reboot undoes the `sudo` commands, except the file for NetworkManager.
 | Fix | You gain | Source |
 |---|---|---|
 | [A compositor that draws late](#which-compositors-draw-late) | up to 15 ms at 60 Hz, 4 ms at 180 Hz | 15 ms estimate, 4 ms calculated |
+| Or [tearing](#tearing), which does not wait at all | the most, but with a visible line in the picture | not measured |
 | [The GPU that has the display](#use-the-gpu-that-has-the-display) | more than 1 ms | measured on one PC |
 | Plug in the charger of a laptop | about 0.9 ms | measured on one laptop at 45 Hz |
 | Plug the keyboard and the tablet or mouse into the computer, not into a USB 2.0 hub | up to 0.4 ms | estimate |
@@ -50,6 +51,23 @@ output HDMI-A-1 max_render_time 1
 **On any desktop,** you can start the [patched niri](patched-niri.md) next to it, without installing it.
 
 For stable, the osu-winello wiki has [settings for each desktop](https://github.com/NelloKudo/osu-winello/wiki/Optimizing:-osu!-performance), such as tearing.
+
+### Tearing
+
+With tearing, a frame does not wait for the refresh at all: it replaces the old one while the display is still showing it.
+At a very high frame rate, that should save the most input lag, but you can see a horizontal line where the two frames meet.
+
+**Recommended instead: the [patched niri](patched-niri.md).**
+It gets a good part of the way there (calculated), with a clean picture.
+With [frame pacing](low-frame-rate.md) in the patched lazer, it does not even need a high frame rate.
+
+If you want tearing anyway, it only works in fullscreen, and depends on the desktop (from their docs and code, not tried with lazer yet):
+
+- **KDE:** allowed by default, but only for games that ask for it.
+  For others, force "Allow tearing" in a window rule.
+- **Hyprland:** turn on `allow_tearing`, and [add an `immediate` rule](https://wiki.hypr.land/configuring/extra/tearing/) for the game.
+- **Sway:** set [`allow_tearing`](https://man.archlinux.org/man/sway-output.5) for the display and for the window, and turn `max_render_time` off.
+- **GNOME and niri:** not possible, also not in the patched niri.
 
 ### Use the GPU that has the display
 
