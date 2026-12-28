@@ -124,7 +124,7 @@ In single-threaded mode, updates wait for the drawing.
 
 The 5.2 ms come from an integrated GPU, the one inside the CPU.
 It needs 0.90 ms for a frame, so it is busy about 4 % of the time at 45 fps, and about 90 % at 1000 fps (calculated).
-With JIT VSync, even an infinitely fast graphics card would typically save less than a millisecond per frame.
+With JIT VSync, even an infinitely fast graphics card would typically save less than a millisecond per frame there, and about 1.5 ms on the desktop PC, whose integrated GPU [needs that long](latency.md).
 
 If your computer has both, run lazer on the integrated GPU, and connect the display to it.
 [Copying frames between two GPUs](fixes.md#use-the-gpu-that-has-the-display) costs more than 1 ms.
@@ -149,11 +149,13 @@ Late drawing is for all the games that do not wait, such as the official lazer: 
 |---|---|---|
 | Model | HP 15s-eq1xxx, from 2021 | custom built |
 | CPU | AMD Ryzen 5 4500U (6 cores) | AMD Ryzen 9 9950X |
-| GPU | AMD Radeon Vega, integrated | AMD Radeon, integrated |
+| GPU | AMD Radeon Vega, integrated | AMD Radeon, integrated (all numbers, unless they name the other one), and NVIDIA RTX 5050 |
 | Display | internal, 1080p at 45 Hz (a custom mode) | HDMI, 1080p at 180 Hz and 60 Hz |
 
 Both run NixOS with its stock Linux 7.3 kernel and the patched compositor.
-Intel GPUs, and displays on an NVIDIA card, are not tested yet.
+With the display on the RTX 5050 (driver 620.85.02), JIT VSync and [tearing](patched-niri.md#tearing) ran at 180 Hz, both with direct scanout (the display reads the frames of lazer directly). <!-- 2026-12-28, desktop niri of the PC, niri 075e77b8. The latency numbers of NVIDIA are not settled: "shown" can be too early there. -->
+JIT VSync needed [fixed GPU clocks](fixes.md#keep-the-gpu-clocks-up) there.
+Low frame rates and refresh rates are not tested on NVIDIA yet, and Intel GPUs not at all.
 Results from other hardware are welcome.
 
 <a id="the-measurement"></a>

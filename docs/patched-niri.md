@@ -111,7 +111,7 @@ It is off by default, and everything else on the desktop stays clean and is stil
 With the patched lazer, just-in-time VSync can stay on: it pauses while lazer tears, so lazer draws as many frames as it can.
 With just-in-time VSync off, or with the official lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more.
 Lazer tears only in fullscreen, and only while nothing is above it, such as a notification.
-It needs Linux 6.11 or later, and is tested only on an AMD GPU.
+It needs Linux 6.11 or later, and is tested on an AMD GPU and on an NVIDIA RTX 5050. <!-- NVIDIA: 2026-12-28, driver 620.85.02, 180 Hz over HDMI, desktop niri 075e77b8, 390,340 of 392,902 frames torn. -->
 To see if it tears, open the doctor in the [live view](live-latency-breakdown.md) with `d` after a map: the line "Tearing" tells.
 
 ## Graphics driver outside NixOS
@@ -168,10 +168,22 @@ debug {
 - **It lowers the input lag even more.**
   Because a late frame costs so little, the patched niri draws even later.
   KDE, GNOME and Sway do not use VRR for that (from their source code, December 2026).
-  In an earlier test at 180 Hz, that took a frame from 4.6 ms down to 3.9 ms, from the game update to the screen (patched lazer, measured on the test desktop PC).
+  In an earlier test at 180 Hz, that took a frame from 4.6 ms down to 3.9 ms, from the game update to the screen (patched lazer, measured on the AMD GPU of the test desktop PC).
 
 ```kdl
 output "DP-1" {
     variable-refresh-rate
 }
 ```
+
+**If `niri msg outputs` says "Variable refresh rate: not supported"** on an NVIDIA card, it can be the HDMI port.
+Many monitors offer only AMD's FreeSync there.
+AMD GPUs use it, but NVIDIA cards need the VRR of HDMI 2.1.
+This was seen with a Gigabyte G24F 2.
+
+- **Over DisplayPort,** niri offers VRR with the same card and monitor, but it is not confirmed yet that it works.
+  Look at the refresh rate counter in the menu of your monitor: with VRR, it changes while you play.
+- **If the highest refresh rate is missing over DisplayPort,** look for an overclock setting in the menu of the monitor.
+  The G24F 2 stops at 165 Hz without it, and reaches 180 Hz with it.
+- **Do not use `mode custom=true` on an NVIDIA card.**
+  The driver rejected it, and the screen stayed black.

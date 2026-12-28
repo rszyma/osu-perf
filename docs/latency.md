@@ -123,6 +123,11 @@ Tearing mostly saves the wait for the next game update, because lazer makes 718 
 But then the GPU is always busy, and each frame waits for the one before it: it needs 1.4 ms to draw one, and the frame is done only after 2.7 ms.
 With JIT VSync, no frame waits like that.
 
+**With VSync, the top of the screen is faster than the bottom.**
+The display draws each frame from top to bottom, so at 180 Hz, the lowest fifth of the screen comes 4.4 ms after the highest fifth, and at any refresh rate, the bottom edge comes nearly one refresh after the top edge.
+With tearing, the average is the same everywhere, because a new frame can start at any height.
+So tearing gains the least at the top, and the most at the bottom (calculated from recorded frame times). <!-- 2026-12-28, desktop PC, RTX 5050, 180 Hz, JIT VSync and tearing sessions, random moments. By fifth from the top, only the differences are settled: 0, 1.08, 2.18, 3.28, 4.38 ms with VSync, 0 with tearing. -->
+
 ### On faster monitors
 
 The faster the monitor, the less tearing brings:
@@ -168,7 +173,8 @@ JIT VSync / tearing, in ms:
 </details>
 
 Lazer stops at 1000 fps, so with a much faster GPU, no frame waits for another, and tearing is even faster there.
-All of this is calculated from one PC, and not checked on another one yet.
+All of this is calculated from one GPU, the integrated one of the desktop PC.
+It is not checked against another GPU yet.
 
 ### Which one to use
 
