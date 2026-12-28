@@ -1175,6 +1175,22 @@ def gpu(facts):
     )
 
 
+@check("osu", "NVIDIA statistics")
+def nvidia_statistics(facts):
+    maps = read(f"/proc/{facts.pid}/maps")
+    # Only seen with OpenGL, and not tried with stable.
+    if facts.is_stable or not facts.environ or "libnvidia-eglcore" not in maps or "libvulkan" in maps:
+        return None
+    if read(f"/sys/bus/pci/devices/{gpu_of(facts.pid)}/vendor") != "0x10de":
+        return None
+    if facts.environ.get("__GL_4718a5") == "0":
+        return ok("off (__GL_4718a5=0), so the driver does not stop the game to process them")
+    return info(
+        "on: the driver can stop the game for about 1.6 ms, again and again (measured with driver 620.85.02)",
+        "start lazer with __GL_4718a5=0, a hidden setting of the driver. The launcher does it for you",
+    )
+
+
 # The playback devices which osu has open, and the parameters the cards got.
 @check("osu", "Audio")
 def audio(facts):

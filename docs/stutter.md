@@ -62,7 +62,7 @@ This is not tested with a real osu-winello yet, only with a stand-in for the gam
 | Where | Checks | Examples |
 |---|---|---|
 | System | 19 | CPU and GPU clocks, heat, kernel, Wi-Fi, night light, USB hubs |
-| Running game | 7 | CPU cores, GPU, audio buffer, gamemode |
+| Running game | 8 | CPU cores, GPU, NVIDIA statistics, audio buffer, gamemode |
 | Measured while you play | 5 | sound that cuts out, silence before hit sounds |
 
 The last row is only in the live view, which shows all checks when you press `d`:

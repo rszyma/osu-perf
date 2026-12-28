@@ -433,6 +433,29 @@ class DoctorTest(unittest.TestCase):
         cycles = "drm-cycles-rcs:\t900\ndrm-total-cycles-rcs:\t99999999"
         self.check({**two, **opened(24, "/dev/dri/renderD129", other, 9, cycles)}, "osu GPU", "warn")
 
+    def test_nvidia_statistics(self):
+        name, device = "osu NVIDIA statistics", "0000:01:00.0"
+        nvidia = {
+            **OSU,
+            f"/sys/bus/pci/devices/{device}/vendor": "0x10de\n",
+            "/sys/class/drm/card0/device": ("link", f"/sys/bus/pci/devices/{device}"),
+            f"{PID}/fd/23": ("link", "/dev/nvidia0"),
+            f"{PID}/maps": "7f00 r-xp /lib/libnvidia-eglcore.so.620.85.02\n",
+        }
+        self.assertNotIn(name, self.results(OSU))
+        self.check(nvidia, name, "info", "__GL_4718a5=0")
+        self.check({**nvidia, f"{PID}/environ": "__GL_4718a5=0\0"}, name, "ok", "off")
+        self.assertNotIn(name, self.results({**nvidia, f"{PID}/environ": ""}))
+        vulkan = {f"{PID}/maps": nvidia[f"{PID}/maps"] + "7f01 r-xp /lib/libvulkan.so.1\n"}
+        self.assertNotIn(name, self.results({**nvidia, **vulkan}))
+        # Its driver is loaded, but the other GPU draws.
+        amd = {
+            f"{PID}/fd/20": ("link", "/dev/dri/renderD128"),
+            f"{PID}/fdinfo/20": "drm-pdev:\t0000:0f:00.0\ndrm-client-id:\t7\ndrm-engine-gfx:\t300 ns\n",
+            "/sys/bus/pci/devices/0000:0f:00.0/vendor": "0x1002\n",
+        }
+        self.assertNotIn(name, self.results({**nvidia, **amd}))
+
     def test_drawn_by_the_cpu(self):
         def log(renderer, folder="/home/player/.local/share/osu"):
             text = f"[verbose]: GL Initialized\n[verbose]: GL Renderer:                {renderer}\n"

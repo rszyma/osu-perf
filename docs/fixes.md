@@ -16,7 +16,7 @@ Each fix here was tried on a real computer, and measured before and after.
 The laptop has a 45 Hz display, and the desktop PC a 180 Hz one ([both in detail](low-frame-rate.md#tested-hardware)).
 On your computer, the numbers will differ.
 The [doctor](stutter.md) tells you if the AMD clocks, the wrong GPU, the battery or Wi-Fi power saving apply to it, and also finds causes that are not measured yet.
-It does not check the clocks of NVIDIA cards.
+On NVIDIA cards, it tells you if the statistics of the driver are on, but does not check the clocks.
 The [live view](live-latency-breakdown.md) tells you if the GPU turns itself off.
 
 [Back to the wiki](../README.md)
@@ -83,14 +83,16 @@ Lazer stands still for about 1.6 ms meanwhile. <!-- 2026-12-28, RTX 5050, driver
 The patched lazer sends 3 batches per frame, so this hit every 341st frame: every 0.3 seconds at 1000 fps, and every 1.9 seconds with JIT VSync at 180 Hz.
 With JIT VSync, such a frame can come too late for its refresh.
 
-The launcher turns the list off with a hidden setting of the driver.
+The launcher turns the list off with a hidden setting of the driver, for each build of lazer.
+If you start lazer another way, add `__GL_4718a5=0` before its command.
 In a small test program, all of these pauses were gone (not measured in lazer yet).
-For another game that uses OpenGL, set it yourself, for example in the launch options of Steam:
+For another game that uses OpenGL, set it too, for example in the launch options of Steam:
 
 ```console
 __GL_4718a5=0 %command%
 ```
 
+This was tested with one card (RTX 5050) and one driver (620.85.02). Other cards use the same driver, so they probably have the pauses too.
 NVIDIA does not document this setting, so a new driver can change it.
 
 ## Use the GPU that has the display
