@@ -1531,7 +1531,7 @@ impl View<'_> {
                     1 => "no issue found in this frame",
                     _ => "no issues found, the steps of the slowest frame are below",
                 };
-                lines.push(Line::plain(format!("  └─ {text}")));
+                lines.push(Line::styled(format!("  └─ {text}"), DIM));
             }
             &of_candle
         } else {
