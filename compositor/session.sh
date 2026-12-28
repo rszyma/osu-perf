@@ -56,7 +56,7 @@ if [ "${#outputs[@]}" -gt 1 ]; then
   export SDL_VIDEO_DISPLAY_PRIORITY="${SDL_VIDEO_DISPLAY_PRIORITY:-$focused}"
 fi
 
-# The frame pacer of the patched osu! is what this niri is for.
+# The JIT VSync of the patched osu! is what this niri is for.
 export OSU_PERF_LAUNCHER_DEFAULT_OSU="${OSU_PERF_LAUNCHER_DEFAULT_OSU:-source}"
 export OSU_PERF_LAUNCHER_KEYS="Alt+Tab other window • $MOD+Shift+E quit niri • $MOD+Shift+/ all keys"
 

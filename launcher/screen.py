@@ -154,7 +154,7 @@ class Screen:
                 continue
             if setting.id == "pacing":
                 # The line names several settings.
-                problem = problem.replace("⚠ ", "⚠ frame pacing ")
+                problem = problem.replace("⚠ ", "⚠ JIT VSync ")
             if setting.id in ("osu", "pacing") or self.is_unplugged(setting):
                 line += f"  {problem}"
             else:

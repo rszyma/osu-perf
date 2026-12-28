@@ -3597,7 +3597,7 @@ mod tests {
             assert!(text.contains(wanted), "{wanted}:\n{text}");
         }
 
-        // With a log, but on X11 or without frame pacing.
+        // With a log, but on X11 or without JIT VSync.
         let header = r#"{"version":1,"pid":7,"unit":"ns","monotonic":1,"unix":2}"#;
         let text = panel(&play(&format!("{header}\n{stock}")));
         assert!(text.contains("must run on Wayland with OpenGL"), "{text}");

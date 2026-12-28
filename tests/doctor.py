@@ -309,7 +309,7 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(name in results, name not in ("Wi-Fi", "Not running"), name)
         self.assertEqual(results["osu Audio"]["section"], "stable (pid 1000)")
         text = json.dumps({**results})
-        for about_lazer in ("lazer", "launcher", "--live", "frame pacing works"):
+        for about_lazer in ("lazer", "launcher", "--live", "JIT VSync works"):
             self.assertNotIn(about_lazer, text)
         # With both, it is about lazer.
         both = self.results({**OSU, **process(900, "osu!.exe")})

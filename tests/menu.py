@@ -264,7 +264,7 @@ def no_gray_values(group):
     m = Launcher(picks={"soundcard": "Fake 0", "period": "64", "mesa-fix": "on", "click-delay": "0"})
     m.go(group)
     m.press("enter")
-    # Tearing needs frame pacing off, so it is gray here.
+    # Tearing needs JIT VSync off, so it is gray here.
     for name in [line[2:24] for line in m.screen.display if "│" in line and "│ Tearing " not in line]:
         m.go(name)
         seen = []
@@ -322,11 +322,11 @@ def blue_differs_from_a_new_profile():
     assert color() == BLUE
     m.press("left")
     assert color() == "default"
-    m.go("Frame pacing", "up")
+    m.go("Just-in-time VSync", "up")
     m.press("enter")
     assert "off" in m.line() and color() == BLUE, "a default which is turned off"
     m.press("esc")
-    assert "no frame pacing" in m.line() and color() == BLUE, m.line()
+    assert "no JIT VSync" in m.line() and color() == BLUE, m.line()
 
 
 def summary_names_the_mesa_fixes_which_are_off():
@@ -367,11 +367,11 @@ def settings_of_osu_which_turn_off_the_pacing():
     ):
         m = Launcher(ini=ini, env=env)
         m.go("Frames and input")
-        assert ("⚠ frame pacing doesn't work with " + text in m.line()) if text else "doesn't work" not in m.text(), (
+        assert ("⚠ JIT VSync doesn't work with " + text in m.line()) if text else "doesn't work" not in m.text(), (
             ini,
             m.line(),
         )
-        m.open("Frames and input", "Frame pacing")
+        m.open("Frames and input", "Just-in-time VSync")
         assert m.line().rstrip().endswith("on  ⚠ doesn't work with " + text if text else "on"), (ini, m.line())
         assert what in " ".join(m.text().split()), ini
         m.press("enter")
@@ -793,7 +793,7 @@ def tearing_loads_the_other_niri_config():
             assert f.read() == f"msg action load-config-file --path /{config}.kdl\n"
     m = Niri(env=env, picks={"tearing": "1"})
     m.open("Graphics", "Tearing")
-    assert "only with frame pacing off" in m.text().lower(), m.text()
+    assert "only with jit vsync off" in m.text().lower(), m.text()
 
 
 def usb_1_speed_warns():

@@ -41,10 +41,10 @@ SOURCE_BUILD = Need("only for the patched lazer", lambda picks: picks["osu"] == 
 PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
-PACING = Need("only with frame pacing on", lambda picks: picks["pacing"] != "0")
+PACING = Need("only with JIT VSync on", lambda picks: picks["pacing"] != "0")
 # With it, lazer makes one frame per refresh, just before the refresh.
 NO_PACING = Need(
-    "only with frame pacing off", lambda picks: not picks.applies("pacing") or picks["pacing"] == "0"
+    "only with JIT VSync off", lambda picks: not picks.applies("pacing") or picks["pacing"] == "0"
 )
 OUR_NIRI = Need(
     "only in the patched compositor (#tty)", lambda picks: bool(os.environ.get("OSU_PERF_NIRI_TEARING_KDL"))
@@ -221,7 +221,7 @@ class Osu(Setting):
             source = re.sub(r"^github:([^/]+/[^/?]+).*", r"https://github.com/\1", source)
             return (
                 f"ppy's official build, packaged in {source}. It is the newest release, and scores are submitted.\n\n"
-                "It does not have the latency patches, so frame pacing, the update rate and the key delay do not apply."
+                "It does not have the latency patches, so JIT VSync, the update rate and the key delay do not apply."
             )
         if system.path_kind() == "missing":
             return "The lazer which is installed on this computer. None was found in $PATH."
@@ -347,7 +347,7 @@ class Video(Setting):
     about = "whether lazer runs natively on Wayland, or on X11 through Xwayland"
     help = """
         Without this setting the release lets its SDL pick, which can be X11 even on Wayland. X11 is mainly to compare, and a fallback when Wayland breaks.
-        The patched Mesa and the frame pacing apply only on Wayland: on X11, lazer uses GLX with the system's Mesa.
+        The patched Mesa and the JIT VSync apply only on Wayland: on X11, lazer uses GLX with the system's Mesa.
     """
     values = ("wayland", "x11")
     switches = True
@@ -373,7 +373,7 @@ class Tearing(Switch):
     about = "shows each new frame at once, with visible lines where two frames meet"
     help = """
         The compositor swaps to a new frame while the display still draws the old one, instead of waiting for the next refresh.
-        On average, that was 1.3 ms faster than frame pacing at 180 Hz, and 6.7 ms at 60 Hz (partly calculated).
+        On average, that was 1.3 ms faster than JIT VSync at 180 Hz, and 6.7 ms at 60 Hz (partly calculated).
 
         In lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more: with fewer frames, there is little to gain.
         Only fullscreen windows tear, and only while nothing is above them, such as a notification.
@@ -690,9 +690,9 @@ class Periods(CardSize):
 
 
 class Pacing(Switch):
-    id, page, title, what = "pacing", "input", "Frame pacing", "frame pacing"
+    id, page, title, what = "pacing", "input", "Just-in-time VSync", "just-in-time VSync"
     file, env = "frame-pacing", "OSU_FRAMEWORK_FRAME_PACING"
-    about = "a better VSync: input latency comparable to 1000+ FPS, and even frames"
+    about = "a clean picture like VSync, but each frame is drawn just before the display needs it"
     help = """
         With it enabled, lazer measures how long frames take to render,
         and based on this, times each next frame to finish just before the compositor needs it.
@@ -734,12 +734,12 @@ class Slots(Number):
     what, file, env = "frames per refresh", "pacing-slots", "OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"
     about = "more give fewer frame drops, for more CPU and GPU time"
     help = """
-        Frame limiter for the frame pacer.
+        Frame limiter for the JIT VSync.
 
         This sets a limit of FPS as a multiple of monitor Hz.
         Increasing this number will increase maximum FPS limit the game will generate.
         However, very important thing to understand, that you have to unlearn from both stable and lazer,
-        is that, with Frame Pacer enabled, generating FPS above monitor Hz does NOT lower your latency AT ALL.
+        is that, with JIT VSync enabled, generating FPS above monitor Hz does NOT lower your latency AT ALL.
 
         The only thing more FPS will do is:
         - Generate more CPU/GPU load and waste electricity;
@@ -793,18 +793,18 @@ class Deadline(Switch):
     what, file, env = "compositor deadline", "pacing-deadline", "OSU_FRAMEWORK_FRAME_PACING_DEADLINE"
     about = "fewer late frames, with a compositor that tells its deadline (so far only a patched niri)"
     help = """
-        Lets the frame pacer use the deadline which the compositor reports for each frame:
+        Lets the JIT VSync use the deadline which the compositor reports for each frame:
         how long before the refresh a frame must be ready to be shown at it.
 
-        Without it, the pacer finds the deadline itself from frames which came too late, and each of those shows
+        Without it, it finds the deadline itself from frames which came too late, and each of those shows
         a slightly older frame (a whole refresh older with 1 frame per refresh). With it, it needs no late frames
         to find the deadline, or to follow it when the compositor changes it.
 
         Only niri with the xx_presentation_deadline_v1 patch reports its deadline so far: an experimental protocol,
         until the content_update_deadline event (wayland-protocols merge request 454) is part of Wayland.
-        Other compositors ignore it, and the pacer works as with it off.
+        Other compositors ignore it, and JIT VSync works as with it off.
     """
-    default = "1"  # compositors without the protocol ignore it: the pacer then works as with it off
+    default = "1"  # compositors without the protocol ignore it: it then works as with it off
     needs = (PATCHED_OSU, WAYLAND, PACING)
 
     def warning(self, picks):
@@ -812,7 +812,7 @@ class Deadline(Switch):
             return ""
         if system.reports_deadline():
             return good("the compositor reports its deadline")
-        return warn("the compositor does not report its deadline: frame pacing works as with this off")
+        return warn("the compositor does not report its deadline: JIT VSync works as with this off")
 
 
 class LateCursor(Switch):
@@ -841,7 +841,7 @@ class UpdateRate(Number):
     about = "higher lowers input latency, for more CPU and GPU time"
     help = """
         Input waits less for the next frame then.
-        Without frame pacing, and with a frame limiter of Unlimited or at least this rate, each frame is also drawn right away.
+        Without JIT VSync, and with a frame limiter of Unlimited or at least this rate, each frame is also drawn right away.
         Only the patched build reads it.
     """
     limits, unit = (60, 10000), "Hz"
@@ -927,7 +927,7 @@ class FrameLog(Switch):
 
         The file grows by about 100 MB per hour at 180 Hz. lazer empties it at each start, so only the last session stays.
         Needs an osu-framework source with OSU_FRAMEWORK_FRAME_LOG; others ignore it.
-        Older ones write nothing while frame pacing is off.
+        Older ones write nothing while JIT VSync is off.
     """
     default = "0"  # it writes about 100 MB per hour at 180 Hz
     needs = (PATCHED_OSU, WAYLAND)
@@ -1030,8 +1030,8 @@ def summary(page, picks):
         if not picks.applies("update"):
             return [Part(SETTINGS["update"].unused_because(picks), color=GRAY)]
         if not picks.applies("pacing"):
-            parts.append(Part("no frame pacing"))
-        add("pacing", text="no frame pacing" if picks["pacing"] == "0" else "frame pacing")
+            parts.append(Part("no JIT VSync"))
+        add("pacing", text="no JIT VSync" if picks["pacing"] == "0" else "JIT VSync")
         add("slots", "1", f"{picks['slots']} frames per refresh")
         add("fresh", "1", "no fresh input")
         add("deadline", "1", "no compositor deadline")

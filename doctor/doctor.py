@@ -590,7 +590,7 @@ def timers(facts):
 
 
 # Timer slack lets the kernel end a sleep later, to wake the CPU less often. osu inherits it, and its
-# frame pacing and frame limiter sleep until a deadline.
+# JIT VSync and frame limiter sleep until a deadline.
 @check("system", "Timer slack")
 def timer_slack(facts):
     slack = int(read("/proc/self/timerslack_ns") or 50000)
@@ -631,7 +631,7 @@ def cpu_clocks(facts):
     return None
 
 
-# amdgpu's power level. With frame pacing the GPU idles between frames and clocks down, so each frame
+# amdgpu's power level. With JIT VSync the GPU idles between frames and clocks down, so each frame
 # takes longer on it. Do not recommend profile_peak: it also turns off clock gating, and an idle laptop
 # used 13 W with it instead of 4 W.
 @check("system", "GPU clocks")
@@ -643,7 +643,7 @@ def gpu_clocks(facts):
             results.append(ok(f"{card}: {level}"))
             continue
         detail = (
-            f"{card}: auto. With frame pacing the GPU idles between frames and can clock down,\n"
+            f"{card}: auto. With JIT VSync the GPU idles between frames and can clock down,\n"
             "so each frame takes longer on it"
         )
         hint = f"while the game runs: echo high | sudo tee {path}\nafterwards: echo auto | sudo tee {path}"
@@ -895,17 +895,17 @@ def sdl_driver(environ):
 @check("system", "Session")
 def session(facts):
     if facts.is_stable:
-        return None  # it is about the frame pacing of lazer
+        return None  # it is about the JIT VSync of lazer
     variable, driver = sdl_driver(os.environ)
     if os.environ.get("WAYLAND_DISPLAY"):
         if driver != "x11":
-            return ok("Wayland: frame pacing can work")
+            return ok("Wayland: JIT VSync can work")
         return warn(
-            f"Wayland, but {variable} asks for X11: frame pacing works only on Wayland", f"unset {variable} for lazer"
+            f"Wayland, but {variable} asks for X11: JIT VSync works only on Wayland", f"unset {variable} for lazer"
         )
     if os.environ.get("SSH_CONNECTION"):
         return info("not known over SSH: run this in a terminal on the desktop to check it")
-    return info("not Wayland: frame pacing works only on Wayland")
+    return info("not Wayland: JIT VSync works only on Wayland")
 
 
 # Looks for the socket, as pw-dump would bring all of PipeWire and ffmpeg (640 MiB).
@@ -1027,7 +1027,7 @@ def variables(facts):
     detail = detail.replace(f"={os.path.expanduser('~')}/", "=~/") or "none of the launcher's"
     if facts.environ.get("WAYLAND_DISPLAY") and sdl_driver(facts.environ)[1] != "x11":
         return ok(detail)
-    return info(f"{detail}\nnot on Wayland, which the frame pacing of the patched lazer needs")
+    return info(f"{detail}\nnot on Wayland, which the JIT VSync of the patched lazer needs")
 
 
 # The patched osu-framework asks for a 0.5 ms slice for the game threads and BASS's threads.
