@@ -12,6 +12,7 @@
   jq,
   wireplumber, # wpctl
   stdenv,
+  util-linux,
   xwayland-satellite, # osu! on X11
   niri,
   osu-perf,
@@ -55,6 +56,7 @@ writeShellApplication {
     gnused
     niri
     osu-perf # for `osu-perf doctor` in another terminal
+    util-linux # chrt
     wireplumber
     xwayland-satellite
   ];

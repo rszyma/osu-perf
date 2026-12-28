@@ -113,7 +113,11 @@ echo "Starting niri. Its log: $log"
 "${release_screen[@]}" bash -c '
   log="$1" exit_code="$2" kmscon_tty="$3"
   shift 3
-  niri "$@" 2>"$log"
+  # Real-time priority, if this user may have it, starts the frames of niri on time on a busy CPU.
+  # -R: the launcher and lazer get the normal one again.
+  set -- niri "$@"
+  if chrt -R -r 5 true 2>/dev/null; then set -- chrt -R -r 5 "$@"; fi
+  "$@" 2>"$log"
   echo "$?" >"$exit_code"
   # After niri, logind resets the console, and gives it back to root as the last step. If kmscon
   # returns before that, the console can end up in graphics mode with automatic switching, and Linux
