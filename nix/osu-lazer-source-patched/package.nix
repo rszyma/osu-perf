@@ -138,8 +138,9 @@ buildDotnetModule (finalAttrs: {
   executables = [ "osu!" ];
 
   postFixup = ''
-    # A gen0 budget of 256 MB, so that the garbage made during gameplay (about 0.5 MB/s)
-    # does not cause gen0 collections, each a pause of all threads, within most maps.
+    # A gen0 budget of 512 MB, so that the garbage made during gameplay (0.5 to 1.2 MB/s)
+    # does not cause gen0 collections, each a pause of all threads (up to 45 ms), within most maps.
+    # .NET limits the budget to half a segment, which is 256 MB by default.
     wrapProgram $out/bin/osu! \
       ${lib.optionalString nativeWayland "--set-default SDL_VIDEODRIVER wayland"} \
       --set OSU_PERF_BUILD "osu ${commitOf osuSrc}, osu-framework ${commitOf osuFrameworkSrc}" \
@@ -147,7 +148,8 @@ buildDotnetModule (finalAttrs: {
       --set OSU_DISABLE_ERROR_REPORTING 1 \
       --set-default OSU_DISABLE_SCORE_SUBMISSION 1 \
       --set-default OSU_DISABLE_REALTIME 1 \
-      --set-default DOTNET_GCgen0size 0x10000000
+      --set-default DOTNET_GCgen0size 0x20000000 \
+      --set-default DOTNET_GCSegmentSize 0x40000000
     ln -s osu! $out/bin/osu-lazer
   '';
 

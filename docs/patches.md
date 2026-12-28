@@ -84,8 +84,8 @@ Lazer runs on .NET, which freezes the game for about 1 ms each time it [cleans u
 That happens about 2 times per second (calculated from the garbage in an automated test).
 On the test laptop, it often came right after a key press, so about every third hit was judged 1 ms late.
 
-More than 10 patches make less garbage, and during a map, lazer may use 256 MB before .NET cleans up.
-That leaves at most one freeze in about 8 minutes (calculated).
+More than 10 patches make less garbage, and during a map, lazer may make 512 MB of garbage before .NET cleans up. <!-- 2026-12-28, RTX 5050 session of 15:33: 0.49 to 1.16 MB/s in maps at 1000 fps. The limit was 128 MB until then, not 256, because .NET limits it to half of GCSegmentSize. With both variables, a test program had 510 MB between collections; not measured in the game yet. -->
+That leaves at most one freeze in about 7 minutes (calculated).
 
 **Code:** [less garbage from the mouse](https://github.com/rszyma/osu-framework/commit/fd5ded6fb), as one example, and [the larger budget during a map](https://github.com/rszyma/osu/commit/712a9afb9a)
 
