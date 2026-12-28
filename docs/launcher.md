@@ -75,6 +75,12 @@ You can leave them as they are.
 
 ![The settings for frames and input, at their defaults](../images/settings.png)
 
+### NVIDIA cards
+
+With each build of lazer, the launcher turns off a statistic of NVIDIA's driver, which can stop the game for 1.6 ms again and again.
+It is not in the menu, but the launcher tells you when it starts lazer.
+[What it does, and how to use it for other games](fixes.md#turn-off-the-statistics-of-the-nvidia-driver)
+
 ## 4. Try the patched compositor
 
 The compositor is the program that draws the desktop, and the patched one adds almost no input lag.

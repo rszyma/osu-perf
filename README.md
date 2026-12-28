@@ -32,6 +32,7 @@ If you say that stable feels better than lazer, you're not crazy.
 Settings for the lazer that you already play, so your scores still count.
 
 - [Fixes with a measured gain](docs/fixes.md): before and after, on real computers
+- [NVIDIA cards](docs/fixes.md#turn-off-the-statistics-of-the-nvidia-driver): remove a pause of 1.6 ms which comes again and again
 - [Audio latency](docs/audio-latency.md): hit sounds up to 20 ms sooner (estimate)
 
 ### Find out what causes your issues

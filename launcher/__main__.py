@@ -163,6 +163,8 @@ def tell_settings(env):
     tell("OSU_FRAMEWORK_LATE_CURSOR", "the cursor is drawn at the newest mouse position", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE", "a game update runs right before each shown frame", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_DEADLINE", "JIT VSync uses the compositor's deadline if it reports one", "1")
+    if os.path.exists("/proc/driver/nvidia/version"):
+        tell("__GL_4718a5", "NVIDIA fix: the statistics of the driver are off, which removes pauses of 1.6 ms", "0")
     if env.get("OSU_FRAMEWORK_FRAME_LOG"):
         info(f"lazer writes its frame log to {tilde(env['OSU_FRAMEWORK_FRAME_LOG'])}")
 
