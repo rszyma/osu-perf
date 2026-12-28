@@ -474,7 +474,7 @@ impl Spread {
         self.left.add(frame.left);
         self.niri.add(frame.starts[NIRI]);
         if frame.full {
-            self.osu.add(frame.starts[UPDATES] - frame.starts[NIRI]);
+            self.osu.add(frame.starts[0] - frame.starts[NIRI]);
             self.total.add(frame.starts[0]);
         }
     }
@@ -3483,7 +3483,7 @@ mod tests {
                 .replace("\"shared\":false", "\"shared\":true");
             let lines = draw(&play(&other), None, false, 80);
             let (_, _, _, mark) = place(&lines);
-            assert_eq!(mark, (27. - 27. / (periods * 2) as f32).round() as usize);
+            assert_eq!(mark, (25. - 25. / (periods * 2) as f32).round() as usize);
             let worst = find(&lines, "  worst ");
             assert_eq!(worst.matches('│').count(), periods - 1, "{worst}");
             assert!(
@@ -3530,6 +3530,12 @@ mod tests {
             assert!(at(&short, name).is_some(), "{name}: {short:#?}");
             assert_eq!(at(&short, name), at(&long, name));
         }
+        let short_text = short.join("\n");
+        assert!(
+            short_text.contains("waits for next frame: you moved"),
+            "{short_text}"
+        );
+        assert!(short_text.contains("until you see it"), "{short_text}");
         for name in ["  Steps of all", "  Sound of", "  Audio buffer"] {
             assert_eq!(at(&short, name), None);
             assert!(at(&long, name) > at(&long, "  Buffer "), "{name}");

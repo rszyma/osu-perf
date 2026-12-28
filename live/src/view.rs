@@ -17,7 +17,7 @@ const LABELS: usize = 66;
 const ROWS: usize = 8;
 const WATERFALL: usize = 24;
 /// Where the waterfall starts.
-const WATERFALL_LEFT: usize = 51;
+const WATERFALL_LEFT: usize = 53;
 /// How many columns the steps of all frames have at most.
 const SUMMARY: usize = 50;
 /// The most columns of a chart. With more, it is hard to see at a glance.
@@ -26,7 +26,7 @@ const WIDEST: usize = 120;
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
-    "input waits",
+    "waits for next frame",
     "updates",
     "waits to draw",
     "CPU prepares",
@@ -934,6 +934,21 @@ impl View<'_> {
         self.session.output.refresh() / 2.
     }
 
+    /// The largest step with VSync, and nothing in lazer or niri is slow then.
+    fn explain_wait(&self, indent: &str, wait: f32) -> [Line; 2] {
+        let name = STEP_NAMES[WAITS_FOR_UPDATE];
+        let tip = match self.session.summary.is_tearing() {
+            true => "",
+            false => " Only a faster monitor or tearing makes it shorter.",
+        };
+        let longest = wait * 2.;
+        [
+            format!("{indent}{name}: you moved after a frame was made, so lazer shows your move in the next one,"),
+            format!("{indent}{:1$}0 to {longest:.2} ms later, on average {wait:.2}.{tip}", "", name.len() + 2),
+        ]
+        .map(|text| Line::styled(text, DIM))
+    }
+
     /// The color of the latency, if it is not like in the session before.
     fn compared(&self, latency: f32) -> Style {
         let mut style = PLAIN;
@@ -974,16 +989,16 @@ impl View<'_> {
             line.push(format!("{latency:.2} ms"), self.compared(latency));
             line.push(mode, PLAIN);
             let wait = steps[WAITS_FOR_UPDATE];
-            let osu: f32 = steps[UPDATES..NIRI].iter().sum();
+            let osu: f32 = steps[..NIRI].iter().sum();
             let rest: f32 = steps[NIRI..].iter().sum();
             line.push(
                 match (session.full(), &session.without_niri) {
                     (true, None) => {
-                        format!("   wait for update {wait:.2}, lazer {osu:.2}, niri {rest:.2}")
+                        format!("   lazer {osu:.2} ({wait:.2} of it waits for next frame), niri {rest:.2}")
                     }
-                    (true, Some(_)) => format!(
-                        "   wait for update {wait:.2}, lazer {osu:.2}, until shown {rest:.2}"
-                    ),
+                    (true, Some(_)) => {
+                        format!("   lazer {osu:.2} ({wait:.2} of it waits for next frame), until shown {rest:.2}")
+                    }
                     (false, _) => "   from when a frame is ready".to_owned(),
                 },
                 PLAIN,
@@ -992,6 +1007,26 @@ impl View<'_> {
                 line.push(format!("   session before: {last:.2}"), DIM);
             }
             lines.push(line);
+        }
+        if let Some(latency) = session.typical_latency().filter(|_| session.full()) {
+            let draws = self.monitor_draws();
+            let seen = latency + draws;
+            let mode = match (session.is_mixed(), session.summary.is_tearing()) {
+                (false, _) => "",
+                (true, true) => " with tearing",
+                (true, false) => " without tearing",
+            };
+            let text =
+                format!(" until you see it{mode}, as the monitor needs ≈{draws:.2} to draw it");
+            lines.push(
+                row("")
+                    .with(format!("≈{seen:.2} ms"), BOLD)
+                    .with(text, PLAIN),
+            );
+            let wait = session
+                .typical_steps()
+                .map_or(0., |steps| steps[WAITS_FOR_UPDATE]);
+            lines.extend(self.explain_wait(&" ".repeat(12), wait));
         }
         let Some(sound) = session.sound() else {
             return lines;
@@ -1795,20 +1830,11 @@ impl View<'_> {
         let mut rows = Vec::new();
         if full {
             rows.push(("", "input to screen", total, &spread.total, None));
-            let wait = WAITS_FOR_UPDATE;
-            let spread_of_wait = &spread.steps[wait];
-            rows.push((
-                "├─ ",
-                STEP_NAMES[wait],
-                typical[wait],
-                spread_of_wait,
-                Some(wait),
-            ));
-            rows.push(("├─ ", "lazer", sum(UPDATES..NIRI), &spread.osu, None));
+            rows.push(("├─ ", "lazer", sum(0..NIRI), &spread.osu, None));
         } else {
             rows.push(("", "ready to screen", total, &spread.niri, None));
         }
-        for i in first.max(UPDATES)..STEPS {
+        for i in first..STEPS {
             if session.without_niri.is_some() && i >= NIRI {
                 if i == WAITS_FOR_SCREEN {
                     rows.push(("└─ ", AFTER_GPU, typical[i], &spread.steps[i], Some(i)));
@@ -1850,7 +1876,7 @@ impl View<'_> {
         let mut lines = vec![
             Line::styled(format!("  Steps of {which}, ms"), BOLD)
                 .with("   ━ longer in the slowest 1 %", DIM),
-            Line::styled(format!("  {:<24}{}", "", number_names("slowest 1 %")), DIM),
+            Line::styled(format!("  {:<26}{}", "", number_names("slowest 1 %")), DIM),
         ];
         for (prefix, name, typical, spread, step) in rows {
             let slow = slow(spread, typical);
@@ -1875,14 +1901,14 @@ impl View<'_> {
                 ("= until you see it", total + draws, BOLD),
             ] {
                 let ms = format!("≈{ms:.2}");
-                lines.push(Line::styled(format!("  {name:<24}{ms:>6}"), style));
+                lines.push(Line::styled(format!("  {name:<26}{ms:>6}"), style));
             }
-            for text in [
-                "     input waits: in the memory of lazer, until it draws the next frame (on average half the time between two)",
-                "     monitor draws it: from top to bottom, also with tearing, so your cursor waits half a refresh on average",
-            ] {
-                lines.push(Line::styled(text, DIM));
+            // The summary has it already.
+            if self.is_report() {
+                lines.extend(self.explain_wait("     ", typical[WAITS_FOR_UPDATE]));
             }
+            let text = "     monitor draws it: from top to bottom, also with tearing, so your cursor waits half a refresh on average";
+            lines.push(Line::styled(text, DIM));
         }
         lines
     }
@@ -1924,7 +1950,7 @@ impl View<'_> {
 
         let mut lines = vec![
             Line::styled("  Steps of a frame, ms", BOLD).with(format!("   {which}"), DIM),
-            Line::styled(format!("  {:<24}{}", "", number_names("this frame")), DIM),
+            Line::styled(format!("  {:<26}{}", "", number_names("this frame")), DIM),
         ];
         let sum = |steps: &[f32], from: usize| steps[from..].iter().sum::<f32>();
         let first = if full { 0 } else { NIRI };
@@ -1947,9 +1973,9 @@ impl View<'_> {
             if without_niri && (i == WAITS_FOR_NIRI || i == RENDERS) {
                 continue;
             }
-            if full && (i == UPDATES || i == NIRI) {
-                let end = if i == UPDATES { NIRI } else { STEPS };
-                let (prefix, name) = if i == UPDATES {
+            if full && (i == WAITS_FOR_UPDATE || i == NIRI) {
+                let end = if i == NIRI { STEPS } else { NIRI };
+                let (prefix, name) = if i == WAITS_FOR_UPDATE {
                     ("├─ ", "lazer")
                 } else {
                     ("└─ ", "niri")
@@ -1963,7 +1989,6 @@ impl View<'_> {
             let branch = if last { "└─ " } else { "├─ " };
             let prefix = match (full, i < NIRI) {
                 (false, _) => branch.to_owned(),
-                _ if i == WAITS_FOR_UPDATE => "├─ ".to_owned(),
                 (true, true) => format!("│  {branch}"),
                 (true, false) => format!("   {branch}"),
             };
@@ -2047,7 +2072,7 @@ impl View<'_> {
     fn step_line(&self, prefix: &str, name: &str, typical: f32, this: Option<f32>) -> Line {
         let name = format!("{prefix}{name}");
         let style = if prefix.is_empty() { BOLD } else { PLAIN };
-        let mut line = Line::styled(format!("  {name:<24}"), style);
+        let mut line = Line::styled(format!("  {name:<26}"), style);
         line.push(format!("{typical:>6.2}"), PLAIN);
         match this {
             Some(this) => {
@@ -2851,7 +2876,7 @@ impl View<'_> {
             end,
             columns: columns.clamp(WATERFALL, SUMMARY),
         };
-        let mut names = format!("  {:<24}{}   ", "", number_names(other));
+        let mut names = format!("  {:<26}{}   ", "", number_names(other));
         let end = format!("{:.1} ms", scale.end);
         names += &format!("0{end:>0$}", scale.columns - 1);
         let mut lines = vec![
@@ -2878,7 +2903,7 @@ impl View<'_> {
             let mut line = if step.calculated {
                 let name = format!("{prefix}{}", step.name);
                 let [typical, other] = [step.typical, step.other].map(|ms| format!("≈{ms:.2}"));
-                Line::plain(format!("  {name:<24}{typical:>6}{other:>9}{:7}", ""))
+                Line::plain(format!("  {name:<26}{typical:>6}{other:>9}{:7}", ""))
             } else {
                 self.step_line(prefix, step.name, step.typical, Some(step.other))
             };
@@ -2935,7 +2960,7 @@ impl View<'_> {
             return Vec::new();
         };
         let count = thousands(presses.count().into());
-        let head = format!("  {:<24}", format!("Key presses, {count}, in ms"));
+        let head = format!("  {:<26}", format!("Key presses, {count}, in ms"));
         let mut lines = vec![
             Line::styled(head, BOLD).with(number_names("slowest"), DIM),
             self.step_line("", "press to update", typical, Some(slowest)),
