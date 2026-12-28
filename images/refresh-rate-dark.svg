@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Average time until visible: JIT VSync and tearing, from 60 to 500 Hz</title>
+<desc>Tearing is 6.7 ms ahead at 60 Hz and 1.3 ms at 180 Hz. Both are equal at about 360 Hz, and JIT VSync is 0.4 ms ahead at 500 Hz.</desc>
+<!-- T = 1000 / Hz. JIT VSync: 2.81 + T/2 + T*1080/1100/2. Tearing: 3.47 + 0.70 + T/2. See docs/latency.md. -->
+<rect width="760" height="400" rx="8" fill="#191919"/>
+<text x="20.0" y="28.0" fill="#efefef" font-size="16" font-weight="600" text-anchor="start">Average time until visible, in ms</text>
+<text x="20.0" y="47.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="start">lower is better, for a PC that reaches 718 fps. Filled dots: from measured frames, dashed: calculated</text>
+<line x1="52" x2="610" y1="348.0" y2="348.0" stroke="#474747" stroke-width="1"/>
+<text x="42.0" y="352.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="end">0</text>
+<line x1="52" x2="610" y1="277.0" y2="277.0" stroke="#303030" stroke-width="1"/>
+<text x="42.0" y="281.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="end">5</text>
+<line x1="52" x2="610" y1="206.0" y2="206.0" stroke="#303030" stroke-width="1"/>
+<text x="42.0" y="210.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="end">10</text>
+<line x1="52" x2="610" y1="135.0" y2="135.0" stroke="#303030" stroke-width="1"/>
+<text x="42.0" y="139.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="end">15</text>
+<line x1="52" x2="610" y1="64.0" y2="64.0" stroke="#303030" stroke-width="1"/>
+<text x="42.0" y="68.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="end">20</text>
+<text x="52.0" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">60</text>
+<text x="158.5" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">144</text>
+<text x="204.2" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">180</text>
+<text x="280.3" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">240</text>
+<text x="432.5" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">360</text>
+<text x="610.0" y="368.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">500</text>
+<text x="331.0" y="388.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">refresh rate of the monitor, in Hz</text>
+<path d="M52.0 73.6 L57.1 88.2 L62.1 101.2 L67.2 112.7 L72.3 123.0 L77.4 132.2 L82.4 140.6 L87.5 148.2 L92.6 155.2 L97.7 161.5 L102.7 167.4 L107.8 172.8 L112.9 177.8 L117.9 182.5 L123.0 186.8 L128.1 190.8 L133.2 194.6 L138.2 198.2 L143.3 201.5 L148.4 204.6 L153.5 207.6 L158.5 210.4 L163.6 213.0 L168.7 215.5 L173.7 217.9 L178.8 220.2 L183.9 222.3 L189.0 224.3 L194.0 226.3 L199.1 228.1 L204.2 229.9 L209.3 231.6 L214.3 233.3 L219.4 234.8 L224.5 236.3 L229.5 237.7 L234.6 239.1 L239.7 240.4 L244.8 241.7 L249.8 243.0 L254.9 244.1 L260.0 245.3 L265.1 246.4 L270.1 247.4 L275.2 248.5 L280.3 249.5 L285.3 250.4 L290.4 251.4 L295.5 252.3 L300.6 253.1 L305.6 254.0 L310.7 254.8 L315.8 255.6 L320.9 256.4 L325.9 257.1 L331.0 257.8 L336.1 258.6 L341.1 259.2 L346.2 259.9 L351.3 260.6 L356.4 261.2 L361.4 261.8 L366.5 262.4 L371.6 263.0 L376.7 263.6 L381.7 264.1 L386.8 264.7 L391.9 265.2 L396.9 265.7 L402.0 266.2 L407.1 266.7 L412.2 267.2 L417.2 267.7 L422.3 268.1 L427.4 268.6 L432.5 269.0 L437.5 269.4 L442.6 269.9 L447.7 270.3 L452.7 270.7 L457.8 271.1 L462.9 271.5 L468.0 271.8 L473.0 272.2 L478.1 272.6 L483.2 272.9 L488.3 273.3 L493.3 273.6 L498.4 273.9 L503.5 274.3 L508.5 274.6 L513.6 274.9 L518.7 275.2 L523.8 275.5 L528.8 275.8 L533.9 276.1 L539.0 276.4 L544.1 276.7 L549.1 277.0 L554.2 277.2 L559.3 277.5 L564.3 277.8 L569.4 278.0 L574.5 278.3 L579.6 278.5 L584.6 278.8 L589.7 279.0 L594.8 279.3 L599.9 279.5 L604.9 279.7 L610.0 280.0" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<path d="M52.0 170.5 L57.1 177.8 L62.1 184.4 L67.2 190.2 L72.3 195.4 L77.4 200.0 L82.4 204.3 L87.5 208.1 L92.6 211.6 L97.7 214.8 L102.7 217.8 L107.8 220.5 L112.9 223.0 L117.9 225.4 L123.0 227.6 L128.1 229.6 L133.2 231.5 L138.2 233.3 L143.3 235.0 L148.4 236.6 L153.5 238.1 L158.5 239.5 L163.6 240.8 L168.7 242.1 L173.7 243.3 L178.8 244.4 L183.9 245.5 L189.0 246.5 L194.0 247.5 L199.1 248.4 L204.2 249.3 L209.3 250.2 L214.3 251.0 L219.4 251.8 L224.5 252.6 L229.5 253.3 L234.6 254.0 L239.7 254.7 L244.8 255.3 L249.8 255.9 L254.9 256.5 L260.0 257.1 L265.1 257.6 L270.1 258.2 L275.2 258.7 L280.3 259.2 L285.3 259.7 L290.4 260.2 L295.5 260.6 L300.6 261.1 L305.6 261.5 L310.7 261.9 L315.8 262.3 L320.9 262.7 L325.9 263.1 L331.0 263.4 L336.1 263.8 L341.1 264.1 L346.2 264.5 L351.3 264.8 L356.4 265.1 L361.4 265.4 L366.5 265.7 L371.6 266.0 L376.7 266.3 L381.7 266.6 L386.8 266.9 L391.9 267.1 L396.9 267.4 L402.0 267.7 L407.1 267.9 L412.2 268.1 L417.2 268.4 L422.3 268.6 L427.4 268.8 L432.5 269.1 L437.5 269.3 L442.6 269.5 L447.7 269.7 L452.7 269.9 L457.8 270.1 L462.9 270.3 L468.0 270.5 L473.0 270.7 L478.1 270.9 L483.2 271.0 L488.3 271.2 L493.3 271.4 L498.4 271.6 L503.5 271.7 L508.5 271.9 L513.6 272.0 L518.7 272.2 L523.8 272.4 L528.8 272.5 L533.9 272.6 L539.0 272.8 L544.1 272.9 L549.1 273.1 L554.2 273.2 L559.3 273.4 L564.3 273.5 L569.4 273.6 L574.5 273.7 L579.6 273.9 L584.6 274.0 L589.7 274.1 L594.8 274.2 L599.9 274.4 L604.9 274.5 L610.0 274.6" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<circle cx="52.0" cy="73.6" r="4.5" fill="#3987e5" stroke="#191919" stroke-width="2"/>
+<circle cx="204.2" cy="229.9" r="4.5" fill="#3987e5" stroke="#191919" stroke-width="2"/>
+<circle cx="52.0" cy="170.5" r="4.5" fill="#191919" stroke="#d95926" stroke-width="2"/>
+<circle cx="204.2" cy="249.3" r="4.5" fill="#d95926" stroke="#191919" stroke-width="2"/>
+<text x="64.0" y="77.6" fill="#efefef" font-size="12" font-weight="400" text-anchor="start">19.2</text>
+<text x="61.0" y="167.5" fill="#efefef" font-size="12" font-weight="400" text-anchor="start">12.5</text>
+<text x="208.2" y="217.9" fill="#efefef" font-size="12" font-weight="400" text-anchor="start">8.3</text>
+<text x="202.2" y="271.3" fill="#efefef" font-size="12" font-weight="400" text-anchor="middle">7.0</text>
+<line x1="432.5" x2="432.5" y1="260.5" y2="200.3" stroke="#9c9c9c" stroke-width="1"/>
+<text x="432.5" y="193.2" fill="#efefef" font-size="13" font-weight="400" text-anchor="middle">equal at about 360 Hz</text>
+<line x1="618.0" x2="636.0" y1="267.6" y2="267.6" stroke="#d95926" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="642.0" y="272.6" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">Tearing, 5.2</text>
+<line x1="618.0" x2="636.0" y1="295.0" y2="295.0" stroke="#3987e5" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="642.0" y="300.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">JIT VSync, 4.8</text>
+</svg>

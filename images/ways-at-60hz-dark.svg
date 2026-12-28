@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 372" width="760" height="372" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Time until visible at 60 Hz</title>
+<desc>Average: tearing 12.5 ms, JIT VSync 19.2 to 19.4 ms, no VSync 21 or 38 ms, VSync of lazer 33 to 49 ms (estimate).</desc>
+<rect width="760" height="372" rx="8" fill="#191919"/>
+<text x="20.0" y="28.0" fill="#efefef" font-size="16" font-weight="600" text-anchor="start">Time until visible at 60 Hz</text>
+<text x="20.0" y="47.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="start">average in ms, lower is better. Filled: from frames measured at 60 Hz, dashed: calculated</text>
+<line x1="200.0" y1="66.0" x2="200.0" y2="330.0" stroke="#474747" stroke-width="1" stroke-linecap="butt"/>
+<text x="200.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">0</text>
+<line x1="298.0" y1="66.0" x2="298.0" y2="330.0" stroke="#303030" stroke-width="1" stroke-linecap="butt"/>
+<text x="298.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">10</text>
+<line x1="396.0" y1="66.0" x2="396.0" y2="330.0" stroke="#303030" stroke-width="1" stroke-linecap="butt"/>
+<text x="396.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">20</text>
+<line x1="494.0" y1="66.0" x2="494.0" y2="330.0" stroke="#303030" stroke-width="1" stroke-linecap="butt"/>
+<text x="494.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">30</text>
+<line x1="592.0" y1="66.0" x2="592.0" y2="330.0" stroke="#303030" stroke-width="1" stroke-linecap="butt"/>
+<text x="592.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">40</text>
+<line x1="690.0" y1="66.0" x2="690.0" y2="330.0" stroke="#303030" stroke-width="1" stroke-linecap="butt"/>
+<text x="690.0" y="347.0" fill="#9c9c9c" font-size="12" font-weight="400" text-anchor="middle">50 ms</text>
+<text x="188.0" y="86.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">Tearing</text>
+<text x="188.0" y="101.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">about 700 fps</text>
+<rect x="200.0" y="79.0" width="121.5" height="18.0" rx="3" fill="#d95926" fill-opacity="0.18" stroke="#d95926" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="330.5" y="93.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">12.5</text>
+<text x="188.0" y="130.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">JIT VSync</text>
+<text x="188.0" y="145.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">compositor draws late</text>
+<path d="M200.0 122.0h184.2a4 4 0 0 1 4 4v12.0a4 4 0 0 1 -4 4h-184.2z" fill="#3987e5"/>
+<text x="396.2" y="137.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">19.2</text>
+<text x="188.0" y="174.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">JIT VSync</text>
+<text x="188.0" y="189.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">compositor draws early</text>
+<path d="M200.0 166.0h186.1a4 4 0 0 1 4 4v12.0a4 4 0 0 1 -4 4h-186.1z" fill="#3987e5"/>
+<text x="398.1" y="181.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">19.4</text>
+<text x="188.0" y="218.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">No VSync, 700 fps</text>
+<text x="188.0" y="233.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">compositor draws late</text>
+<rect x="200.0" y="211.0" width="204.8" height="18.0" rx="3" fill="#7a7a7a" fill-opacity="0.18" stroke="#7a7a7a" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="413.8" y="225.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">about 21</text>
+<text x="188.0" y="262.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">No VSync, 700 fps</text>
+<text x="188.0" y="277.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">compositor draws early</text>
+<rect x="200.0" y="255.0" width="371.4" height="18.0" rx="3" fill="#7a7a7a" fill-opacity="0.18" stroke="#7a7a7a" stroke-width="2" stroke-dasharray="7 4"/>
+<text x="580.4" y="269.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">about 38</text>
+<text x="188.0" y="306.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="end">VSync of lazer</text>
+<text x="188.0" y="321.0" fill="#9c9c9c" font-size="11" font-weight="400" text-anchor="end">estimate, not measured</text>
+<rect x="200.0" y="299.0" width="479.2" height="18.0" rx="3" fill="#7a7a7a" fill-opacity="0.18" stroke="#7a7a7a" stroke-width="2" stroke-dasharray="7 4"/>
+<line x1="523.4" y1="298.0" x2="523.4" y2="318.0" stroke="#7a7a7a" stroke-width="2" stroke-linecap="butt"/>
+<text x="688.2" y="313.0" fill="#efefef" font-size="13" font-weight="600" text-anchor="start">33 to 49</text>
+</svg>

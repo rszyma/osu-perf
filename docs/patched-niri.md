@@ -2,7 +2,7 @@
 
 This is a patched [niri](https://github.com/niri-wm/niri), a compositor (the program that draws the desktop).
 It lowers the input lag of everything: osu!lazer, other games, and even moving the cursor around on the desktop.
-It saves up to about 15 ms at 60 Hz (estimate), or 4 ms at 180 Hz (calculated).
+With lazer without just-in-time VSync, it saved [16.6 ms at 60 Hz](fixes.md#a-compositor-that-draws-late) (measured), and it is about 4 ms at 180 Hz (calculated).
 It also has a synergy with the patched lazer: together, they give you low input lag without high fps.
 
 [Back to the wiki](../README.md)
@@ -14,9 +14,13 @@ A compositor can hold back each finished frame for almost a full refresh.
 The patched niri [draws just before each refresh](patches.md#niri) instead.
 GNOME and KDE also draw late, so the gain is smaller there (not measured).
 
-**The synergy: it tells the patched lazer when the next frame has to be ready.**
-So lazer draws only one frame per refresh, just in time, and you get [low input lag without high fps](low-frame-rate.md).
-On other desktops, the patched lazer has to learn the time from late frames.
+This helps every game that does not time its own frames, also the official lazer, without any change to the game.
+
+**The synergy: it tells the patched lazer when a frame has to be ready.**
+The patched lazer draws only one frame per refresh, just in time, so you get [low input lag without high fps](low-frame-rate.md).
+On other desktops, it can only find the limit by missing it.
+At 60 Hz without VRR, 465 frames missed their refresh in 5 minutes without this help, and 21 with it. <!-- 2026-12-19, desktop PC, older versions of both patches, 289 s and 310 s, not known if the same maps. Median lead 1.33 ms without, 1.53 ms with it. -->
+With VRR, a small miss should hardly be visible, because the display waits for the frame (not tested without this help).
 
 **One day, every desktop could tell every game.**
 A KDE developer has [proposed a Wayland standard](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/454) for it.
@@ -87,6 +91,29 @@ output "DP-1" {
 }
 ```
 
+## Tearing
+
+With tearing, a game shows each new frame at once, and you see lines where two frames meet.
+On average, it was [1.3 ms faster than JIT VSync at 180 Hz, and 6.7 ms at 60 Hz](latency.md#tearing-vsync-off) (partly calculated).
+
+It is off by default, and everything else on the desktop stays clean and is still drawn late.
+
+- **In the `#tty` mode:** in the launcher, open "Frames and input" and turn "Just-in-time VSync" off, if you play the patched lazer.
+  Then open "Graphics" and turn "Tearing" on.
+- **In your own niri:** add this to `~/.config/niri/config.kdl`:
+
+  ```kdl
+  window-rule {
+      match app-id="^osu!$"
+      allow-tearing true
+  }
+  ```
+
+In lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more.
+Lazer tears only in fullscreen, and only while nothing is above it, such as a notification.
+It needs Linux 6.11 or later, and is tested only on an AMD GPU.
+To see if it tears, open the doctor in the [live view](live-latency-breakdown.md) with `d` after a map: the line "Tearing" tells.
+
 ## Graphics driver outside NixOS
 
 Programs from Nix often have GPU problems on other distros, because they cannot use the graphics driver of your system.
@@ -103,7 +130,7 @@ The whole desktop then has less input lag: the cursor, your programs and every g
 **On NixOS,** add the input to your `flake.nix`:
 
 ```nix
-inputs.niri-low-latency.url = "github:rszyma/niri?ref=max-render-time+adaptive";
+inputs.niri-low-latency.url = "github:rszyma/niri?ref=low-latency";
 ```
 
 Then use it in your configuration, where `inputs` has to be in `specialArgs`:
@@ -113,7 +140,7 @@ programs.niri.enable = true;
 programs.niri.package = inputs.niri-low-latency.packages.x86_64-linux.niri;
 ```
 
-**On other distros,** build [the branch](https://github.com/rszyma/niri/tree/max-render-time%2Badaptive) in the same way as [the normal niri](https://github.com/niri-wm/niri/wiki/Getting-Started#building).
+**On other distros,** build [the branch](https://github.com/rszyma/niri/tree/low-latency) in the same way as [the normal niri](https://github.com/niri-wm/niri/wiki/Getting-Started#building).
 
 In both cases, turn on late drawing in `~/.config/niri/config.kdl`:
 
@@ -127,7 +154,7 @@ debug {
     // Raise it if frames come late, lower it for less input lag.
     // max-render-time-headroom 0.8
 
-    // The same while VRR is active (default: 0.2).
+    // The same while VRR can wait for a late frame (default: 0.2).
     // It is lower because the display waits for a late frame.
     // max-render-time-headroom-vrr 0.2
 }
@@ -141,7 +168,7 @@ debug {
 - **It lowers the input lag even more.**
   Because a late frame costs so little, the patched niri draws even later.
   KDE, GNOME and Sway do not use VRR for that (from their source code, December 2026).
-  At 180 Hz, that took a frame from 4.6 ms down to 3.9 ms, from the game update to the screen (patched lazer, measured on the test desktop PC).
+  In an earlier test at 180 Hz, that took a frame from 4.6 ms down to 3.9 ms, from the game update to the screen (patched lazer, measured on the test desktop PC).
 
 ```kdl
 output "DP-1" {

@@ -4,8 +4,8 @@ Each fix here was tried on a real computer, and measured before and after.
 
 | Fix | What was measured | Before | After | Computer |
 |---|---|---|---|---|
-| [A compositor that draws late](#a-compositor-that-draws-late) | a finished frame waits for the screen | 24 ms | 2.7 ms | laptop |
-| [Keep the GPU awake](#keep-the-gpu-awake) | from the game update to the screen | 7.3 ms | 5.25 ms | laptop |
+| [A compositor that draws late](#a-compositor-that-draws-late) | a finished frame waits for the screen | 18.3 ms | 1.65 ms | desktop PC at 60 Hz |
+| [Keep the GPU awake](#keep-the-gpu-awake) | from the game update to the screen | 7.3 ms | 5.2 ms | laptop |
 | [Keep the GPU clocks up](#keep-the-gpu-clocks-up) | the GPU draws a frame | 3.2 ms | 1.6 to 1.8 ms | desktop PC |
 | [Use the GPU that has the display](#use-the-gpu-that-has-the-display) | how early the compositor has to start | 2.6 to 3 ms | 1.15 to 1.3 ms | desktop PC |
 | [Plug in the charger](#plug-in-the-charger) | from the game update to the screen | 7.58 ms | 6.65 ms | laptop |
@@ -13,17 +13,19 @@ Each fix here was tried on a real computer, and measured before and after.
 
 The laptop has a 45 Hz display, and the desktop PC a 180 Hz one ([both in detail](low-frame-rate.md#tested-hardware)).
 On your computer, the numbers will differ.
-The [doctor](stutter.md) tells you which of these apply to it, and also finds causes that are not measured yet.
+The [doctor](stutter.md) tells you which of the last four apply to it, and also finds causes that are not measured yet.
+The [live view](live-latency-breakdown.md) tells you if the GPU turns itself off.
 
 [Back to the wiki](../README.md)
 
 ## A compositor that draws late
 
-The compositor, the program that draws the desktop, can let a finished frame wait for almost a full refresh.
+The compositor, the program that draws the desktop, can let a finished frame wait for a full refresh.
 The [patched niri](patched-niri.md) draws just before the refresh instead.
 
-The two sessions also differ in the build of lazer, and the first one ran on battery.
-So most of the difference comes from the compositor, but not all of it.
+This was measured with lazer at about 700 fps, without just-in-time VSync, and only this setting of niri was changed. <!-- 2026-12-27, desktop PC, 60 Hz with VRR, patched lazer with pacing off at 662 and 705 fps, max-render-time 0 and on, menus included, niri ec401b7d, osu-framework d69bce4a77, osu a7930c422a -->
+At 180 Hz, a refresh is shorter, so the gain is smaller: about 4 ms (calculated).
+On GNOME and KDE, it is also smaller (not measured), because they already draw late.
 
 ## Keep the GPU awake
 
@@ -39,9 +41,9 @@ With Secure Boot, Linux may refuse it.
 
 ## Keep the GPU clocks up
 
-With [frame pacing](low-frame-rate.md), the GPU rests between the frames.
+With [JIT VSync](low-frame-rate.md), the GPU rests between the frames.
 The AMD GPU of the desktop PC then lowered its clocks, and took about twice as long for each frame.
-Without frame pacing, the GPU is busy enough to keep them up.
+Without JIT VSync, the GPU is busy enough to keep them up.
 
 This sets AMD GPUs to high clocks.
 Afterwards, run it again with `auto`, or reboot:
@@ -56,7 +58,7 @@ The desktop PC has two GPUs.
 Lazer picked the NVIDIA card on its own, but the display was connected to the other GPU, so each frame had to be copied.
 
 Start lazer without `prime-run`, `nvidia-offload` or `DRI_PRIME`, and run the doctor while it is open: it warns if the wrong GPU is in use.
-With frame pacing, [an integrated GPU is enough](low-frame-rate.md#an-integrated-gpu-is-enough).
+With JIT VSync, [an integrated GPU is enough](low-frame-rate.md#an-integrated-gpu-is-enough).
 
 ## Plug in the charger
 

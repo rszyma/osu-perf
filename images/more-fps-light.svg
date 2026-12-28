@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 372" width="760" height="372" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>More fps hardly helps against an early compositor</title>
+<desc>At 60 Hz. Early compositor: 23 ms at 120 fps and 19 ms at 1000 fps. Late compositor: 11 ms at 60 fps and 3.3 ms at 1000 fps. JIT VSync: 2.8 ms at 60 fps.</desc>
+<rect width="760" height="372" rx="8" fill="#ffffff"/>
+<text x="20.0" y="28.0" fill="#191919" font-size="16" font-weight="600" text-anchor="start">More fps hardly helps against an early compositor</text>
+<text x="20.0" y="47.0" fill="#666666" font-size="12" font-weight="400" text-anchor="start">average age of the frame at 60 Hz, in ms. Filled dot: measured, dashed: calculated</text>
+<line x1="52.0" y1="318.0" x2="570.0" y2="318.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="322.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">0</text>
+<line x1="52.0" y1="267.6" x2="570.0" y2="267.6" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="271.6" fill="#666666" font-size="12" font-weight="400" text-anchor="end">5</text>
+<line x1="52.0" y1="217.2" x2="570.0" y2="217.2" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="221.2" fill="#666666" font-size="12" font-weight="400" text-anchor="end">10</text>
+<line x1="52.0" y1="166.8" x2="570.0" y2="166.8" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="170.8" fill="#666666" font-size="12" font-weight="400" text-anchor="end">15</text>
+<line x1="52.0" y1="116.4" x2="570.0" y2="116.4" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="120.4" fill="#666666" font-size="12" font-weight="400" text-anchor="end">20</text>
+<line x1="52.0" y1="66.0" x2="570.0" y2="66.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="42.0" y="70.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">25</text>
+<text x="52.0" y="336.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">60</text>
+<text x="179.6" y="336.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">120</text>
+<text x="307.2" y="336.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">240</text>
+<text x="442.4" y="336.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">500</text>
+<text x="570.0" y="336.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">1000</text>
+<text x="311.0" y="358.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">frames per second of lazer</text>
+<path d="M179.6 89.6 L186.1 91.0 L192.6 92.4 L199.1 93.8 L205.6 95.1 L212.2 96.4 L218.7 97.6 L225.2 98.8 L231.7 99.9 L238.2 101.0 L244.7 102.1 L251.2 103.1 L257.7 104.1 L264.2 105.0 L270.7 105.9 L277.2 106.8 L283.7 107.7 L290.2 108.5 L296.7 109.3 L303.2 110.1 L309.7 110.8 L316.3 111.6 L322.8 112.3 L329.3 112.9 L335.8 113.6 L342.3 114.2 L348.8 114.8 L355.3 115.4 L361.8 115.9 L368.3 116.5 L374.8 117.0 L381.3 117.5 L387.8 118.0 L394.3 118.5 L400.8 118.9 L407.3 119.4 L413.8 119.8 L420.4 120.2 L426.9 120.6 L433.4 121.0 L439.9 121.3 L446.4 121.7 L452.9 122.0 L459.4 122.4 L465.9 122.7 L472.4 123.0 L478.9 123.3 L485.4 123.6 L491.9 123.9 L498.4 124.1 L504.9 124.4 L511.4 124.6 L517.9 124.9 L524.5 125.1 L531.0 125.3 L537.5 125.5 L544.0 125.7 L550.5 125.9 L557.0 126.1 L563.5 126.3 L570.0 126.5" fill="none" stroke="#666666" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<circle cx="179.6" cy="89.6" r="4" fill="#ffffff" stroke="#666666" stroke-width="2"/>
+<circle cx="570.0" cy="126.5" r="4" fill="#ffffff" stroke="#666666" stroke-width="2"/>
+<path d="M52.0 206.2 L60.6 210.0 L69.3 213.7 L77.9 217.2 L86.5 220.5 L95.2 223.7 L103.8 226.8 L112.4 229.7 L121.1 232.5 L129.7 235.1 L138.3 237.6 L147.0 240.0 L155.6 242.3 L164.2 244.5 L172.9 246.6 L181.5 248.6 L190.1 250.5 L198.8 252.3 L207.4 254.1 L216.0 255.7 L224.7 257.3 L233.3 258.8 L241.9 260.2 L250.6 261.6 L259.2 262.9 L267.8 264.2 L276.5 265.4 L285.1 266.5 L293.7 267.6 L302.4 268.6 L311.0 269.6 L319.6 270.5 L328.3 271.4 L336.9 272.3 L345.5 273.1 L354.2 273.9 L362.8 274.6 L371.4 275.4 L380.1 276.0 L388.7 276.7 L397.3 277.3 L406.0 277.9 L414.6 278.5 L423.2 279.0 L431.9 279.5 L440.5 280.0 L449.1 280.5 L457.8 280.9 L466.4 281.3 L475.0 281.7 L483.7 282.1 L492.3 282.5 L500.9 282.8 L509.6 283.2 L518.2 283.5 L526.8 283.8 L535.5 284.1 L544.1 284.4 L552.7 284.6 L561.4 284.9 L570.0 285.1" fill="none" stroke="#666666" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<circle cx="52.0" cy="206.2" r="4" fill="#ffffff" stroke="#666666" stroke-width="2"/>
+<circle cx="570.0" cy="285.1" r="4" fill="#ffffff" stroke="#666666" stroke-width="2"/>
+<circle cx="52.0" cy="289.8" r="7" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<text x="66.0" y="294.8" fill="#191919" font-size="13" font-weight="600" text-anchor="start">2.8, JIT VSync with only 60 fps</text>
+<text x="179.6" y="77.6" fill="#191919" font-size="12" font-weight="400" text-anchor="middle">23</text>
+<text x="63.0" y="201.2" fill="#191919" font-size="12" font-weight="400" text-anchor="start">11</text>
+<text x="582.0" y="124.5" fill="#191919" font-size="13" font-weight="600" text-anchor="start">19, compositor</text>
+<text x="582.0" y="141.5" fill="#191919" font-size="13" font-weight="600" text-anchor="start">draws early</text>
+<text x="582.0" y="282.7" fill="#191919" font-size="13" font-weight="600" text-anchor="start">3.3, compositor</text>
+<text x="582.0" y="299.7" fill="#191919" font-size="13" font-weight="600" text-anchor="start">draws late</text>
+</svg>

@@ -13,12 +13,14 @@ It starts with the [doctor](docs/stutter.md#run-the-doctor), a script that check
 
 ## Low latency without high fps
 
-One breakthrough discovered here is that *you don't need high fps for low latency*.
-On a 45 Hz monitor, with lazer at only 45 fps, a frame took [about 5 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen.
+*You don't need high fps for low latency*, and here are the numbers.
+On a 45 Hz monitor, with the patched lazer at only 45 fps, a frame took [5.2 ms](docs/latency.md#measured-525-ms-at-45-hz) from the game update to the screen, on average.
+On a faster PC, it was **2.8 ms**, no matter if at 60 Hz with 60 fps or at 180 Hz with 180 fps. <!-- 2026-12-27, desktop PC, 2.83 ms at 60 Hz (1 of 44,071 frames late) and 2.81 ms at 180 Hz (2 of 135,689), VRR on, frame pacing, patched niri. All steps are in docs/latency.md. -->
 
-VSync costs latency, but far less than people think, if it is done right.
+VSync costs latency, but far less than people think, if it is done right: at 180 Hz, [tearing](docs/latency.md#tearing-vsync-off) was only 1.3 ms faster on average (partly calculated).
 Lazer already has a "VSync (VRR low latency)" mode, but contrary to its name, it is not yet the best possible VSync.
-There is a [better way](docs/low-frame-rate.md): draw each frame just before the display needs it.
+There is a better one, [just-in-time VSync](docs/low-frame-rate.md): it draws each frame just before the display needs it.
+That needs a patched lazer, but the [patched niri](docs/patched-niri.md) helps all other games too: without this trick, a finished frame of lazer waited **1.65 ms** for the screen at 60 Hz, not [18.3 ms](docs/fixes.md#a-compositor-that-draws-late). <!-- 2026-12-27, desktop PC, 60 Hz with VRR, patched lazer with pacing off at 662 and 705 fps, max-render-time 0 and on, menus included. -->
 
 If you say that stable feels better than lazer, you're not crazy.
 [Play the patched lazer in the patched compositor](docs/patched-niri.md), and feel how good lazer could be.

@@ -82,7 +82,7 @@ The compositor is the program that draws the desktop, and the patched one adds a
 
 ## Systems that need more
 
-- **X11 desktop:** the launcher works, but [frame pacing](low-frame-rate.md) (low latency at a low frame rate) needs Wayland.
+- **X11 desktop:** the launcher works, but [just-in-time VSync](low-frame-rate.md) (low latency at a low frame rate) needs Wayland.
 - **Only an NVIDIA card, and not NixOS:** the system lazer works as usual.
   The other two builds need the [NVIDIA setup of Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md).
   This project has not tested them with it yet.

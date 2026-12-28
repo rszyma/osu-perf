@@ -80,7 +80,7 @@ nix run github:rszyma/osu-perf#doctor -- --live
 
 | Argument | What it shows | Root |
 |---|---|---|
-| `--live` | the [live view](live-latency-breakdown.md): latency, late frames and their causes | no |
+| `--live` | the [live view](live-latency-breakdown.md): latency, late frames and their causes | no, only if niri runs as another user |
 | `--watch-sound` | why the sound cut out, only with [exclusive ALSA](audio-latency.md) | yes |
 | `--watch` | which frames reached the display late, marked with `MISS` | yes |
 

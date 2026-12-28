@@ -67,7 +67,7 @@ The row "cause" has the first letter of each:
 |---|---|---|
 | Latency | from the game update to the screen | low and short lines |
 | stutter | how many refreshes the longest frame stayed | no number |
-| scanout | `·` direct, `◆` drawn again by the compositor | `·`, or in niri, no row |
+| scanout | `━` direct, `▪` direct with [tearing](patched-niri.md#tearing), `■` drawn again by the compositor | `━` or `▪`, or in niri, no row |
 | audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |
 
 An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](audio-latency.md#if-it-crackles).
@@ -99,7 +99,7 @@ The frames depend on who reports them:
 | X11 | no frames | no frames |
 
 The patched lazer also shows [the way of a key press to the sound card](latency.md#from-the-key-press-to-the-sound).
-It needs frame pacing for all of this.
+Without just-in-time VSync, only the cause "Just too late" is missing: such frames show as "Unknown".
 
 ## Keep or send a session
 

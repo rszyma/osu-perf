@@ -11,8 +11,8 @@ Only the [README](../README.md) groups them.
 | Start | [fixing-tour.md](fixing-tour.md) | the path through all fixes and tools, in three levels |
 | Improve | [fixes.md](fixes.md) | only fixes that were measured before and after on a real computer |
 | Improve | [audio-latency.md](audio-latency.md) | exclusive ALSA, the buffer, crackling |
-| Research | [latency.md](latency.md) | the steps from the input to screen and sound, stable compared |
-| Research | [low-frame-rate.md](low-frame-rate.md) | frame pacing, integrated GPUs, tested hardware |
+| Research | [latency.md](latency.md) | the steps from the input to screen and sound, tearing, how exactly a hit is judged |
+| Research | [low-frame-rate.md](low-frame-rate.md) | just-in-time VSync, integrated GPUs, tested hardware |
 | Research | [patches.md](patches.md) | each patch for lazer, niri and Mesa, upstream |
 | Find the cause | [stutter.md](stutter.md) | running the doctor, what it checks, stable/winello |
 | Find the cause | [live-latency-breakdown.md](live-latency-breakdown.md) | the live view and its chart |

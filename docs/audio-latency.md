@@ -37,12 +37,14 @@ All of these ran on a stock kernel:
 
 | Sound card | Buffer | Period size x periods | Crackles |
 |---|---|---|---|
-| good USB DAC (Topping DX1), fast desktop PC\* | **0.4 ms** | 8 x 2 | generally none |
+| good USB DAC (Topping DX1), fast desktop PC | **0.4 ms** | 8 x 2 | 6 in 33 minutes of maps, 27 in 3 minutes of menu |
 | built-in card of a cheap laptop from 2021 | **2.2 ms** | 32 x 3 | 2 in 27 minutes of maps |
 | the same laptop | 1.5 ms | 16 x 4 | 1 in 2 minutes |
 | the same laptop | 1.5 ms | 32 x 2 | all the time |
 
-\* From everyday play, not from a recorded session.
+The crackles are counted from recordings.
+On the desktop PC, 5 of the 6 in maps came in the first 2 seconds of a map.
+The ones in the menu can be heard: very short, almost like white noise.
 
 The laptop was plugged in, with [Wi-Fi power saving turned off](fixes.md#turn-off-wi-fi-power-saving).
 One session on battery at 16 x 4 had 12 crackles in 2 minutes, for an unknown reason.
