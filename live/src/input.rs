@@ -227,6 +227,9 @@ pub struct SoundBuffer {
     pub buffer: u32,
     /// How much the card reads before it plays it, or 0 if that is unknown.
     pub reads_ahead: u32,
+    /// Whether the driver notices each time that the card gets nothing to play, as the one for USB does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tells_when_dry: bool,
     /// The least that was left in it since the sample before.
     pub left: i64,
     /// How much was left on average since then. None in recordings from before it was measured.

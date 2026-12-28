@@ -2915,6 +2915,18 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_silence_which_is_too_short_to_show() {
+        let mut session = play(&Simulation::default().run(&story("smooth")));
+        assert!(panel(&session).contains(" and up to 0.9 ms of silence"));
+        for (silence, _) in session.hit_sounds.values_mut() {
+            *silence = 0.02;
+        }
+        let text = panel(&session);
+        assert!(text.contains("the sound chip and the headphones"), "{text}");
+        assert!(!text.contains("of silence"), "{text}");
+    }
+
+    #[test]
     fn counts_the_wait_for_the_next_update() {
         let frame = |update: u64, full: bool, gap: u32, before: Option<&Frame>| {
             let simulated = play(&Simulation::default().run(&story("smooth")));

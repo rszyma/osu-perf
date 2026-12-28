@@ -2552,7 +2552,12 @@ impl View<'_> {
                 ahead.pad_to(at);
             }
         } else {
-            deadline.push("     how much the card needs is not known", DIM);
+            let text = if buffer.tells_when_dry {
+                "     no deadline: USB tells each time it is empty"
+            } else {
+                "     how much the card needs is not known"
+            };
+            deadline.push(text, DIM);
             if let Some(period) = period {
                 deadline.pad_to(WATERFALL_LEFT);
                 deadline.push(period, DIM);
@@ -2773,7 +2778,7 @@ impl View<'_> {
     }
 
     /// The end of the scale of the steps, in milliseconds. It is the same for all columns and frames, so
-    /// that they can be compared.
+    /// that they can be compared, except for a press which would not fit.
     fn sound_scale(&self, buffer: &SoundBuffer) -> f32 {
         let session = self.press_steps(&self.session.press_times, buffer);
         let end = match session {
@@ -2802,17 +2807,23 @@ impl View<'_> {
         };
         let mut legend = String::new();
         if !one_press {
-            legend += "   ━ longer in the slowest 1 %";
+            legend += "   ━ longer in the slowest 1 %   ▶ off the scale";
         }
-        legend += "   ▶ off the scale   ≈ calculated";
+        legend += "   ≈ calculated";
         let other = if one_press {
             "this press"
         } else {
             "slowest 1 %"
         };
         let columns = self.width.saturating_sub(WATERFALL_LEFT + 2);
+        let mut end = self.sound_scale(buffer);
+        if one_press {
+            // One slow step would push all steps after it off the scale.
+            let total: f32 = steps.iter().map(|step| step.other).sum();
+            end = end.max((total * 2.).ceil() / 2.);
+        }
         let scale = Scale {
-            end: self.sound_scale(buffer),
+            end,
             columns: columns.clamp(WATERFALL, SUMMARY),
         };
         let mut names = format!("  {:<24}{}   ", "", number_names(other));
@@ -2863,20 +2874,29 @@ impl View<'_> {
             .map(|(silence, _)| *silence);
         let silence = silence.fold(0., f32::max);
         let silence = if self.session.hit_sounds.is_empty() {
-            "and silence at the start of the hit sounds".to_owned()
+            Some("silence at the start of the hit sounds".to_owned())
         } else {
-            format!("and up to {silence:.1} ms of silence at the start of your hit sounds")
+            // Below that, it would show as 0.0.
+            (silence >= 0.05).then(|| {
+                format!("up to {silence:.1} ms of silence at the start of your hit sounds")
+            })
         };
-        let keyboard = if self.session.press_times.through_niri.count() > 0 {
-            "the keyboard"
+        let from = if self.session.press_times.to_sound.count() == 0 {
+            None
+        } else if self.session.press_times.through_niri.count() > 0 {
+            Some("the keyboard".to_owned())
         } else {
-            "the way of the press to lazer"
+            Some("the way of the press to lazer".to_owned())
         };
-        let text = if self.session.press_times.to_sound.count() > 0 {
-            format!("     not included: {keyboard}, the sound chip, the headphones, {silence}")
-        } else {
-            format!("     not included: the sound chip, the headphones, {silence}")
-        };
+        let card = ["the sound chip", "the headphones"].map(|part| Some(part.to_owned()));
+        let parts: Vec<String> = [from]
+            .into_iter()
+            .chain(card)
+            .chain([silence])
+            .flatten()
+            .collect();
+        let (last, others) = parts.split_last().expect("the card is always there");
+        let text = format!("     not included: {} and {last}", others.join(", "));
         vec![Line::styled(text, DIM)]
     }
 
@@ -3448,6 +3468,55 @@ fn help() -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_press_fits_the_scale() {
+        let mut session = Session::default();
+        let buffer = SoundBuffer {
+            rate: 44_100,
+            period: 8,
+            buffer: 16,
+            ..SoundBuffer::default()
+        };
+        session.finish();
+        let view = View {
+            session: &session,
+            selection: None,
+            zoomed: false,
+            zoom: Zoom::default(),
+            help: false,
+            details: true,
+            doctor: None,
+            interactive: false,
+            last_latency: None,
+            width: 150,
+            height: 50,
+        };
+        let draw = |judges: f32| {
+            let step = |name, typical, other| SoundStep {
+                exact: true,
+                ..SoundStep::new(name, typical, other, "█", PLAIN)
+            };
+            let steps = vec![
+                step("lazer judges it", 0.22, judges),
+                step("audio thread starts", 0.03, 0.03),
+            ];
+            let lines = view.sound_waterfall(String::new(), steps, None, &buffer);
+            lines
+                .iter()
+                .map(|line| line.render(150, false))
+                .collect::<Vec<_>>()
+        };
+        let usual = draw(0.22);
+        let slow = draw(4.69);
+        assert!(slow[1].ends_with("5.0 ms"), "{}", slow.join("\n"));
+        assert!(!usual[1].ends_with("5.0 ms"));
+        for lines in [usual, slow] {
+            assert!(!lines.join("\n").contains('▶'), "{}", lines.join("\n"));
+            // The last step has a bar of its own.
+            assert!(lines.last().unwrap().contains('█'));
+        }
+    }
 
     #[test]
     fn the_labels_fit_next_to_a_full_chart() {

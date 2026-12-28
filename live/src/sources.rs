@@ -629,6 +629,7 @@ fn playing_devices(root: &Path, is_game: impl Fn(u32, u32, u32) -> bool) -> Vec<
                         reads_ahead: reads_ahead(Path::new(&format!(
                             "/sys/class/sound/card{card}/device"
                         ))),
+                        tells_when_dry: tells_when_dry(&root.join(format!("card{card}")), device),
                         ..SoundBuffer::default()
                     };
                     Some(Playing {
@@ -656,6 +657,14 @@ fn reads_ahead(device: &Path) -> u32 {
     } else {
         0
     }
+}
+
+/// Whether the driver stops the sound each time that the card gets nothing to play. The one for USB does
+/// when no packet is on its way (snd_complete_urb in sound/usb/endpoint.c), but not with implicit feedback.
+fn tells_when_dry(card: &Path, device: u32) -> bool {
+    let stream = read(&card.join(format!("stream{device}"))).unwrap_or_default();
+    // Only USB cards have these files.
+    card.join("usbid").exists() && !stream.contains("Implicit Feedback Mode: Yes")
 }
 
 /// Whether the process has this sound card open.
