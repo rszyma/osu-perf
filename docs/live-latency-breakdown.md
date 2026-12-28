@@ -67,7 +67,7 @@ The row "cause" has the first letter of each:
 |---|---|---|
 | Latency | from the game update to the screen | low and short lines |
 | stutter | how many refreshes the longest frame stayed | no number |
-| scanout | `━` direct, `▪` direct with [tearing](patched-niri.md#tearing), `■` drawn again by the compositor | `━` or `▪`, or in niri, no row |
+| scanout (only in the patched niri) | `━` direct, `▪` direct with [tearing](patched-niri.md#tearing), `■` drawn again by the compositor | `━` or `▪` |
 | audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |
 
 An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](audio-latency.md#if-it-crackles).

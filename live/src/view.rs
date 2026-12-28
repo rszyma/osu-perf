@@ -1322,16 +1322,15 @@ impl View<'_> {
         lines
     }
 
-    /// Only if there is something to see. It is the same for all columns.
+    /// Only niri tells. The row is also there if all is well, as no row would look like not measured.
     fn shows_scanout(&self) -> bool {
-        let session = self.session;
-        let frames = session.summary.composited + session.outside.composited;
-        session.without_niri.is_none() && (frames > 0 || self.has_torn())
+        self.session.without_niri.is_none() && self.session.has_frames()
     }
 
-    fn has_torn(&self) -> bool {
+    /// Whether niri tells which frames were torn. Older versions do not.
+    fn knows_torn(&self) -> bool {
         let summaries = [&self.session.summary, &self.session.outside];
-        summaries.iter().any(|summary| summary.torn > Some(0))
+        summaries.iter().any(|summary| summary.torn.is_some())
     }
 
     /// The row for columns, and whether each is outside of maps.
@@ -1343,7 +1342,7 @@ impl View<'_> {
             let dim = outside && column != Some(Scanout::Composited);
             line.push(mark, if dim { DIM } else { style });
         }
-        let label = if self.has_torn() {
+        let label = if self.knows_torn() {
             "  ━ direct (good)   ▪ tearing (good, fastest)   ■ composited (bad)"
         } else {
             "  ━ direct (good)   ■ composited (bad)"

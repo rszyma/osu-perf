@@ -2689,7 +2689,7 @@ mod tests {
             assert!(detail.starts_with(start), "{detail}");
         }
 
-        // The chart has a row for it, but not if all frames are the same without tearing.
+        // The chart has a row for it, also if all frames are the same.
         let chart = |recording: &str| {
             let text = panel(&play(recording));
             let row = text.lines().find(|line| line.trim().starts_with("scanout"));
@@ -2699,7 +2699,10 @@ mod tests {
             let told = format!("\"direct_scanout\":true,\"torn\":{torn}");
             recording.replace("\"direct_scanout\":true", &told)
         };
-        assert_eq!(chart(&told("false")), None);
+        let row = chart(&told("false")).unwrap();
+        assert!(row.contains("━━") && row.contains("▪ tearing"), "{row}");
+        assert!(!chart(&recording).unwrap().contains("tearing"));
+        assert_eq!(chart(&without_niri(&recording, None)), None);
         let row = chart(&told("true")).unwrap();
         let cells = row.split('│').nth(1).unwrap().trim_start();
         assert!(cells.starts_with("▪▪"), "{row}");
@@ -3383,13 +3386,10 @@ mod tests {
         let column = draw(false, Some(1));
         assert!(at(&column, "  Audio buffer in this column").is_some());
         assert_eq!(at(&column, "     stutter"), at(&short, "     stutter"));
-        // A row only with something in it.
+        // Also if all is well: no row looks like not measured.
         let row = |session: &Session| panel(session).contains("  scanout │");
-        assert_eq!(
-            row(&session),
-            session.summary.composited + session.outside.composited > 0
-        );
-        assert!(!row(&play(&Simulation::default().run(&story("smooth")))));
+        assert!(row(&session));
+        assert!(row(&play(&Simulation::default().run(&story("smooth")))));
     }
 
     #[test]
