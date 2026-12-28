@@ -82,6 +82,11 @@ Lazer picked the NVIDIA card on its own, but the display was connected to the ot
 Start lazer without `prime-run`, `nvidia-offload` or `DRI_PRIME`, and run the doctor while it is open: it warns if the wrong GPU is in use.
 With JIT VSync, [an integrated GPU is enough](low-frame-rate.md#an-integrated-gpu-is-enough).
 
+**On a laptop with two GPUs,** the built-in screen is mostly connected to the integrated GPU.
+If that one is too slow for lazer, look in the BIOS for a switch that connects the screen to the graphics card.
+It is called MUX, GPU mode or discrete graphics, and not every laptop has one.
+A player with an Acer Predator PT14-51 (Intel and NVIDIA) reported that it removed the extra lag (not measured).
+
 ## Plug in the charger
 
 On battery, the CPU of the laptop ran at 1.9 to 2.4 GHz, and with the charger at 2.7 to 4 GHz, both with the "performance" governor.

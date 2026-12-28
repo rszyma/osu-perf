@@ -419,6 +419,9 @@ class DoctorTest(unittest.TestCase):
         away = opened(22, "/dev/dri/renderD129", other, 8, engine.format(500))
         result = self.check({**two, **busy, **same, **away}, "osu GPU", "warn", "another GPU (0000:01:00.0)")
         self.assertNotIn("(it has", result["hint"])
+        self.assertIn("plug the monitor", result["hint"])
+        laptop = {path.replace("card1-DP-1", "card1-eDP-1"): text for path, text in two.items()}
+        self.check({**laptop, **away}, "osu GPU", "warn", "in the BIOS")
         prime = {f"{PID}/environ": "DRI_PRIME=1\0"}
         self.check({**two, **away, **prime}, "osu GPU", "warn", "(it has DRI_PRIME)")
         both = card(0, other, "0x10de", "enabled")

@@ -1161,11 +1161,17 @@ def gpu(facts):
         mesa = next((path for path in (f"{folder}/50_mesa.json" for folder in folders) if exists(path)), "")
         if mesa and read(f"/sys/bus/pci/devices/{used}/vendor") == "0x10de":
             how = f"start lazer with __EGL_VENDOR_LIBRARY_FILENAMES={mesa}, if the other GPU uses Mesa"
+    too_slow = "plug the monitor into the other one"
+    if any(read(path) == "enabled" for path in paths("/sys/class/drm/card[0-9]*-eDP-*/enabled")):
+        too_slow = (
+            "connect the built-in screen to the other one: some laptops have a\n"
+            "switch for that in the BIOS, called MUX, GPU mode or discrete graphics. Or use a monitor on a port of that GPU"
+        )
     return warn(
         f"it runs on another GPU ({used}) than the monitor ({', '.join(gpu for gpu in monitors if monitors[gpu])}).\n"
         "Each frame is then copied between them, and direct scanout may not work.\n"
         "Measured on one PC with an NVIDIA card: the compositor drew each frame again, which added more than 1 ms",
-        f"{how}.\nIf the monitor's GPU is too slow for the game, plug the monitor into the other one",
+        f"{how}.\nIf the monitor's GPU is too slow for the game, {too_slow}",
     )
 
 
