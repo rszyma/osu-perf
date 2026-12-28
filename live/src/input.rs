@@ -59,6 +59,8 @@ pub struct NiriFrame {
     pub queued_us: u64,
     pub shown_us: u64,
     pub direct_scanout: bool,
+    /// Whether it was shown at once, in the middle of a refresh. Only a niri which can do that tells.
+    pub torn: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

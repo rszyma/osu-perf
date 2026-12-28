@@ -13,7 +13,7 @@ use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 /// Where the charts start.
 const LEFT: usize = 14;
 /// The labels to the right of the strips.
-const LABELS: usize = 57;
+const LABELS: usize = 66;
 const ROWS: usize = 8;
 const WATERFALL: usize = 24;
 /// Where the waterfall starts.
@@ -129,6 +129,36 @@ pub struct View<'a> {
     pub height: usize,
 }
 
+/// How the frames of a column got to the screen. Only direct scanout can tear, so each frame is one of
+/// three.
+#[derive(Clone, Copy, PartialEq)]
+enum Scanout {
+    Direct,
+    Torn,
+    Composited,
+}
+
+impl Scanout {
+    /// None without frames. Composited is bad, so a single such frame is enough for the mark.
+    fn of(frames: u32, composited: u32, torn: u32) -> Option<Self> {
+        match (frames, composited) {
+            (0, _) => None,
+            (_, 0) if torn * 2 > frames => Some(Self::Torn),
+            (_, 0) => Some(Self::Direct),
+            _ => Some(Self::Composited),
+        }
+    }
+
+    /// A line, the same line in pieces, and a block on it, which also differ without colors.
+    fn look(self) -> (char, Style) {
+        match self {
+            Self::Direct => ('━', DIM),
+            Self::Torn => ('▪', color(Color::Osu)),
+            Self::Composited => ('■', color(Color::Warn)),
+        }
+    }
+}
+
 /// Some seconds in one column.
 #[derive(Default)]
 pub struct Candle {
@@ -140,6 +170,7 @@ pub struct Candle {
     /// Of its last frame, or of the column before it, in microseconds.
     refresh_us: u32,
     composited: u32,
+    torn: u32,
     /// The largest share of the sound buffer that was used up.
     buffer_used: Option<f32>,
     /// Whether less was left than the card reads ahead.
@@ -317,6 +348,7 @@ impl Candle {
         self.frames += second.ready_latency.count();
         self.refresh_us = second.refresh_us;
         self.composited += second.composited;
+        self.torn += second.torn;
         self.stutters += second.stutters;
         self.longest_stay = self.longest_stay.max(second.longest_stay);
         self.only_after_break &= second.only_after_break;
@@ -1266,15 +1298,12 @@ impl View<'_> {
             let style = if counts { PLAIN } else { DIM };
             (letter.unwrap_or(' '), style)
         }));
-        if self.shows_composited() {
-            lines.push(strip(
-                "scanout",
-                "· direct scanout (good)   ◆ composited (bad)",
-                &|candle| match candle.composited {
-                    0 => ('·', DIM),
-                    _ => ('◆', color(Color::Warn)),
-                },
-            ));
+        if self.shows_scanout() {
+            let columns = candles.list.iter().map(|candle| {
+                let scanout = Scanout::of(candle.frames, candle.composited, candle.torn);
+                (scanout, candle.outside)
+            });
+            lines.push(self.scanout_line(columns));
         }
         if self.session.sound().is_some() {
             lines.push(strip(
@@ -1294,10 +1323,35 @@ impl View<'_> {
     }
 
     /// Only if there is something to see. It is the same for all columns.
-    fn shows_composited(&self) -> bool {
+    fn shows_scanout(&self) -> bool {
         let session = self.session;
         let frames = session.summary.composited + session.outside.composited;
-        session.without_niri.is_none() && frames > 0
+        session.without_niri.is_none() && (frames > 0 || self.has_torn())
+    }
+
+    fn has_torn(&self) -> bool {
+        let summaries = [&self.session.summary, &self.session.outside];
+        summaries.iter().any(|summary| summary.torn > Some(0))
+    }
+
+    /// The row for columns, and whether each is outside of maps.
+    fn scanout_line(&self, columns: impl Iterator<Item = (Option<Scanout>, bool)>) -> Line {
+        let mut line = Line::plain(format!("{:>12} │", "scanout"));
+        for (column, outside) in columns {
+            let (mark, style) = column.map_or((' ', PLAIN), Scanout::look);
+            // A composited frame is easy to miss, so it stands out there too.
+            let dim = outside && column != Some(Scanout::Composited);
+            line.push(mark, if dim { DIM } else { style });
+        }
+        let label = if self.has_torn() {
+            "  ━ direct (good)   ▪ tearing (good, fastest)   ■ composited (bad)"
+        } else {
+            "  ━ direct (good)   ■ composited (bad)"
+        };
+        if line.width() + label.chars().count() <= self.width {
+            line.push(label, DIM);
+        }
+        line
     }
 
     fn time_axis(&self, candles: &Candles) -> Line {
@@ -2187,20 +2241,14 @@ impl View<'_> {
             }
             lines.push(line);
         }
-        if self.shows_composited() {
-            let mut line = Line::plain(format!("{:>12} │", "scanout"));
-            for frames in &frames_in {
-                if frames.iter().any(|frame| !frame.direct_scanout) {
-                    line.push("◆", color(Color::Warn));
-                } else {
-                    line.push(if frames.is_empty() { " " } else { "·" }, DIM);
-                }
-            }
-            let label = "  · direct scanout (good)   ◆ composited (bad)";
-            if line.width() + label.chars().count() <= self.width {
-                line.push(label, DIM);
-            }
-            lines.push(line);
+        if self.shows_scanout() {
+            let columns = frames_in.iter().map(|frames| {
+                let composited = frames.iter().filter(|f| !f.direct_scanout).count();
+                let torn = frames.iter().filter(|f| f.torn == Some(true)).count();
+                let scanout = Scanout::of(frames.len() as u32, composited as u32, torn as u32);
+                (scanout, false)
+            });
+            lines.push(self.scanout_line(columns));
         }
 
         if let Some(sound) = session.sound() {
@@ -2895,7 +2943,12 @@ impl View<'_> {
         items.push(match &session.without_niri {
             None => (
                 "niri",
-                format!("{mode}, {start}, {scanout}"),
+                // A torn frame has no VBlank to start before.
+                if summary.is_tearing() {
+                    format!("tearing, {scanout}")
+                } else {
+                    format!("{mode}, {start}, {scanout}")
+                },
                 session.drawn_too_early().is_some() || session.is_on_other_gpu(summary),
             ),
             Some(game) => {
@@ -3351,6 +3404,25 @@ fn help() -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_labels_fit_next_to_a_full_chart() {
+        for width in [120, 130, 150, 200] {
+            let used = LEFT + candle_columns(width);
+            let legend = "  ━ direct (good)   ▪ tearing (good, fastest)   ■ composited (bad)";
+            for label in [legend.to_owned(), format!("  {BUFFER_LEGEND}")] {
+                assert!(used + label.chars().count() <= width, "{width}: {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_composited_frame_marks_a_column() {
+        assert!(Scanout::of(100, 1, 99) == Some(Scanout::Composited));
+        assert!(Scanout::of(100, 0, 51) == Some(Scanout::Torn));
+        assert!(Scanout::of(100, 0, 50) == Some(Scanout::Direct));
+        assert!(Scanout::of(0, 0, 0).is_none());
+    }
     use crate::input;
     use crate::session::simulate::{Second as Story, Simulation, story};
 

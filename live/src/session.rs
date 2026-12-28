@@ -230,6 +230,8 @@ pub struct Frame {
     /// Whether the game got the focus just before.
     pub after_break: bool,
     pub direct_scanout: bool,
+    /// Whether it was shown at once, in the middle of a refresh, if niri tells.
+    pub torn: Option<bool>,
     /// Whether osu!'s steps are known.
     pub full: bool,
     /// Whether osu! made a frame around this one for a refresh which did not show it.
@@ -285,6 +287,7 @@ impl Frame {
             cause: None,
             after_break: false,
             direct_scanout: niri.direct_scanout,
+            torn: niri.torn,
             full: known.is_some(),
             missed: false,
             late: None,
@@ -516,6 +519,8 @@ pub struct Summary {
     time: u64,
     /// The frames which the compositor drew itself, instead of direct scanout.
     pub composited: u32,
+    /// The frames which were shown at once, with tearing. None if niri does not tell.
+    pub torn: Option<u32>,
     pub count: u32,
     pub lost: u32,
     pub causes: [CauseSummary; Cause::ALL.len()],
@@ -524,11 +529,19 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Whether most of the frames did not wait for a refresh.
+    pub fn is_tearing(&self) -> bool {
+        self.torn.is_some_and(|torn| torn * 2 > self.frames)
+    }
+
     pub fn add(&mut self, frame: &Frame) {
         self.frames += 1;
         self.refreshes += u64::from(frame.stay);
         self.time += u64::from(frame.stay) * u64::from(frame.refresh_us);
         self.composited += u32::from(!frame.direct_scanout);
+        if let Some(torn) = frame.torn {
+            *self.torn.get_or_insert(0) += u32::from(torn);
+        }
         let Some(cause) = frame.cause else { return };
         if frame.after_break {
             self.lost_after_break += u32::from(frame.lost);
@@ -597,6 +610,8 @@ pub struct Second {
     pub refresh_us: u32,
     /// The frames without direct scanout.
     pub composited: u32,
+    /// The frames which were shown at once, with tearing.
+    pub torn: u32,
     pub stutters: u32,
     /// The longest stay of a frame which stayed too long, in refreshes.
     pub longest_stay: u16,
@@ -994,6 +1009,7 @@ impl Session {
         }
         let measured = [
             self.check_scanout(),
+            self.check_tearing(),
             self.check_niri_time(),
             self.check_sound(),
             self.check_hit_sounds(),
@@ -1031,16 +1047,37 @@ impl Session {
         other && summary.composited * 2 > summary.frames
     }
 
-    fn check_scanout(&self) -> Option<Check> {
+    /// The frames which niri told about, and where they were: those in maps, if there are any.
+    fn frames_of_niri(&self) -> Option<(&Summary, &'static str)> {
         if self.without_niri.is_some() {
             return None;
         }
-        let (summary, place) = match (self.summary.frames, self.outside.frames) {
-            (0, 0) => return None,
-            (0, _) => (&self.outside, " outside of maps"),
-            (_, 0) => (&self.summary, ""),
-            _ => (&self.summary, " in maps"),
+        match (self.summary.frames, self.outside.frames) {
+            (0, 0) => None,
+            (0, _) => Some((&self.outside, " outside of maps")),
+            (_, 0) => Some((&self.summary, "")),
+            _ => Some((&self.summary, " in maps")),
+        }
+    }
+
+    fn check_tearing(&self) -> Option<Check> {
+        let (summary, place) = self.frames_of_niri()?;
+        let of = format!("{}{place}", plural(summary.frames, "frame"));
+        let detail = match summary.torn? {
+            0 => format!("off: all {of} waited for a refresh"),
+            torn if torn == summary.frames => format!("on: niri showed all {of} at once"),
+            torn => format!(
+                "on: niri showed {} of {of} at once, the others waited for a refresh",
+                thousands(torn.into())
+            ),
         };
+        let mut check = result("Tearing", false, detail, "");
+        check.status = "info".to_owned();
+        Some(check)
+    }
+
+    fn check_scanout(&self) -> Option<Check> {
+        let (summary, place) = self.frames_of_niri()?;
         let (frames, composited) = (summary.frames, summary.composited);
         let of = format!("{}{place}", plural(frames, "frame"));
         let detail = match composited {
@@ -1082,6 +1119,10 @@ impl Session {
     /// Whether niri starts early enough before the VBlank.
     fn check_niri_time(&self) -> Option<Check> {
         let budget = self.output.budget_us?;
+        // A torn frame has no VBlank to be in time for.
+        if self.summary.is_tearing() {
+            return None;
+        }
         if self.summary.frames == 0 || !self.last_niri_missed.contains_key(&self.output.name) {
             return None;
         }
@@ -1435,6 +1476,7 @@ impl Session {
                     queued_us: ready,
                     shown_us: shown,
                     direct_scanout: true,
+                    torn: None,
                 },
                 ready,
                 refresh_us: self.output.refresh_us,
@@ -2098,6 +2140,7 @@ impl Session {
             usual,
             refresh_us: frames.last().map_or(0, |frame| frame.refresh_us),
             composited: frames.iter().filter(|f| !f.direct_scanout).count() as u32,
+            torn: frames.iter().filter(|f| f.torn == Some(true)).count() as u32,
             stutters: 0,
             longest_stay: 0,
             only_after_break: true,
@@ -2247,7 +2290,7 @@ pub mod simulate;
 mod tests {
     use super::simulate::{Second as Story, Simulation, story};
     use super::*;
-    use crate::{input, view};
+    use crate::{input, text, view};
 
     fn play(lines: &str) -> Session {
         let mut session = Session::default();
@@ -2635,6 +2678,54 @@ mod tests {
             });
             results(&lines.collect::<String>())
         };
+        // Older versions of niri do not tell about tearing.
+        let torn = |torn: &str| {
+            let told = format!("\"direct_scanout\":true,\"torn\":{torn}");
+            results(&recording.replace("\"direct_scanout\":true", &told))
+        };
+        for (value, start) in [("true", "on: niri showed all "), ("false", "off: all ")] {
+            let (name, status, detail) = &torn(value)[1];
+            assert_eq!((&name[..], &status[..]), ("Tearing", "info"));
+            assert!(detail.starts_with(start), "{detail}");
+        }
+
+        // The chart has a row for it, but not if all frames are the same without tearing.
+        let chart = |recording: &str| {
+            let text = panel(&play(recording));
+            let row = text.lines().find(|line| line.trim().starts_with("scanout"));
+            row.map(str::to_owned)
+        };
+        let told = |torn: &str| {
+            let told = format!("\"direct_scanout\":true,\"torn\":{torn}");
+            recording.replace("\"direct_scanout\":true", &told)
+        };
+        assert_eq!(chart(&told("false")), None);
+        let row = chart(&told("true")).unwrap();
+        let cells = row.split('│').nth(1).unwrap().trim_start();
+        assert!(cells.starts_with("▪▪"), "{row}");
+
+        // Composited frames stand out, also outside of maps, where the rest is gray.
+        let mut played = vec![Story::Menu; 6];
+        played.extend([Story::Good; 6]);
+        let composited = Simulation::default().run(&played);
+        let composited = composited.replace("\"direct_scanout\":true", "\"direct_scanout\":false");
+        let lines = panel_lines(&play(&composited));
+        let mut rows = lines.iter().map(|line| line.cells());
+        let row = rows.find(|row| {
+            row.iter()
+                .map(|(c, _)| c)
+                .collect::<String>()
+                .contains("scanout │")
+        });
+        let row = row.unwrap();
+        let text: String = row.iter().map(|(c, _)| c).collect();
+        let legend = text.split("  ━ direct (good)").next().unwrap();
+        let marks = &row[14..legend.chars().count()];
+        let marks: Vec<_> = marks.iter().filter(|(c, _)| *c != ' ').collect();
+        assert!(marks.len() > 6 && marks[0].0 == '■', "{text}");
+        let yellow = text::color(text::Color::Warn);
+        assert!(marks.iter().all(|(_, style)| *style == yellow));
+
         // Without any hit sound yet, it does not send the user to the live view.
         let mut session = play(&recording);
         session.hit_sounds.clear();
@@ -3459,6 +3550,12 @@ mod tests {
     }
 
     fn panel(session: &Session) -> String {
+        let lines = panel_lines(session);
+        let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
+        lines.join("\n")
+    }
+
+    fn panel_lines(session: &Session) -> Vec<text::Line> {
         let view = view::View {
             session,
             selection: None,
@@ -3472,9 +3569,7 @@ mod tests {
             width: 200,
             height: 100,
         };
-        let lines = view.draw();
-        let lines: Vec<_> = lines.iter().map(|line| line.render(200, false)).collect();
-        lines.join("\n")
+        view.draw()
     }
 
     /// The same recording as if there was no niri. osu! tells the refresh if it is given.
