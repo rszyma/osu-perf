@@ -1592,7 +1592,7 @@ impl View<'_> {
         let why = if nvidia && rhythm.by_frames {
             "NVIDIA's driver, so turn on NVIDIA stutter fix in the launcher"
         } else {
-            "load has no rhythm, so look for a timer, the driver or another program"
+            "this can be the beat of the song, a timer, the driver or another program"
         };
         let (name, extra) = (STEP_NAMES[step], rhythm.extra);
         let text = format!("💡 often every {often}, \"{name}\" takes {extra:.1} ms longer: {why}");

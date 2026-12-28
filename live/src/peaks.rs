@@ -1,5 +1,5 @@
 //! Finds a step which takes longer again and again at the same distance. Such peaks are too rare for
-//! the slowest 1 %, but tell that a driver or a timer causes them, as load has no rhythm.
+//! the slowest 1 %, but tell that a driver, a timer or the beat of the song causes them.
 
 use std::collections::VecDeque;
 
