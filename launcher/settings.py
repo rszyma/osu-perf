@@ -748,45 +748,6 @@ class Pacing(Switch):
         return "lazer is set to Vulkan. Pick Automatic or OpenGL in lazer: Settings > Graphics > Renderer."
 
 
-class Slots(Number):
-    id, page, title, row = "slots", "input", "Frames per refresh", "  Frames per refresh"
-    what, file, env = "frames per refresh", "pacing-slots", "OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"
-    about = "more give fewer frame drops, for more CPU and GPU time"
-    help = """
-        Frame limiter for the JIT VSync.
-
-        This sets a limit of FPS as a multiple of monitor Hz.
-        Increasing this number will increase maximum FPS limit the game will generate.
-        However, very important thing to understand, that you have to unlearn from both stable and lazer,
-        is that, with JIT VSync enabled, generating FPS above monitor Hz does NOT lower your latency AT ALL.
-
-        The only thing more FPS will do is:
-        - Generate more CPU/GPU load and waste electricity;
-        - Reduce frame drops (if there are any at all).
-
-        So it's recommended to start with 1, and only increase if you're experiencing any frame drops or unevenness.
-        Raise it until they disappear.
-
-        Keep it at 1 if your compositor draws right after each refresh, such as niri without max-render-time, or Hyprland:
-        it would take the first of the frames too early, and the newest one then waits for almost a whole refresh (from the source code of niri, not measured).
-
-        Note on VRR:
-        If both your monitor and compositor support VRR, you should enable it, and then set this option to 1 and forget about it.
-        That's because the types of frame delays/drops that the values >1 intend to fix hardly happen with VRR on.
-    """
-    default = "1"  # not unset: older versions of osu-framework then draw as many as the frame limiter allows
-    limits = (1, 8)
-    usual = ("1", "2", "3", "4", "5", "6", "7", "8")
-    needs = (PATCHED_OSU, WAYLAND, PACING)
-    old_values = {"unset": "", "default": ""}
-
-    def fact(self, value, picks):
-        return "recommended" if value == "1" else f"up to {value}× the monitor's Hz"
-
-    def describe(self, value, picks):
-        return "" if value == "1" else "Only useful if frames drop."
-
-
 class Fresh(Switch):
     id, page, title, row = "fresh", "input", "Fresh input", "  Fresh input"
     what, file, env = "fresh input", "pacing-fresh-input", "OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE"
@@ -1052,7 +1013,6 @@ def summary(page, picks):
         if not picks.applies("pacing"):
             parts.append(Part("no JIT VSync"))
         add("pacing", text="no JIT VSync" if picks["pacing"] == "0" else "JIT VSync")
-        add("slots", "1", f"{picks['slots']} frames per refresh")
         add("fresh", "1", "no fresh input")
         add("deadline", "1", "no compositor deadline")
         add("latecursor", "0", "late cursor")

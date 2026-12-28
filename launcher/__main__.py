@@ -17,7 +17,6 @@ These variables fix their setting:
   OSU_FRAMEWORK_KEY_DELAY=0..20    (in ms, e.g. 0.5; 0 registers keys at once)
   OSU_FRAMEWORK_LATE_CURSOR=1|0    (1: draws the cursor at the newest mouse position)
   OSU_FRAMEWORK_FRAME_PACING=1|0
-  OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS=1..8
   OSU_FRAMEWORK_FRAME_PACING_DEADLINE=1|0
   __GL_4718a5=0|1                  (0: NVIDIA's driver keeps no statistics, which is the NVIDIA stutter fix)
   OSU_FRAMEWORK_FRAME_LOG=FILE     (lazer writes the times of its frames to it)

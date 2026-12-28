@@ -36,7 +36,6 @@ At 1000 fps, a fresh frame is always ready too, if the compositor draws late, bu
 **JIT VSync hardly needs a compositor that draws late:** at 60 Hz, a frame took 2.8 ms with one, and 3.0 ms with an early one (both in the patched niri).
 Until lazer sends its only frame, the compositor has nothing to draw, so it draws that one at once.
 Only the first seconds of a map were slower.
-This only works with "Frames per refresh" at 1 in the launcher, the default (from the source code, not measured).
 
 ## Why more fps is not enough
 
