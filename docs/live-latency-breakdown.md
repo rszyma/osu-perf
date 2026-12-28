@@ -19,6 +19,41 @@ You need [Nix with flakes](launcher.md#1-install-nix).
 Play a map, then go back to the terminal.
 How much you see [depends on your lazer and your desktop](#what-it-shows-on-your-setup).
 
+## How to read the chart
+
+Each column is a "candle", like in a stock chart, and combines all frames of some seconds:
+
+- **The thick part** has the middle half of the frames, so this is how the game feels most of the time.
+- **The thin lines** above and below it reach to the slowest and the fastest frame.
+
+Lower is faster, and shorter is smoother.
+The ideal is a flat row of short, thick bars with hardly any thin lines:
+
+```text
+  good                a few slow frames     uneven all the time   something changed
+
+                          │                   │ ╷ │ │ ╷                     ╷╷╷╷╷
+                          │     │             ┃ ┃ │ ┃ ┃                     ┃┃┃┃┃
+                          │     │             ┃ ┃ ┃ ┃ ┃                     ╹╹╹╹╹
+  ╷╷╷╷╷╷╷╷╷╷╷╷        ╷╷╷╷│╷╷╷╷╷│╷╷           ┃ ┃ ┃ ┃ ┃               ╷╷╷╷╷
+  ┃┃┃┃┃┃┃┃┃┃┃┃        ┃┃┃┃┃┃┃┃┃┃┃┃┃           ╹ ╹ ╹ ╹ ╹               ┃┃┃┃┃
+```
+
+| What you see | What it means | What to do |
+|---|---|---|
+| short bars, all at the same height | every frame is about equally fast | nothing |
+| a long thin line here and there | a few slow frames, often at the start of a map | nothing, if "stutter" has no number there |
+| long thin lines in most columns | something disturbs the game again and again | close other programs, press `d` |
+| tall thick bars | the latency changes all the time, so movement feels uneven | press `d`, and try [JIT VSync](low-frame-rate.md) |
+| the bars move up and stay there | something changed: clocks, heat, or how the compositor shows the game | look at the row "scanout", press `d` |
+| `▲` | a frame was too slow for the chart | press `n` |
+
+Most of these have a fix, such as [clocks that stay up](fixes.md) or a [compositor that draws late](patched-niri.md).
+A single heavy frame or a rare memory cleanup mostly does not.
+
+A thin line alone is not a stutter: only a number in the row "stutter" is a frame that came late.
+Columns with more time also have longer lines, as one slow frame of thousands is enough, so press `+` before you compare.
+
 ## From a stutter to its cause
 
 The pictures are from an older version, so some rows have other names now.
@@ -66,7 +101,7 @@ The row "cause" has the first letter of each:
 
 | Row | What it shows | Good |
 |---|---|---|
-| Latency | from an input to the screen on average: the wait for the next game update that is shown, then lazer and the compositor | low and short lines |
+| Latency | from an input to the screen on average: the wait for the next game update that is shown, then lazer and the compositor | [short bars, low and flat](#how-to-read-the-chart) |
 | stutter | how many refreshes the longest frame stayed | no number |
 | scanout (only in the patched niri) | `━` direct, `▪` direct with [tearing](patched-niri.md#tearing), `■` drawn again by the compositor | `━` or `▪` |
 | audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |
@@ -104,7 +139,7 @@ With the late cursor, the cursor in a map is 0.2 to 0.3 ms newer than these numb
 | `s` and `S` | next or previous key press with a hit sound |
 | `Tab` | all steps of the picture and the sound |
 | `d` | the doctor |
-| `?` | all keys |
+| `?` | all keys, and how to read the chart |
 
 <a id="the-sound"></a>
 ## What it shows on your setup

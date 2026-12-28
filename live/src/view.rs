@@ -3557,12 +3557,43 @@ fn help() -> Vec<Line> {
             "d",
             "check the settings of the system and of lazer, as osu-perf doctor does",
         ),
-        ("?", "these keys"),
+        ("?", "this page: the keys, and how to read the chart"),
         ("Ctrl+Q", "quit"),
     ];
     let mut lines = vec![Line::styled("  Keys", BOLD)];
     for (key, text) in keys {
         lines.push(Line::plain(format!("  {key:<8}{text}")));
+    }
+    lines.push(Line::new());
+    lines.push(Line::styled("  The chart", BOLD));
+    for (sign, text) in [
+        (
+            "┃",
+            "the middle half of the frames: how the game feels most of the time",
+        ),
+        ("│", "from the fastest to the slowest frame"),
+        (
+            "",
+            "Good: short thick bars at the same height, with hardly any thin lines.",
+        ),
+        (
+            "",
+            "Long thin lines in most columns: something disturbs the game again and again.",
+        ),
+        (
+            "",
+            "Tall thick bars: the latency changes all the time, which feels uneven.",
+        ),
+        (
+            "",
+            "Bars which move up and stay there: clocks, heat or the compositor changed.",
+        ),
+        (
+            "",
+            "Most of these have a fix: press d. Only a number in the row stutter is a late frame.",
+        ),
+    ] {
+        lines.push(Line::plain(format!("  {sign:<8}{text}")));
     }
     lines.push(Line::new());
     lines.push(Line::plain(
