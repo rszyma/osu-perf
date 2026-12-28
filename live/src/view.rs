@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, KeyPress, LateReason, NIRI,
-    PressTimes, RENDERS, STEPS, Second, Session, SoundLevels, Summary, UPDATES, WAITS_FOR_NIRI,
-    WAITS_FOR_SCREEN, WAITS_FOR_UPDATE, Why, at_least,
+    PressTimes, RENDERS, STEPS, Second, Session, SoundLevels, Summary, TO_NIRI, UPDATES,
+    WAITS_FOR_NIRI, WAITS_FOR_SCREEN, WAITS_FOR_UPDATE, Why, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -32,13 +32,14 @@ const STEP_NAMES: [&str; STEPS] = [
     "update waits to draw",
     "CPU prepares",
     "GPU draws",
+    "on the way to niri",
     "frame waits for niri",
     "renders",
     "waits for monitor",
 ];
 /// All steps after the GPU, if no niri tells them apart.
 const AFTER_GPU: &str = "waits until shown";
-const IS_WORK: [bool; STEPS] = [false, true, false, true, true, false, true, false];
+const IS_WORK: [bool; STEPS] = [false, true, false, true, true, false, false, true, false];
 
 const CPU_TIP: &str =
     "echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor";
@@ -1661,6 +1662,13 @@ impl View<'_> {
                 };
                 (text, None)
             }
+            Cause::Handover => {
+                let usual = normal[TO_NIRI];
+                let text = format!(
+                    "finished, but niri got it up to {slowest:.2} ms later, usually {usual:.2}"
+                );
+                (text, None)
+            }
             Cause::Display => {
                 let frames = plural(summary.count, "frame");
                 let text = match self.session.without_niri {
@@ -1860,12 +1868,12 @@ impl View<'_> {
         let mut rows = Vec::new();
         if full {
             rows.push(("", "input to monitor", total, &spread.total, None));
-            rows.push(("├─ ", "lazer", sum(0..NIRI), &spread.osu, None));
+            rows.push(("├─ ", "lazer", sum(0..TO_NIRI), &spread.osu, None));
         } else {
             rows.push(("", "ready to monitor", total, &spread.niri, None));
         }
         for i in first..STEPS {
-            if session.without_niri.is_some() && i >= NIRI {
+            if session.without_niri.is_some() && i >= TO_NIRI {
                 if i == WAITS_FOR_SCREEN {
                     rows.push(("└─ ", AFTER_GPU, typical[i], &spread.steps[i], Some(i)));
                 }
@@ -1880,8 +1888,9 @@ impl View<'_> {
                     None,
                 ));
             }
-            let last = i == STEPS - 1 || i == NIRI - 1;
-            let prefix = match (full, i < NIRI, last) {
+            let last = i == STEPS - 1 || i == TO_NIRI - 1;
+            let prefix = match (full, i < TO_NIRI, last) {
+                _ if i == TO_NIRI => "├─ ",
                 (false, _, false) => "├─ ",
                 (false, _, true) => "└─ ",
                 (true, true, false) => "│  ├─ ",
@@ -2007,11 +2016,11 @@ impl View<'_> {
         let mut column = 0;
         let without_niri = session.without_niri.is_some();
         for i in first..STEPS {
-            if without_niri && (i == WAITS_FOR_NIRI || i == RENDERS) {
+            if without_niri && (TO_NIRI..WAITS_FOR_SCREEN).contains(&i) {
                 continue;
             }
             if full && (i == WAITS_FOR_UPDATE || i == NIRI) {
-                let end = if i == NIRI { STEPS } else { NIRI };
+                let end = if i == NIRI { STEPS } else { TO_NIRI };
                 let (prefix, name) = if i == WAITS_FOR_UPDATE {
                     ("├─ ", "lazer")
                 } else {
@@ -2022,9 +2031,10 @@ impl View<'_> {
                 let this = (known || i == NIRI).then_some(this);
                 lines.push(self.step_line(prefix, name, typical, this));
             }
-            let last = i == STEPS - 1 || i == NIRI - 1;
+            let last = i == STEPS - 1 || i == TO_NIRI - 1;
             let branch = if last { "└─ " } else { "├─ " };
-            let prefix = match (full, i < NIRI) {
+            let prefix = match (full, i < TO_NIRI) {
+                _ if i == TO_NIRI => "├─ ".to_owned(),
                 (false, _) => branch.to_owned(),
                 (true, true) => format!("│  {branch}"),
                 (true, false) => format!("   {branch}"),
@@ -2173,6 +2183,10 @@ impl View<'_> {
                 }
                 None => self.cpu_suspect(clocks).map(|s| format!("probably {s}")),
             };
+        }
+        if slow(TO_NIRI) {
+            notes[TO_NIRI] =
+                Some("the GPU was done, but niri did not have the frame yet".to_owned());
         }
         let waited = steps[WAITS_FOR_NIRI];
         if frame.lost > 0 && waited < refresh && waited > refresh * 0.5 && slow(WAITS_FOR_NIRI) {

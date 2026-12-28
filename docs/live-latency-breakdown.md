@@ -55,6 +55,7 @@ The row "cause" has the first letter of each:
 | **M**emory cleanup | .NET paused the game | rare in the patched lazer |
 | **B**locked | a thread of the game slept | no known fix |
 | **F**reeze | no new frame for several refreshes | no known fix |
+| **H**anded over late | the GPU was done, but the compositor got the frame late | no known fix |
 | **J**ust too late | finished, but missed the refresh | see the reason next to it |
 | **N**iri too slow | the compositor was late | `d`: clocks |
 | **D**isplay late | shown too late | [trace it](stutter.md#live-view-and-traces) |
@@ -79,6 +80,9 @@ At 180 Hz, that is 0 to 5.6 ms later, and 2.8 ms on average, calculated for a mo
 Only [tearing](patched-niri.md#tearing) or a faster monitor makes it shorter, or more fps if lazer makes fewer frames than the monitor can show.
 Your hits and their sound do not wait for it.
 With tearing, the patched lazer also starts a frame at once for a key press, so keys hardly wait.
+
+"On the way to niri" starts when the GPU has finished the frame, and ends when the compositor has it.
+The graphics driver, the connection or the compositor can take this time, and the live view cannot tell which.
 
 "Input to monitor" ends when the monitor starts to show the frame.
 The monitor draws from top to bottom, also with tearing, so half a refresh more passes on average, 2.8 ms at 180 Hz.

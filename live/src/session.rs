@@ -11,18 +11,21 @@ use crate::input::{
 use crate::view::{plural, thousands};
 
 /// The steps from an input to the screen.
-pub const STEPS: usize = 8;
+pub const STEPS: usize = 9;
 /// How long an input waits on average for the next update which gets to the screen. Without it,
 /// tearing would look slower than one frame per refresh, as the many frames make the GPU busy.
 pub const WAITS_FOR_UPDATE: usize = 0;
 pub const UPDATES: usize = 1;
 pub const DRAWS: usize = 3;
 pub const GPU: usize = 4;
+/// From when the GPU was done until niri had the frame. The driver, the connection or niri can take
+/// this time, and the logs do not tell which, so it belongs to none of them.
+pub const TO_NIRI: usize = 5;
 /// The first step of niri.
-pub const NIRI: usize = 5;
-pub const WAITS_FOR_NIRI: usize = 5;
-pub const RENDERS: usize = 6;
-pub const WAITS_FOR_SCREEN: usize = 7;
+pub const NIRI: usize = 6;
+pub const WAITS_FOR_NIRI: usize = 6;
+pub const RENDERS: usize = 7;
+pub const WAITS_FOR_SCREEN: usize = 8;
 
 const SECOND: u64 = 1_000_000;
 /// How many frames to keep with all their steps: about 90 minutes at 180 Hz.
@@ -59,13 +62,15 @@ pub enum Cause {
     Collected,
     /// A thread of the game slept in the middle of its work.
     Blocked,
+    /// The frame was finished, but niri got it late.
+    Handover,
     /// The frame was finished too late for its refresh, so a newer one replaced it.
     Missed,
     Unknown,
 }
 
 impl Cause {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Freeze,
         Self::Gpu,
         Self::Cpu,
@@ -75,6 +80,7 @@ impl Cause {
         Self::Waited,
         Self::Collected,
         Self::Blocked,
+        Self::Handover,
         Self::Missed,
         Self::Unknown,
     ];
@@ -90,6 +96,7 @@ impl Cause {
             Self::Waited => "Waited for CPU",
             Self::Collected => "Memory cleanup",
             Self::Blocked => "Blocked",
+            Self::Handover => "Handed over late",
             Self::Missed => "Just too late",
             Self::Unknown => "Unknown",
         }
@@ -270,11 +277,13 @@ impl Frame {
                 us(osu.gpu).unwrap_or(*ready),
             ])
         });
-        let first = known.unwrap_or([*ready; NIRI]);
+        let first = known.unwrap_or([*ready; TO_NIRI]);
 
         let mut starts = [0; STEPS];
         let mut last = 0;
-        let times = first.into_iter().chain([niri.started_us, niri.queued_us]);
+        let times = first
+            .into_iter()
+            .chain([*ready, niri.started_us, niri.queued_us]);
         for (start, time) in starts[UPDATES..].iter_mut().zip(times) {
             // niri plans the start of a redraw before it knows how late a frame comes.
             last = time.max(last).min(niri.shown_us);
@@ -474,7 +483,7 @@ impl Spread {
         self.left.add(frame.left);
         self.niri.add(frame.starts[NIRI]);
         if frame.full {
-            self.osu.add(frame.starts[0] - frame.starts[NIRI]);
+            self.osu.add(frame.starts[0] - frame.starts[TO_NIRI]);
             self.total.add(frame.starts[0]);
         }
     }
@@ -580,6 +589,7 @@ impl Summary {
             Cause::Gpu => steps[GPU],
             Cause::Cpu => steps[UPDATES].max(steps[DRAWS]),
             Cause::Niri => steps[RENDERS],
+            Cause::Handover => steps[TO_NIRI],
             Cause::Waited | Cause::Collected | Cause::Blocked => {
                 frame.held.map_or(0., |held| held.ms)
             }
@@ -2287,6 +2297,10 @@ impl Session {
         let cpu = steps[UPDATES].max(steps[DRAWS]);
         let cpu_extra = (steps[UPDATES] - normal[UPDATES]).max(steps[DRAWS] - normal[DRAWS]);
         let gpu_extra = steps[GPU] - normal[GPU];
+        let handover_extra = steps[TO_NIRI] - normal[TO_NIRI];
+        if handover_extra > (refresh * 0.1).max(cpu_extra).max(gpu_extra) {
+            return Cause::Handover;
+        }
         if cpu.max(steps[GPU]) > refresh * 0.9 {
             return if steps[GPU] >= cpu {
                 Cause::Gpu
@@ -2398,6 +2412,7 @@ mod tests {
                 (Story::SlowGpu, Cause::Gpu),
                 (Story::SlowCpu, Cause::Cpu),
                 (Story::Niri, Cause::Niri),
+                (Story::Handover, Cause::Handover),
                 (Story::Display, Cause::Display),
                 (Story::Missed, Cause::Missed),
                 (Story::Waited, Cause::Waited),
@@ -2418,6 +2433,29 @@ mod tests {
                 assert!(session.full());
             }
         }
+    }
+
+    #[test]
+    fn does_not_blame_niri_for_a_frame_which_it_did_not_have() {
+        let mut seconds = vec![Story::Good; 12];
+        seconds[6] = Story::Handover;
+        let session = play(&Simulation::default().run(&seconds));
+        let late = session.frames.iter().find(|frame| frame.lost > 0).unwrap();
+        let steps = late.steps();
+        assert!((steps[TO_NIRI] - 1.6).abs() < 0.01, "{steps:?}");
+        let text = panel(&session);
+        assert!(text.contains("Handed over late"), "{text}");
+        assert!(!text.contains("Niri too slow"), "{text}");
+        let row = |name: &str| text.find(name).unwrap_or_else(|| panic!("{name}:\n{text}"));
+        // Below neither lazer nor niri.
+        assert!(
+            row("│  └─ GPU draws") < row("├─ on the way to niri"),
+            "{text}"
+        );
+        assert!(
+            row("├─ on the way to niri") < row("└─ niri (desktop)"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2968,7 +3006,7 @@ mod tests {
             let simulated = play(&Simulation::default().run(&story("smooth")));
             let mut frame = *simulated.frames.back().unwrap();
             frame.shown = update + 3000;
-            frame.starts = [3000, 3000, 2900, 2800, 2600, 1000, 900, 800];
+            frame.starts = [3000, 3000, 2900, 2800, 2600, 1000, 1000, 900, 800];
             (frame.full, frame.gap) = (full, gap);
             frame.set_wait(before);
             frame

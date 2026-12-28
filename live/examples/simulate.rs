@@ -31,6 +31,8 @@ pub enum Second {
     Blocked,
     /// One frame misses its refresh by a bit, because the draw thread waited for a CPU before it.
     LateStart,
+    /// niri got a finished frame late.
+    Handover,
 }
 
 pub struct Simulation {
@@ -178,7 +180,12 @@ impl Simulation {
                 };
                 commits += 1;
                 let (mut start, mut queued, mut shown) = (start, queued, vblank);
-                while ready > start {
+                // When niri had it.
+                let had = match second {
+                    Second::Handover if in_second == 90 => ready + 1600,
+                    _ => ready,
+                };
+                while had > start {
                     start += refresh;
                     queued += refresh;
                     shown += refresh;
@@ -197,7 +204,7 @@ impl Simulation {
                     in_second += (shown - vblank) / refresh;
                     vblank = shown;
                 }
-                frame(&mut niri, &mut number, 1, Some(ready), start, queued, shown);
+                frame(&mut niri, &mut number, 1, Some(had), start, queued, shown);
                 if unfocused {
                     continue;
                 }
