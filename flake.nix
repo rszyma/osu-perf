@@ -16,12 +16,8 @@
     lazer-tracking.inputs.nixpkgs.follows = "nixpkgs";
 
     # Composites late, and reports its deadline and the times of its frames.
-    niri.url = "github:rszyma/niri?ref=max-render-time+adaptive";
+    niri.url = "github:rszyma/niri?ref=low-latency";
     niri.inputs.nixpkgs.follows = "nixpkgs";
-
-    # The same with screen tearing. Only local clones have it and its Smithay so far.
-    niri-tearing.url = "git+file:///home/n/l/niri?ref=tearing";
-    niri-tearing.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -98,18 +94,6 @@
             inherit (inputs.niri.packages.${system}) niri;
             inherit (self.packages.${system}) osu-perf;
             flake = "path:${self}";
-          };
-
-          # The same, but fullscreen windows tear. Builds only where the local clones are.
-          tty-tearing = pkgs.callPackage ./nix/compositor.nix {
-            niri = pkgs.callPackage ./nix/niri-local-smithay.nix {
-              inherit (inputs.niri-tearing.packages.${system}) niri;
-              lockFile = "${inputs.niri-tearing}/Cargo.lock";
-              smithay = "file:///home/n/l/smithay";
-            };
-            inherit (self.packages.${system}) osu-perf;
-            flake = "path:${self}";
-            tearing = true;
           };
 
           # osu!lazer built from the osu and osu-framework branches with the latency patches.

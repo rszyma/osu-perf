@@ -264,7 +264,8 @@ def no_gray_values(group):
     m = Launcher(picks={"soundcard": "Fake 0", "period": "64", "mesa-fix": "on", "click-delay": "0"})
     m.go(group)
     m.press("enter")
-    for name in [line[2:24] for line in m.screen.display if "│" in line]:
+    # Tearing needs frame pacing off, so it is gray here.
+    for name in [line[2:24] for line in m.screen.display if "│" in line and "│ Tearing " not in line]:
         m.go(name)
         seen = []
         while (line := m.line()) not in seen:
@@ -774,6 +775,27 @@ def a_card_can_be_plugged_in_later():
     m.wait(lambda: "OSU RAN" in m.text())
 
 
+def tearing_loads_the_other_niri_config():
+    class Niri(Launcher):
+        def start(self):
+            self.script("niri", f'echo "$@" >>{self.home}/niri.log')
+            super().start()
+
+    m = Launcher(osu="path")
+    m.open("Graphics", "Tearing")
+    assert "—" in m.line() and "only in the patched compositor" in m.text().lower(), m.text()
+    env = {"OSU_PERF_NIRI_KDL": "/normal.kdl", "OSU_PERF_NIRI_TEARING_KDL": "/tearing.kdl"}
+    for value, config in (("0", "normal"), ("1", "tearing")):
+        m = Niri(osu="path", env=env, picks={"tearing": value})
+        m.launch()
+        m.wait(lambda: "OSU RAN" in m.text())
+        with open(m.home + "/niri.log") as f:
+            assert f.read() == f"msg action load-config-file --path /{config}.kdl\n"
+    m = Niri(env=env, picks={"tearing": "1"})
+    m.open("Graphics", "Tearing")
+    assert "only with frame pacing off" in m.text().lower(), m.text()
+
+
 def usb_1_speed_warns():
     for speed, warns in (("12", True), ("480", False), (None, False)):
 
@@ -1130,7 +1152,7 @@ TESTS = [
     sources, local_clones_need_git, deadline_of_the_compositor, each_osu_tells_what_is_left_to_build, undo, key_delay_warns, late_cursor,
     list_of_an_unused_setting_closes,
     only_the_picked_osu_is_explained, system_osu_is_missing,
-    left_and_right, esc_goes_back_to_launch, sound_needs_a_device, sound_with_a_device, a_card_can_be_plugged_in_later, usb_1_speed_warns, a_card_which_reads_ahead_warns, the_last_play_crackled, period_of_a_picked_card, a_picked_period_keeps_its_buffer, sample_rate_of_the_card,
+    left_and_right, esc_goes_back_to_launch, sound_needs_a_device, sound_with_a_device, a_card_can_be_plugged_in_later, tearing_loads_the_other_niri_config, usb_1_speed_warns, a_card_which_reads_ahead_warns, the_last_play_crackled, period_of_a_picked_card, a_picked_period_keeps_its_buffer, sample_rate_of_the_card,
     profiles, notes_of_the_profiles, notes_leave_out_what_all_profiles_have,
     rename_a_profile, what_is_left_to_build, what_the_live_view_has_to_download, the_card_is_held_while_osu_runs,
     the_card_is_taken_after_the_live_view_is_built, the_card_profile_needs_the_tools_of_pipewire,

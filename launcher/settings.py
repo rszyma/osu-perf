@@ -42,6 +42,13 @@ PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
 PACING = Need("only with frame pacing on", lambda picks: picks["pacing"] != "0")
+# With it, lazer makes one frame per refresh, just before the refresh.
+NO_PACING = Need(
+    "only with frame pacing off", lambda picks: not picks.applies("pacing") or picks["pacing"] == "0"
+)
+OUR_NIRI = Need(
+    "only in the patched compositor (#tty)", lambda picks: bool(os.environ.get("OSU_PERF_NIRI_TEARING_KDL"))
+)
 DEVICE = Need("only with an ALSA device picked", lambda picks: picks["device"] != "skip")
 PROFILE_TOOLS = Need("needs pw-dump and wpctl on your system", lambda picks: system.has_profile_tools())
 # The variables also work without a device: alsaforce uses them for the one which lazer opens.
@@ -358,6 +365,22 @@ class Video(Setting):
 
     def label(self, value, picks):
         return {"wayland": "Wayland", "x11": "X11"}[value]
+
+
+class Tearing(Switch):
+    id, page, title, what = "tearing", "graphics", "Tearing", "tearing"
+    file, env = "tearing", "OSU_PERF_LAUNCHER_TEARING"
+    about = "shows each new frame at once, with visible lines where two frames meet"
+    help = """
+        The compositor swaps to a new frame while the display still draws the old one, instead of waiting for the next refresh.
+        On average, that was 1.3 ms faster than frame pacing at 180 Hz, and 6.7 ms at 60 Hz (partly calculated).
+
+        In lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more: with fewer frames, there is little to gain.
+        Only fullscreen windows tear, and only while nothing is above them, such as a notification.
+        In your own niri config, the window rule `allow-tearing true` does the same.
+    """
+    default = "0"
+    needs = (OUR_NIRI, NO_PACING)
 
 
 class Mesa(Setting):
@@ -985,6 +1008,7 @@ def summary(page, picks):
         add("fw_src", "locked", f"Framework: {label('fw_src')}")
     elif page == "graphics":
         add("video")
+        add("tearing", "0", "tearing")
         add("mesa", "off", "patched Mesa")
         if picks.applies("mesa") and picks["mesa"] == "off":
             parts.append(Part("system Mesa"))

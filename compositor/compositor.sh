@@ -100,6 +100,8 @@ OSU_PERF_PROBLEM="$(mktemp)"
 exit_code="$(mktemp)"
 trap 'rm -f "$OSU_PERF_PROBLEM" "$exit_code"' EXIT
 export OSU_PERF_PROBLEM
+# The launcher loads one of them when lazer starts.
+export OSU_PERF_NIRI_KDL="$NIRI_KDL" OSU_PERF_NIRI_TEARING_KDL="$NIRI_TEARING_KDL"
 # niri's Mod key is Alt in a window.
 if [ "$window" = 1 ]; then export MOD=Alt; else export MOD=Super; fi
 

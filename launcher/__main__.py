@@ -21,10 +21,12 @@ These variables fix their setting:
   OSU_FRAMEWORK_FRAME_PACING_DEADLINE=1|0
   OSU_FRAMEWORK_FRAME_LOG=FILE     (lazer writes the times of its frames to it)
   OSU_PERF_LAUNCHER_GAMEMODE=1|0   (1: start lazer with gamemoderun)
+  OSU_PERF_LAUNCHER_TEARING=1|0    (1: let the compositor of #tty show frames at once)
   OSU_PERF_LAUNCHER_PREFIX=COMMAND (e.g. mangohud; lazer's command goes after it)
 The flake output "tty" sets these:
   OSU_PERF_LAUNCHER_DEFAULT_OSU=path|release|source (until one is remembered)
   OSU_PERF_LAUNCHER_KEYS=TEXT      (the keys of the compositor, shown below the menu)
+  OSU_PERF_NIRI_KDL=FILE, OSU_PERF_NIRI_TEARING_KDL=FILE (its config without and with tearing)
 
 Without a terminal, the remembered picks are used: lazer gets built with them (the log goes to the state directory),
 and the audio device must be remembered (or set) and plugged in."""
@@ -160,6 +162,21 @@ def tell_settings(env):
         info(f"lazer writes its frame log to {tilde(env['OSU_FRAMEWORK_FRAME_LOG'])}")
 
 
+def set_tearing(picks):
+    """Makes the niri of the flake output "tty" tear, or stop it."""
+    tears = picks.applies("tearing") and picks["tearing"] == "1"
+    config = os.environ.get("OSU_PERF_NIRI_TEARING_KDL" if tears else "OSU_PERF_NIRI_KDL")
+    if not config:
+        return
+    command = ["niri", "msg", "action", "load-config-file", "--path", config]
+    try:
+        done = subprocess.run(command, stdout=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        done = False
+    if tears:
+        info("fullscreen windows tear" if done else "could not turn tearing on")
+
+
 def osu_command(picks, osu, args):
     command = [ALSAFORCE, "--", osu, *args]
     if picks.applies("gamemode") and picks["gamemode"] == "1":
@@ -252,6 +269,7 @@ def launch(profile, args, terminal, card):
     env = osu_environment(picks, built, live_view)
     prepare_sound(picks, env, card)
     tell_settings(env)
+    set_tearing(picks)
     return run_osu(osu_command(picks, built.osu, args), env, card, live_view)
 
 

@@ -18,20 +18,19 @@
   osu-perf,
   # The flake with the Mesa for systems without /run/opengl-driver.
   flake,
-  tearing ? false, # needs a niri with the window rule allow-tearing
 }:
 let
   config = builtins.readFile ../compositor/niri.kdl;
   include = "include optional=true";
-  # Before the config of the user, so that it can still turn it off.
-  tearingConfig =
+  # The launcher switches to it for "Tearing". Before the config of the user, so that it can still turn it off.
+  tearingKdl = writeText "niri-tearing.kdl" (
     lib.replaceStrings
       [ include ]
       [
         "window-rule {\n    allow-tearing true\n}\n\n${include}"
       ]
-      config;
-  niriKdl = if tearing then writeText "niri-tearing.kdl" tearingConfig else ../compositor/niri.kdl;
+      config
+  );
   session = writeShellApplication {
     name = "osu-perf-session";
     runtimeInputs = [
@@ -63,7 +62,8 @@ writeShellApplication {
   text = ''
     GLIBC=${glibc.version}
     GCC=${stdenv.cc.cc.version}
-    NIRI_KDL=${niriKdl}
+    NIRI_KDL=${../compositor/niri.kdl}
+    NIRI_TEARING_KDL=${tearingKdl}
     SELF_FLAKE=${lib.escapeShellArg flake}
     SESSION=${lib.getExe session}
   ''

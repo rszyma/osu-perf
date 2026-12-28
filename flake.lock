@@ -47,39 +47,18 @@
         ]
       },
       "locked": {
-        "lastModified": 1798281403,
-        "narHash": "sha256-u5qxgNUb/SGhSFs9Cvm7aqWr7+jYjsHk851jEnZwhAE=",
-        "owner": "rszyma",
-        "repo": "niri",
-        "rev": "ec401b7d1b01e08ac6d0138b4a4c17e84f91be7c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "rszyma",
-        "ref": "max-render-time+adaptive",
-        "repo": "niri",
-        "type": "github"
-      }
-    },
-    "niri-tearing": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
         "lastModified": 1798389313,
         "narHash": "sha256-+2vBaMheHiSLd1yNoPa5UpQ3ecTcKl7iiVvfcEFt3kg=",
-        "ref": "tearing",
+        "owner": "rszyma",
+        "repo": "niri",
         "rev": "075e77b88f5403e4b2b2f16946cb5058466067c8",
-        "revCount": 3161,
-        "type": "git",
-        "url": "file:///home/n/l/niri"
+        "type": "github"
       },
       "original": {
-        "ref": "tearing",
-        "type": "git",
-        "url": "file:///home/n/l/niri"
+        "owner": "rszyma",
+        "ref": "low-latency",
+        "repo": "niri",
+        "type": "github"
       }
     },
     "nixpkgs": {
@@ -153,7 +132,6 @@
         "alsaforce": "alsaforce",
         "lazer-tracking": "lazer-tracking",
         "niri": "niri",
-        "niri-tearing": "niri-tearing",
         "nixpkgs": "nixpkgs",
         "nixpkgs-mesa-pin": "nixpkgs-mesa-pin",
         "osu-framework-with-patches": "osu-framework-with-patches",
