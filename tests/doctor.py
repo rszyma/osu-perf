@@ -8,8 +8,10 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -312,6 +314,36 @@ class DoctorTest(unittest.TestCase):
         # With both, it is about lazer.
         both = self.results({**OSU, **process(900, "osu!.exe")})
         self.assertEqual(both["osu Audio"]["section"], "lazer (pid 1000)")
+
+    def test_version(self):
+        self.assertNotIn("osu Version", self.results(OSU))
+        build = {f"{PID}/environ": "OSU_PERF_BUILD=osu 1a2b3c4d5e, osu-framework 6f7a8b9c0d\0"}
+        self.check({**OSU, **build}, "osu Version", "ok", "osu 1a2b3c4d5e, osu-framework 6f7a8b9c0d")
+        release = {f"{PID}/exe": ("link", f"/nix/store/{'a' * 32}-osu-lazer-2026.1223.1/bin/osu!")}
+        self.check({**OSU, **release}, "osu Version", "ok", "osu-lazer-2026.1223.1")
+
+    def test_niri_version(self):
+        def version(answer):
+            with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
+                server.bind(f"{directory}/niri")
+                server.listen()
+
+                def serve():
+                    connection = server.accept()[0]
+                    with connection, connection.makefile("rw") as lines:
+                        self.assertEqual(lines.readline(), '"Version"\n')
+                        lines.write(answer)
+
+                thread = threading.Thread(target=serve)
+                thread.start()
+                results = self.results(SYSTEM, {"NIRI_SOCKET": f"{directory}/niri"})
+                thread.join()
+            return results.get("niri version", {}).get("detail")
+
+        self.assertEqual(version('{"Ok":{"Version":"26.04 (1a2b3c4)"}}\n'), "26.04 (1a2b3c4)")
+        for answer in ('{"Err":"no"}\n', "", "x\n"):
+            self.assertIsNone(version(answer))
+        self.assertNotIn("niri version", self.results(SYSTEM, {"NIRI_SOCKET": "/nowhere"}))
 
     def test_variables(self):
         result = self.check(OSU, "osu Variables", "ok", "OSU_FRAMEWORK_MAXIMUM_FPS=450 ALSAFORCE_RATE=48000")

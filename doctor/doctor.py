@@ -863,6 +863,27 @@ def niri_priority(facts):
     )
 
 
+def ask_niri(path, request):
+    """The answer of niri on its socket, or None."""
+    try:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(1)
+            connection.connect(path)
+            connection.sendall(f"{json.dumps(request)}\n".encode())
+            with connection.makefile() as lines:
+                return json.loads(lines.readline())["Ok"][request]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# For the recordings of the live view: their numbers only count for these versions.
+@check("system", "niri version")
+def niri_version(facts):
+    path = os.environ.get("NIRI_SOCKET")
+    version = ask_niri(path, "Version") if path else None
+    return ok(version) if version else None
+
+
 def sdl_driver(environ):
     """The variable which picks SDL's video driver, and the driver."""
     # SDL3 reads SDL_VIDEO_DRIVER, and the SDL2 name SDL_VIDEODRIVER only when the first one is unset.
@@ -976,6 +997,19 @@ def usb_audio(facts):
 
 
 # --- the running game ------------------------------------------------------------
+
+
+@check("osu", "Version")
+def version(facts):
+    if facts.is_stable:
+        return None
+    # Set by nix/osu-lazer-source-patched. Other builds only have the name of their package, if they come from Nix.
+    build = facts.environ.get("OSU_PERF_BUILD")
+    try:
+        build = build or find(r"/nix/store/[0-9a-z]{32}-([^/]+)/", os.readlink(f"{ROOT}/proc/{facts.pid}/exe"))
+    except OSError:
+        pass
+    return ok(build) if build else None
 
 
 @check("osu", "Variables")

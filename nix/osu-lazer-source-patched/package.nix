@@ -41,6 +41,14 @@
 
 let
   dotnet-sdk = dotnetCorePackages.sdk_10_0;
+  commitOf =
+    src:
+    if src ? rev then
+      lib.substring 0 10 src.rev
+    else if src ? dirtyRev then
+      "${lib.substring 0 10 src.dirtyRev} with local changes"
+    else
+      "of an unknown commit";
 in
 buildDotnetModule (finalAttrs: {
   pname = "osu-lazer";
@@ -131,6 +139,7 @@ buildDotnetModule (finalAttrs: {
     # does not cause gen0 collections, each a pause of all threads, within most maps.
     wrapProgram $out/bin/osu! \
       ${lib.optionalString nativeWayland "--set-default SDL_VIDEODRIVER wayland"} \
+      --set OSU_PERF_BUILD "osu ${commitOf osuSrc}, osu-framework ${commitOf osuFrameworkSrc}" \
       --set OSU_EXTERNAL_UPDATE_PROVIDER 1 \
       --set OSU_DISABLE_ERROR_REPORTING 1 \
       --set-default OSU_DISABLE_SCORE_SUBMISSION 1 \
