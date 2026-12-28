@@ -73,6 +73,12 @@ The row "cause" has the first letter of each:
 An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](audio-latency.md#if-it-crackles).
 Gray is outside of maps, where late frames do not count.
 
+The first step of the latency, "input waits", is not work.
+lazer knows about your move almost at once, but the picture on the screen is already made.
+So the move waits in the memory of lazer, as the new position of the cursor, while the thread that draws sleeps until it is time for the next picture: on average half the time between two, 2.8 ms at 180 Hz.
+Only more shown frames make it shorter: a faster monitor, or [tearing](patched-niri.md#tearing).
+Your hits and their sound do not wait for it.
+
 ## The keys
 
 | Key | What it does |

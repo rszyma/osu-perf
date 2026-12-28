@@ -26,7 +26,7 @@ const WIDEST: usize = 120;
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
-    "waits for update",
+    "input waits",
     "updates",
     "waits to draw",
     "CPU prepares",
@@ -1858,6 +1858,10 @@ impl View<'_> {
             };
             scale.bar(&mut line, start(step), typical, slow, cell, style);
             lines.push(line);
+        }
+        if full {
+            let text = "     input waits: in the memory of lazer, until it draws the next frame (on average half the time between two)";
+            lines.push(Line::styled(text, DIM));
         }
         lines
     }
