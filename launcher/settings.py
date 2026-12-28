@@ -40,6 +40,7 @@ def reads_framework_settings(picks):
 SOURCE_BUILD = Need("only for the patched lazer", lambda picks: picks["osu"] == "source")
 PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
+MESA_GPU = Need("not with the monitor on an NVIDIA card", lambda picks: not system.nvidia_shows_desktop())
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
 PACING = Need("only with JIT VSync on", lambda picks: picks["pacing"] != "0")
 OUR_NIRI = Need(
@@ -388,10 +389,11 @@ class Mesa(Setting):
         It comes from a pinned nixpkgs, so it rebuilds rarely, and its version can be older than the system's Mesa. That does no harm:
         it brings its own libraries, and the kernel and the compositor interfaces are stable. To measure a fix, compare it with both fixes off
         (stock Mesa of the same version), not with this row off (the system's Mesa).
+        NVIDIA's own driver does not work with Mesa, so lazer keeps that driver while the monitor is on an NVIDIA card.
     """
     default = "off"
     values = ("off", "on")
-    needs = (WAYLAND,)
+    needs = (WAYLAND, MESA_GPU)
     switches = True
     old_values = {"pinned": "on", "system": "on"}
 
@@ -405,7 +407,7 @@ class MesaTrim(Switch):
         on its first direct scanout, which can make the compositor miss a vblank. With the fix, spare buffers stay until unused for 60 s.
     """
     default = "1"
-    needs = (WAYLAND, PATCHED_MESA)
+    needs = (WAYLAND, MESA_GPU, PATCHED_MESA)
 
 
 class MesaScanout(Switch):
@@ -418,7 +420,7 @@ class MesaScanout(Switch):
         Without it, the compositor can composite each frame of fullscreen lazer on Wayland.
     """
     default = "1"
-    needs = (WAYLAND, PATCHED_MESA)
+    needs = (WAYLAND, MESA_GPU, PATCHED_MESA)
 
 
 # --- sound ----------------------------------------------------------------------

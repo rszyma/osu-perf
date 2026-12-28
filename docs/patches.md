@@ -53,6 +53,7 @@ Two problems in it cost frames or GPU time when lazer runs in fullscreen on an A
 **Try it:** turn on "Patched Mesa" in the launcher, which has both fixes.
 It is off by default, because it takes 5 to 20 minutes to build.
 Only lazer uses it, and your desktop keeps its own driver.
+With the monitor on an NVIDIA card, the launcher does not use it, because Mesa does not work with NVIDIA's own driver.
 
 ## Lazer
 

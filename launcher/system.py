@@ -71,6 +71,18 @@ def pacing_blocker():
     return ""
 
 
+@cache
+def nvidia_shows_desktop():
+    """Whether the monitors are only on cards with NVIDIA's own driver, which Mesa cannot use: lazer would
+    draw on the CPU."""
+    drivers = {
+        os.path.basename(os.path.realpath(f"{os.path.dirname(path)}/device/device/driver"))
+        for path in glob.glob("/sys/class/drm/card*-*/enabled")
+        if read_file(path).strip() == "enabled"
+    }
+    return drivers == {"nvidia"}
+
+
 # --- the compositor -----------------------------------------------------------
 
 

@@ -60,7 +60,7 @@ TAKE = "echo taken; exec sleep 60"
 
 
 class Launcher:
-    def __init__(self, osu="source", rows=50, picks=None, nix="", card=RATES, take=TAKE, env=None, ini=None):
+    def __init__(self, osu="source", rows=50, picks=None, nix="", card=RATES, take=TAKE, env=None, ini=None, gpus=None):
         self.rows, self.nix, self.card, self.env, self.osu = rows, nix, card, env or {}, osu
         self.take = take
         self.home = tempfile.mkdtemp(prefix="osu-perf-test-")
@@ -69,6 +69,16 @@ class Launcher:
         for name, value in (picks or {}).items():
             with open(self.picks + name, "w") as f:
                 f.write(value + "\n")
+        # The driver of each card, and whether its monitor is on.
+        for i, (driver, enabled) in enumerate(gpus or ()):
+            card, output = f"{self.home}/drm/card{i}", f"{self.home}/drm/card{i}-HDMI-A-{i + 1}"
+            os.makedirs(f"{self.home}/drivers/{driver}", exist_ok=True)
+            os.makedirs(card + "/device")
+            os.makedirs(output)
+            os.symlink(f"{self.home}/drivers/{driver}", card + "/device/driver")
+            os.symlink(card, output + "/device")
+            with open(output + "/enabled", "w") as f:
+                f.write(("enabled" if enabled else "disabled") + "\n")
         if ini:
             os.makedirs(self.home + "/.local/share/osu")
             with open(self.home + "/.local/share/osu/framework.ini", "w") as f:
@@ -105,6 +115,7 @@ class Launcher:
                 continue
             with open(f"{source}/{name}") as f:
                 module = f.read().replace("/sys/class/sound/", f"{self.home}/sound/")
+            module = module.replace("/sys/class/drm/", f"{self.home}/drm/")
             with open(f"{code}/{name}", "w") as f:
                 f.write(module.replace("/proc/asound/", f"{self.home}/asound/"))
         text = text.replace(source, code).replace('export PATH="', f'export PATH="{self.home}/bin:', 1)
@@ -991,6 +1002,21 @@ def profiles():
     assert re.search(r"Profile +default$", m.line())
 
 
+def no_patched_mesa_on_nvidia():
+    for gpus, used in (
+        ((("amdgpu", True), ("nvidia", False)), True),
+        ((("amdgpu", False), ("nvidia", True)), False),
+        ((("amdgpu", True), ("nvidia", True)), True),
+        ((("nouveau", True),), True),
+    ):
+        m = Launcher(picks={"mesa-fix": "on"}, gpus=gpus)
+        m.go("Graphics")
+        assert ("patched Mesa" in m.line()) == used, (gpus, m.line())
+        if not used:
+            m.open("Graphics", "Patched Mesa")
+            assert "Not with the monitor on an NVIDIA card" in m.text(), m.text()
+
+
 def notes_of_the_profiles():
     m = Launcher(picks={"mesa-fix": "on"})
     folder = os.path.dirname(os.path.dirname(m.picks))
@@ -1148,7 +1174,7 @@ TESTS = [
     no_gray_values_osu, no_gray_values_graphics, no_gray_values_sound, no_gray_values_input,
     no_gray_values_extras, no_gray_summaries,
     blue_differs_from_a_new_profile, choices_which_ask_have_a_dot, list_of_choices,
-    summary_names_the_mesa_fixes_which_are_off, summary_has_the_buffer_of_the_card, card_profiles_are_named_by_their_outputs,
+    summary_names_the_mesa_fixes_which_are_off, no_patched_mesa_on_nvidia, summary_has_the_buffer_of_the_card, card_profiles_are_named_by_their_outputs,
     settings_of_osu_which_turn_off_the_pacing,
     sources, local_clones_need_git, deadline_of_the_compositor, each_osu_tells_what_is_left_to_build, undo, key_delay_warns, late_cursor,
     list_of_an_unused_setting_closes,
