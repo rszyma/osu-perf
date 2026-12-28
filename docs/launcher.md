@@ -3,7 +3,7 @@
 The launcher starts osu!lazer with sooner hit sounds and less input lag on Linux.
 It works with the official lazer, or builds one with experimental patches, and you do not have to install it.
 
-[Back to the wiki](../README.md)
+[Back to osu-perf-tools](../README.md)
 
 You need Linux on a 64-bit Intel or AMD processor, but no gaming PC and no fast display.
 [NVIDIA and X11 have limits](#systems-that-need-more).
@@ -27,15 +27,10 @@ Nix runs programs without mixing them into your system, on any distro.
 ## 2. Start the launcher
 
 ```console
-nix run github:rszyma/osu-perf#launcher
+nix run github:rszyma/osu-perf-tools#launcher
 ```
 
-After a download, the menu opens in the terminal:
-
-![The menu of the launcher, with the settings and Launch](../images/launcher.png)
-
-The pictures on this page are older: where they say "osu!", your menu says "lazer".
-
+After a download, the menu opens in the terminal.
 Move with the arrow keys, open a row with Enter, and close it with Esc.
 If the download fails, run the command again.
 
@@ -65,26 +60,23 @@ The launcher remembers what you picked, so next time, run the same command and p
 
 Open "Sound" in the menu, and pick your sound card as "ALSA device".
 Hit sounds then come about 16 ms sooner (estimate), with the official lazer too.
-Other programs are silent on that card while you play.
 [Audio latency](audio-latency.md) has the details.
 
 ### The other settings
 
 You can leave them as they are.
-"Frames and input" works only with the patched lazer:
-
-![The settings for frames and input, at their defaults](../images/settings.png)
+"Frames and input" works only with the patched lazer, and "Tearing" in "Graphics" only in the [patched niri](patched-niri.md#try-it-once).
+For your own desktop, [turn tearing on](tearing.md#turn-it-on) there.
 
 ### NVIDIA cards
 
 "NVIDIA stutter fix" in "Graphics" is on by default, and works with each build of lazer.
-It turns off statistics of NVIDIA's driver, which can stop the game for 1.6 ms again and again.
 [What it does, and how to use it for other games](fixes.md#turn-off-the-statistics-of-the-nvidia-driver)
 
 ## 4. Try the patched compositor
 
-The compositor is the program that draws the desktop, and the patched one adds almost no input lag.
-[Start it](patched-niri.md) next to your desktop, or [compare](comparison.md) all the ways to play first.
+The [patched niri](patched-niri.md) is a compositor (the program that draws the desktop) with less latency.
+You can start it next to your desktop, without installing it.
 
 ## Systems that need more
 
@@ -92,7 +84,7 @@ The compositor is the program that draws the desktop, and the patched one adds a
 - **Only an NVIDIA card, and not NixOS:** the system lazer works as usual.
   The other two builds need the [NVIDIA setup of Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md).
   This project has not tested them with it yet.
-- **ARM, such as a Raspberry Pi:** only the [doctor](stutter.md) works.
+- **ARM, such as a Raspberry Pi:** only the [doctor](doctor.md) works.
 
 Outside NixOS, lazer-tracking and the patched lazer are not tested on a real graphics card yet.
 

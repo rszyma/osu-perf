@@ -1500,7 +1500,7 @@ def main(args):
         if not FLAKE:
             fail(
                 f"{args[0]} needs programs which come with Nix (https://nixos.org/download/). With Nix, run:",
-                f"  nix run github:rszyma/osu-perf#doctor -- {' '.join(args)}",
+                f"  nix run github:rszyma/osu-perf-tools#doctor -- {' '.join(args)}",
             )
         if args[0] == "--live":
             live(args[1:])

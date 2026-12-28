@@ -1,11 +1,12 @@
-# Audio latency
+<a id="audio-latency"></a>
+# Late hit sounds: use exclusive ALSA
 
 Hit sounds in osu!lazer on Linux can come up to 20 ms sooner (estimate), and your scores still count.
 
 By default, lazer plays through the sound server of the desktop ([PipeWire](https://pipewire.org/) on most distros), with a buffer of 20 ms.
 That buffer is most of the delay.
 
-[Back to the wiki](../README.md)
+[Back to osu-perf-tools](../README.md)
 
 ## Exclusive ALSA
 
@@ -16,10 +17,6 @@ It is a part of the launcher:
    To keep your scores, do not pick the patched lazer.
 2. Open "Sound" in the menu, and pick your sound card as "ALSA device".
 3. Press "Launch".
-
-![The settings for sound, with the sound card, the period size and the buffer](../images/sound.png)
-
-The picture shows an older default.
 
 While you play, other programs are silent on that card.
 The volume keys of your desktop do not work for it either, so set "Volume" in the same menu.
@@ -51,10 +48,10 @@ One session on battery at 16 x 4 had 12 crackles in 2 minutes, for an unknown re
 
 ## If it crackles
 
-1. Run the [doctor](stutter.md#run-the-doctor), and fix what it warns about.
-2. Play again with the [live view](live-latency-breakdown.md).
+1. Run the [doctor](doctor.md#run-the-doctor), and fix what it warns about.
+2. Play again with the [live view](live-view.md).
    After that, the launcher tells next to "Buffer" what to try.
-3. If you want to know why, [trace the sound card](stutter.md#live-view-and-traces) with `--watch-sound`.
+3. If you want to know why, [trace the sound card](doctor.md#live-view-and-traces) with `--watch-sound`.
 4. If nothing helps, set "Buffer" one step higher.
 
 ## Advanced: without the launcher

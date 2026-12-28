@@ -1,43 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 284" width="760" height="284" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-<title>Time until visible: min, average and max</title>
-<desc>180 Hz: JIT VSync 2.4, 8.3, 13.8 ms, tearing 2.7, 7.0, 10.8 ms. 60 Hz: JIT VSync 2.6, 19.2, 34.9 ms, tearing 2.8, 12.5, 21.7 ms.</desc>
-<rect width="760" height="284" rx="8" fill="#ffffff"/>
-<text x="20.0" y="28.0" fill="#191919" font-size="16" font-weight="600" text-anchor="start">Time until visible: min, average and max</text>
-<text x="20.0" y="47.0" fill="#666666" font-size="12" font-weight="400" text-anchor="start">dot: average, max: without the slowest 0.1 %. Solid: from frames measured at that rate, dashed: calculated</text>
-<line x1="150.0" y1="66.0" x2="150.0" y2="250.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
-<text x="150.0" y="267.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">0</text>
-<line x1="294.0" y1="66.0" x2="294.0" y2="250.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
-<text x="294.0" y="267.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">10</text>
-<line x1="438.0" y1="66.0" x2="438.0" y2="250.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
-<text x="438.0" y="267.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">20</text>
-<line x1="582.0" y1="66.0" x2="582.0" y2="250.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
-<text x="582.0" y="267.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">30</text>
-<line x1="726.0" y1="66.0" x2="726.0" y2="250.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
-<text x="726.0" y="267.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">40 ms</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 194" width="760" height="194" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Time until visible at 180 Hz: min, average and max</title>
+<desc>JIT VSync 2.4, 8.3, 13.8 ms, tearing 2.7, 7.0, 10.8 ms.</desc>
+<rect width="760" height="194" rx="8" fill="#ffffff"/>
+<text x="20.0" y="28.0" fill="#191919" font-size="16" font-weight="600" text-anchor="start">Time until visible at 180 Hz: min, average and max</text>
+<text x="20.0" y="47.0" fill="#666666" font-size="12" font-weight="400" text-anchor="start">dot: average, max: without the slowest 0.1 %. From frames measured at 180 Hz</text>
+<line x1="150.0" y1="66.0" x2="150.0" y2="160.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
+<text x="150.0" y="177.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">0</text>
+<line x1="330.0" y1="66.0" x2="330.0" y2="160.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="330.0" y="177.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">5</text>
+<line x1="510.0" y1="66.0" x2="510.0" y2="160.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="510.0" y="177.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">10</text>
+<line x1="690.0" y1="66.0" x2="690.0" y2="160.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="690.0" y="177.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">15 ms</text>
 <text x="138.0" y="99.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">JIT VSync</text>
-<text x="20.0" y="118.0" fill="#191919" font-size="13" font-weight="400" text-anchor="start">180 Hz</text>
-<line x1="184.6" y1="94.0" x2="348.7" y2="94.0" stroke="#2a78d6" stroke-width="6" stroke-linecap="round"/>
-<circle cx="269.5" cy="94.0" r="8" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<text x="175.6" y="98.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.4</text>
-<text x="358.7" y="98.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">13.8</text>
-<text x="269.5" y="81.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">8.3</text>
-<text x="138.0" y="137.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">Tearing</text>
-<line x1="188.9" y1="132.0" x2="305.5" y2="132.0" stroke="#eb6834" stroke-width="6" stroke-linecap="round"/>
-<circle cx="250.8" cy="132.0" r="8" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
-<text x="179.9" y="136.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.7</text>
-<text x="315.5" y="136.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">10.8</text>
-<text x="250.8" y="119.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">7.0</text>
-<text x="138.0" y="189.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">JIT VSync</text>
-<text x="20.0" y="208.0" fill="#191919" font-size="13" font-weight="400" text-anchor="start">60 Hz</text>
-<line x1="187.4" y1="184.0" x2="652.6" y2="184.0" stroke="#2a78d6" stroke-width="6" stroke-linecap="round"/>
-<circle cx="426.5" cy="184.0" r="8" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<text x="178.4" y="188.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.6</text>
-<text x="662.6" y="188.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">34.9</text>
-<text x="426.5" y="171.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">19.2</text>
-<text x="138.0" y="227.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">Tearing</text>
-<line x1="190.3" x2="462.5" y1="222" y2="222" stroke="#eb6834" stroke-width="6" stroke-dasharray="10 5"/>
-<circle cx="330.0" cy="222.0" r="7" fill="#ffffff" stroke="#eb6834" stroke-width="2"/>
-<text x="181.3" y="226.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.8</text>
-<text x="472.5" y="226.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">21.7</text>
-<text x="330.0" y="209.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">12.5</text>
+<line x1="236.4" y1="94.0" x2="646.8" y2="94.0" stroke="#2a78d6" stroke-width="6" stroke-linecap="round"/>
+<circle cx="448.8" cy="94.0" r="8" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<text x="227.4" y="98.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.4</text>
+<text x="656.8" y="98.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">13.8</text>
+<text x="448.8" y="81.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">8.3</text>
+<text x="138.0" y="141.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">Tearing</text>
+<line x1="247.2" y1="136.0" x2="538.8" y2="136.0" stroke="#eb6834" stroke-width="6" stroke-linecap="round"/>
+<circle cx="402.0" cy="136.0" r="8" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<text x="238.2" y="140.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">2.7</text>
+<text x="548.8" y="140.0" fill="#666666" font-size="11" font-weight="400" text-anchor="start">10.8</text>
+<text x="402.0" y="123.0" fill="#191919" font-size="13" font-weight="600" text-anchor="middle">7.0</text>
 </svg>

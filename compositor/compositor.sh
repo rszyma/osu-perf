@@ -82,7 +82,7 @@ for package in "glibc $GLIBC" "gcc $GCC"; do
   if [ "$(printf '%s\n' "$version" "$driver" | sort -V | tail -n 1)" != "$version" ]; then
     die "the graphics driver of this system needs $name $driver, but this niri was built with $version." \
       "On NixOS, build niri with the nixpkgs of the system:" \
-      "  nix run --override-input nixpkgs nixpkgs github:rszyma/osu-perf#tty"
+      "  nix run --override-input nixpkgs nixpkgs github:rszyma/osu-perf-tools#tty"
   fi
 done
 

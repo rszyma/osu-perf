@@ -1,42 +1,34 @@
 # What each patch does
 
-The biggest causes of latency and stutter in osu!lazer on Linux that [osu-perf](../README.md) has found so far, and the fixes:
+This page lists the patches of [osu-perf-tools](../README.md) for osu!lazer, niri and Mesa, with the problem behind each.
+You can try all of them with the [launcher](launcher.md).
 
 | Issue | Fix | Gain | Works with the official lazer (scores count) |
 |---|---|---|---|
-| The desktop draws too early | [Late compositing](#niri) | 16.6 ms at 60 Hz, about 4 ms at 180 Hz | yes |
+| A frame waits for the refresh | [Tearing](#niri) | 1.3 ms at 180 Hz, compared with JIT VSync | yes |
+| The desktop draws too early | [Late compositing](#niri) | about 4 ms at 180 Hz (16.6 ms measured at 60 Hz) | yes |
 | Hit sounds wait in a large buffer | [Exclusive ALSA](#sound) | up to 20 ms | yes |
 | The graphics driver drops frames | [Patched Mesa](#mesa) | less stutter on AMD | yes |
-| Low latency needs 1000 fps | [Just-in-time VSync](#just-in-time-vsync) | input lag of 1000 fps at one frame per refresh | no |
+| Low latency needs 1000 fps | [Just-in-time VSync](#just-in-time-vsync) | one frame per refresh is enough | no |
 | Memory cleanup freezes the game | [Fewer garbage collections](#fewer-garbage-collections) | about 1 ms on every third hit | no |
 | Other programs hold lazer up | [Short scheduler slice](#short-scheduler-slice) | up to 2 ms under load | no |
 
 The 16.6 ms and the freezes from memory cleanup are measured.
 The other times are calculated or estimates.
-You can try all fixes with the [launcher](launcher.md).
 
 ## Niri
 
-[Niri](https://github.com/niri-wm/niri) is a compositor, the program that draws the desktop.
-With **late compositing**, it draws just before a refresh, and not right after one, so a finished frame of lazer hardly waits.
+The [patched niri](patched-niri.md), a compositor (the program that draws the desktop), has [tearing](tearing.md) and late compositing: it draws just before a refresh, and not right after one.
+On the test desktop PC at 180 Hz, it starts to draw 1.15 to 1.3 ms before the refresh.
 
-At 60 Hz, that [saved 16.6 ms](fixes.md#a-compositor-that-draws-late) for lazer without JIT VSync.
-At 180 Hz, it is about 4 ms, calculated from when niri starts to draw: 1.15 to 1.3 ms before the refresh, measured on the test desktop PC.
-Some other compositors [draw late already](latency.md), so you gain less if you come from one of them.
-
-The patched niri also tells the patched lazer when each frame has to be ready.
-
-- **Try it:** start the launcher in the [patched compositor](patched-niri.md).
-- **Code:** [niri with late compositing and tearing](https://github.com/rszyma/niri/tree/low-latency)
+**Code:** [niri with late compositing and tearing](https://github.com/rszyma/niri/tree/low-latency)
 
 ## Sound
 
-With **exclusive ALSA**, lazer plays directly on the sound card, without a patch, and not through the sound server with its buffer of 20 ms.
+With **exclusive ALSA**, lazer plays directly on the sound card, and not through the sound server with its buffer of 20 ms.
 Hit sounds come up to 20 ms sooner, or about 16 ms with the [default buffer of the launcher](audio-latency.md#the-size-of-the-buffer).
-Other programs cannot use the card while you play.
 
-- **Try it:** pick your sound card in the launcher.
-- **Code:** [alsaforce](https://github.com/rszyma/alsaforce)
+**Code:** [alsaforce](https://github.com/rszyma/alsaforce)
 
 ## Mesa
 
@@ -44,37 +36,28 @@ Other programs cannot use the card while you play.
 Two problems in it cost frames or GPU time when lazer runs in fullscreen on an AMD GPU:
 
 - **Stutter fix:** Mesa frees its spare frame buffers all the time, and each new one can cost a frame.
-  The [patch](../nix/mesa-with-fix/egl-wayland-trim-buffers-by-time.patch) keeps them for longer, so fewer frames get dropped.
-- **Direct scanout fix:** with some integrated GPUs of Ryzen 7000 and 9000, the display cannot read the frames of lazer directly.
-  The compositor then copies each one.
-  This is tested only in niri.
-  The [patch](../nix/mesa-with-fix/radeonsi-no-undisplayable-dcc-for-scanout.patch), together with a [second one](../nix/mesa-with-fix/egl-wayland-surface-feedback-dmabuf-v6.patch) by a Mesa contributor, removes that copy.
+  The [patch](../nix/mesa-with-fix/egl-wayland-trim-buffers-by-time.patch) keeps them for longer.
+- **Direct scanout fix:** with some integrated GPUs of Ryzen 7000 and 9000, the display cannot read the frames of lazer directly, so the compositor copies each one.
+  The [patch](../nix/mesa-with-fix/radeonsi-no-undisplayable-dcc-for-scanout.patch), together with a [second one](../nix/mesa-with-fix/egl-wayland-surface-feedback-dmabuf-v6.patch) by a Mesa contributor, removes that copy (tested only in niri).
 
-**Try it:** turn on "Patched Mesa" in the launcher, which has both fixes.
+"Patched Mesa" in the launcher has both.
 It is off by default, because it takes 5 to 20 minutes to build.
-Only lazer uses it, and your desktop keeps its own driver.
-With the monitor on an NVIDIA card, the launcher does not use it, because Mesa does not work with NVIDIA's own driver.
+It does not work with a monitor on an NVIDIA card, so the launcher does not use it there.
 
 ## Lazer
 
-The launcher builds lazer from source with these patches, without scores and multiplayer.
-
 > [!WARNING]
-> With the patched lazer, you get no pp and cannot submit scores.
+> The patched lazer has no scores, no pp and no multiplayer.
 > I have no plans for it to compete with the official lazer.
 > It exists only so that players can see how much better lazer could work if the osu! devs put a bit more effort into performance.
 > The optimizations were found and written by an LLM, but I directed the work and stayed in the loop.
 
-JIT VSync, fewer garbage collections and the short scheduler slice have the largest effect, and are on by default.
-
 <a id="frame-pacing"></a>
 ### Just-in-time VSync
 
-Lazer draws one frame per refresh, and finishes it just before the compositor needs it.
-So at 180 fps, [or even 45](low-frame-rate.md), the input lag is about the same as at 1000 fps (calculated, not measured side by side).
+[Lazer draws one frame per refresh](low-frame-rate.md), and finishes it just before the compositor needs it.
 The cursor also moves more evenly, because each frame is about equally old.
-
-It has [some limits](low-frame-rate.md#the-limits), and is most exact in the patched niri.
+It is on by default, and pauses while lazer tears.
 
 **Code:** [just-in-time VSync](https://github.com/rszyma/osu-framework/commit/be6e51ada)
 
@@ -137,27 +120,17 @@ The gains are estimates, compared with the official lazer at 1000 updates per se
 While the window is hidden, for example on another workspace, the patched lazer draws [one frame per second](https://github.com/rszyma/osu-framework/commit/d69bce4a7) instead of up to 60.
 That saves CPU and GPU work, and is on by default.
 
-It works in the patched niri, and probably in the normal niri and KDE (from their code, not tried).
-
 ## Will these patches get into lazer and niri?
 
 Not as they are.
 They were written with an LLM, and neither [lazer](https://github.com/ppy/osu/blob/master/CONTRIBUTING.md) nor [niri](https://github.com/niri-wm/niri/blob/main/CONTRIBUTING.md) accepts that.
 But they show what helps, and how much, so somebody could write them by hand.
-Lazer usually also closes work that was only aided by an LLM.
 
-**In lazer,** most of the changes do not depend on JIT VSync, so each could be written on its own.
-JIT VSync itself works only on Linux with Wayland, so lazer will probably not accept it.
-For all platforms, these steps have to come first:
-
-1. Wayland gets a standard way for the compositor to tell its deadline.
-   There are two proposals: [a small one](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/454), and [an older and larger one](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/276).
-2. SDL, the library which lazer uses for windows and input, supports it, and the equivalents on other platforms.
-   There is an open request for [frame pacing](https://github.com/libsdl-org/SDL/issues/10160) in general.
-3. Lazer updates SDL and uses it.
-
-**In niri,** somebody else proposed late compositing too, and the maintainer [wants to wait](https://github.com/niri-wm/niri/pull/4692#issuecomment-6185261317).
-In their opinion, the gain is small in practice, the code is complex, frames could drop, and tearing helps more.
+- **In lazer,** most of the changes do not depend on JIT VSync, so each could be written on its own.
+- **JIT VSync** works only on Linux with Wayland.
+  For all platforms, Wayland first needs a standard way for the compositor to tell its deadline ([a small proposal](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/454), and [an older and larger one](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/276)).
+  Then [SDL](https://github.com/libsdl-org/SDL/issues/10160), the library which lazer uses for windows and input, has to support it.
+- **In niri,** the maintainer [wants to wait](https://github.com/niri-wm/niri/pull/4692#issuecomment-6185261317) with late compositing: the gain is small in practice, the code is complex, frames could drop, and tearing helps more.
 
 ## The code of all patches
 

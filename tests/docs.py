@@ -33,7 +33,7 @@ class Docs(unittest.TestCase):
         }
         for where, count in counts.items():
             self.assertGreater(count, 0)
-            self.expect("docs/stutter.md", f"| {where} | {count} |")
+            self.expect("docs/doctor.md", f"| {where} | {count} |")
 
     def test_default_buffer(self):
         sys.path.insert(0, str(ROOT / "launcher"))

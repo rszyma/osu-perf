@@ -1,39 +1,41 @@
 # Fixes with a measured gain
 
-Each fix here was tried on a real computer, and measured before and after.
+Each fix here was tried on a real computer with osu!lazer, and measured before and after.
 
 | Fix | What was measured | Before | After | Computer |
 |---|---|---|---|---|
+| [Tearing](tearing.md) | time until visible, compared with the best VSync (partly calculated) | 8.3 ms | 7.0 ms | desktop PC at 180 Hz |
 | [A compositor that draws late](#a-compositor-that-draws-late) | a finished frame waits for the screen | 18.3 ms | 1.65 ms | desktop PC at 60 Hz |
 | [Keep the GPU awake](#keep-the-gpu-awake) | from the game update to the screen | 7.3 ms | 5.2 ms | laptop |
 | [Keep the GPU clocks up](#keep-the-gpu-clocks-up) | the GPU draws a frame | 3.2 ms | 1.6 to 1.8 ms | desktop PC, AMD GPU |
 | [Keep the GPU clocks up](#keep-the-gpu-clocks-up) | late frames with JIT VSync | 2,096 of 27,874 | 34 of 36,254 | desktop PC, NVIDIA card |
-| [Turn off the statistics of the NVIDIA driver](#turn-off-the-statistics-of-the-nvidia-driver) | the longest pause of the driver | 1.6 to 1.8 ms, every 1024 batches | under 0.8 ms | desktop PC, NVIDIA card |
+| [Turn off the statistics of the NVIDIA driver](#turn-off-the-statistics-of-the-nvidia-driver) | the longest pause of the driver | 1.6 to 1.8 ms, every 341st frame | no regular pauses | desktop PC, NVIDIA card |
 | [Use the GPU that has the display](#use-the-gpu-that-has-the-display) | how early the compositor has to start | 2.6 to 3 ms | 1.15 to 1.3 ms | desktop PC |
 | [Plug in the charger](#plug-in-the-charger) | from the game update to the screen | 7.58 ms | 6.65 ms | laptop |
 | [Turn off Wi-Fi power saving](#turn-off-wi-fi-power-saving) | crackles | 24 in 7 minutes | 1 in 2 minutes | laptop |
 
-The laptop has a 45 Hz display, and the desktop PC a 180 Hz one ([both in detail](low-frame-rate.md#tested-hardware)).
+The laptop has a 45 Hz display, and the desktop PC a 180 Hz one ([both in detail](measurements.md#tested-hardware)).
 On your computer, the numbers will differ.
-The [doctor](stutter.md) tells you if the AMD clocks, the wrong GPU, the battery or Wi-Fi power saving apply to it, and also finds causes that are not measured yet.
-On NVIDIA cards, it tells you if the statistics of the driver are on, but does not check the clocks.
-The [live view](live-latency-breakdown.md) tells you if the GPU turns itself off.
+The [doctor](doctor.md) tells you which of them apply to it, except the clocks of NVIDIA cards.
+The [live view](live-view.md) tells you if the GPU turns itself off.
 
-[Back to the wiki](../README.md)
+[Back to osu-perf-tools](../README.md)
 
 ## A compositor that draws late
 
+This helps when you play without [tearing](tearing.md).
 The compositor, the program that draws the desktop, can let a finished frame wait for a full refresh.
 The [patched niri](patched-niri.md) draws just before the refresh instead.
 
-This was measured with lazer at about 700 fps, without just-in-time VSync, and only this setting of niri was changed. <!-- 2026-12-27, desktop PC, 60 Hz with VRR, patched lazer with pacing off at 662 and 705 fps, max-render-time 0 and on, menus included, niri ec401b7d, osu-framework d69bce4a77, osu a7930c422a -->
-At 180 Hz, a refresh is shorter, so the gain is smaller: about 4 ms (calculated).
-On GNOME and KDE, it is also smaller (not measured), because they already draw late.
+This was measured with lazer at about 700 fps, and only this setting of niri was changed. <!-- 2026-12-27, desktop PC, 60 Hz with VRR, patched lazer with pacing off at 662 and 705 fps, max-render-time 0 and on, menus included, niri ec401b7d, osu-framework d69bce4a77, osu a7930c422a -->
+The measurement ran at 60 Hz.
+At 180 Hz, the gain is about 4 ms (calculated).
+On GNOME and KDE, it is smaller (not measured), because they already draw late.
 
 ## Keep the GPU awake
 
 The AMD GPU of the laptop turned itself off after each frame, and needed about 1.2 ms longer for the next one.
-The [live view](live-latency-breakdown.md) tells you when your GPU does that, and prints this command with the right `DEVICE`:
+The [live view](live-view.md) tells you when your GPU does that, and prints this command with the right `DEVICE`:
 
 ```console
 printf '\0\0\0\0' | sudo tee /sys/kernel/debug/dri/DEVICE/amdgpu_gfxoff
@@ -46,7 +48,7 @@ With Secure Boot, Linux may refuse it.
 
 With [JIT VSync](low-frame-rate.md), the GPU rests between the frames.
 The AMD GPU of the desktop PC then lowered its clocks, and took about twice as long for each frame.
-Without JIT VSync, the GPU is busy enough to keep them up.
+With tearing, the GPU is busy enough to keep them up.
 
 **AMD:** this sets the GPU to high clocks.
 Afterwards, run it again with `auto`, or reboot:
@@ -55,10 +57,8 @@ Afterwards, run it again with `auto`, or reboot:
 echo high | sudo tee /sys/class/drm/card*/device/power_dpm_force_performance_level
 ```
 
-**NVIDIA:** with the display on the RTX 5050 of the desktop PC, JIT VSync at 180 Hz had 2,096 late frames in 27,874 refreshes, and 34 in 36,254 with fixed clocks. <!-- 2026-12-28, HDMI, no VRR, driver 620.85.02, patched niri 075e77b8, osu a7930c422a, 12:35 and 12:44 (3:42 minutes). The first count includes frames that were only reported late: 822 were 0.4 ms or more late with the next one on time, 66 skipped a whole refresh. -->
-Some of the 2,096 were probably only reported late by the driver, and not late on the screen.
-The GPU took 1.22 ms for a frame before (slowest 1 %: 5.07), and 0.21 ms after (0.93).
-The likely cause is that the card lowers its clocks between the frames, but the clocks were not recorded.
+**NVIDIA:** on the RTX 5050, JIT VSync at 180 Hz had many late frames, and few with fixed clocks. <!-- 2026-12-28, HDMI, no VRR, driver 620.85.02, patched niri 075e77b8, osu a7930c422a, 12:35 and 12:44 (3:42 minutes). The first count includes frames that were only reported late: 822 were 0.4 ms or more late with the next one on time, 66 skipped a whole refresh. The clocks were not recorded. GPU per frame: 1.22 ms (slowest 1 %: 5.07) before, 0.21 (0.93) after. -->
+Some of the late ones were probably only reported late by the driver.
 
 This keeps the clocks between 2000 and 3000 MHz, which fits the RTX 5050:
 
@@ -73,28 +73,27 @@ nvidia-smi --query-supported-clocks=graphics --format=csv
 ```
 
 It uses more power, until you reboot or run `sudo nvidia-smi -rgc`.
-With [tearing](patched-niri.md#tearing) at 1000 fps, the card did not need it.
+With [tearing](tearing.md) at 1000 fps, the card did not need it.
 
 ## Turn off the statistics of the NVIDIA driver
 
-NVIDIA's driver for Linux keeps a list of how long the GPU worked on each batch of work.
-It only looks at the list once it is full, and then goes through all 1024 entries at once.
-Lazer stands still for about 1.6 ms meanwhile. <!-- 2026-12-28, RTX 5050, driver 620.85.02. In the game: bpftrace on eglSwapBuffers, 32 swaps of 1.63 to 1.93 ms in 20 s, 340 or 341 swaps apart. Without the statistics: only a test program without a window, 0 of 18,000 rounds over 0.8 ms, before 17 of 18,000. -->
-The patched lazer sends 3 batches per frame, so this hit every 341st frame: every 0.3 seconds at 1000 fps, and every 1.9 seconds with JIT VSync at 180 Hz.
-With JIT VSync, such a frame can come too late for its refresh.
+NVIDIA's driver for Linux can stop lazer for about 1.6 ms, every 0.3 seconds at 1000 fps. <!-- 2026-12-28, RTX 5050, driver 620.85.02. In the game: bpftrace on eglSwapBuffers, 32 swaps of 1.63 to 1.93 ms in 20 s, 340 or 341 swaps apart. Test program without a window: 0 of 18,000 rounds over 0.8 ms without the statistics, before 17 of 18,000. -->
 
-"NVIDIA stutter fix" in the launcher turns the list off with a hidden setting of the driver.
-It is on by default, and works with each build of lazer.
-If you start lazer another way, add `__GL_4718a5=0` before its command.
-In a small test program, all of these pauses were gone (not measured in lazer yet).
-For another game that uses OpenGL, set it too, for example in the launch options of Steam:
+**With the launcher:** nothing to do, "NVIDIA stutter fix" is on by default, for each build of lazer.
+
+**Without it:** add `__GL_4718a5=0` before the command of lazer.
+Other games that use OpenGL can have the same pause, so you can also try it in the launch options of Steam:
 
 ```console
 __GL_4718a5=0 %command%
 ```
 
-This was tested with one card (RTX 5050) and one driver (620.85.02). Other cards use the same driver, so they probably have the pauses too.
-NVIDIA does not document this setting, so a new driver can change it.
+**Why it helps:** the driver keeps a list of how long the GPU worked on each batch of work, and goes through all 1024 entries at once when it is full.
+The patched lazer sends 3 batches per frame, so that hit every 341st frame.
+With the setting, 24 of 818,138 frames took over 0.8 ms in the driver, and about 2,400 are expected without it. <!-- 2026-12-28 15:15 to 15:32, tearing, RTX 5050, driver 620.85.02, from the GPU to niri. The 2,400 are calculated: one per 341 frames. The 24 have no regular distance, and most came while the PC was busy with builds. -->
+
+This was tested with one card (RTX 5050) and one driver (620.85.02).
+NVIDIA does not document the setting, so a new driver can change it.
 
 ## Use the GPU that has the display
 
