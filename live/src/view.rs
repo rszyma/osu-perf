@@ -1525,6 +1525,14 @@ impl View<'_> {
                 line.push(text, color(Color::Worst));
             }
             lines.push(line);
+            if candle.stay() == 0 && candle.cut_outs == 0 && !candle.outside {
+                let text = match candle.frames {
+                    0 => "no frames here",
+                    1 => "no issue found in this frame",
+                    _ => "no issues found, the steps of the slowest frame are below",
+                };
+                lines.push(Line::plain(format!("  └─ {text}")));
+            }
             &of_candle
         } else {
             let summary = &self.session.summary;
@@ -3639,6 +3647,42 @@ mod tests {
     }
     use crate::input;
     use crate::session::simulate::{Second as Story, Simulation, story};
+
+    #[test]
+    fn a_column_without_stutter_says_so() {
+        let mut session = Session::default();
+        for line in Simulation::default().run(&story("stutter")).lines() {
+            session.add(input::parse(line).unwrap().unwrap());
+        }
+        session.finish();
+        let candles = Candles::all(&session, 150, Zoom::default());
+        let frame = session.frames.iter().next().unwrap();
+        let (mut quiet, mut late) = (0, 0);
+        for candle in &candles.list {
+            let view = View {
+                session: &session,
+                selection: Some(Selection {
+                    second: candle.first,
+                    frame: *frame,
+                }),
+                zoomed: false,
+                zoom: Zoom::default(),
+                help: false,
+                details: true,
+                doctor: None,
+                interactive: true,
+                last_latency: None,
+                width: 150,
+                height: 50,
+            };
+            let lines = view.stutter(&candles);
+            let text: String = lines.iter().map(|line| line.render(150, false)).collect();
+            assert!(!(candle.stay() > 0 && text.contains("no issue")), "{text}");
+            quiet += u32::from(text.contains("no issues found"));
+            late += u32::from(candle.stay() > 0);
+        }
+        assert!(quiet > 0 && late > 0, "{quiet} {late}");
+    }
 
     #[test]
     fn no_stutter_disappears_with_more_time_in_a_column() {
