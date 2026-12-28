@@ -2063,8 +2063,10 @@ impl Session {
             self.summary.add(frame);
         }
         let second = self.second_of(time, &frames, usual);
-        self.typical.merge(&second.typical);
-        self.ready_typical.merge(&second.ready_typical);
+        // The first frames of a map are slower, and no other number of the session counts them.
+        let settled: Vec<Frame> = frames.iter().filter(|f| !f.after_break).copied().collect();
+        self.typical.merge(&Typical::of(&settled, true));
+        self.ready_typical.merge(&Typical::of(&settled, false));
         self.seconds.push(second);
     }
 
@@ -3598,7 +3600,7 @@ mod tests {
         // With a log, but on X11 or without frame pacing.
         let header = r#"{"version":1,"pid":7,"unit":"ns","monotonic":1,"unix":2}"#;
         let text = panel(&play(&format!("{header}\n{stock}")));
-        assert!(text.contains("frame pacing must be on"), "{text}");
+        assert!(text.contains("must run on Wayland with OpenGL"), "{text}");
         assert!(!text.contains("Frame log on"), "{text}");
     }
 

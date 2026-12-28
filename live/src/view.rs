@@ -1081,7 +1081,7 @@ impl View<'_> {
             ],
             (true, false) => [
                 "lazer has not told about its frames yet. They come after a few seconds with its window in front.".to_owned(),
-                format!("If not: frame pacing must be on, and lazer must run on Wayland, on a desktop that tells when it shows a frame. This is {place}."),
+                format!("If not: lazer must run on Wayland with OpenGL, on a desktop that tells when it shows a frame. This is {place}."),
             ],
             (true, true) => [
                 "Waiting for the first frames.".to_owned(),
