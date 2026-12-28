@@ -1039,7 +1039,7 @@ def variables(facts):
     if not facts.environ:
         return info("cannot read them (another user's process?)")
     ours = re.compile(
-        "OSU_FRAMEWORK_(MAXIMUM_FPS|KEY_DELAY|LATE_CURSOR|FRAME_PACING|FRAME_PACING_MAX_SLOTS"
+        "OSU_FRAMEWORK_(MAXIMUM_FPS|KEY_DELAY|LATE_CURSOR|FRAME_PACING"
         "|FRAME_PACING_DEADLINE|FRAME_PACING_WAKE_UPDATE|FRAME_LOG|GPU_FENCE)"
         "|ALSAFORCE_(RATE|PERIOD|BUFFER)|SDL_VIDEO_?DRIVER"
     )

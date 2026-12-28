@@ -157,7 +157,6 @@ def tell_settings(env):
     if env.get("OSU_FRAMEWORK_KEY_DELAY", "0") != "0":
         tell("OSU_FRAMEWORK_KEY_DELAY", "registering key presses {} ms late, like stable")
     tell("OSU_FRAMEWORK_FRAME_PACING", "JIT VSync off", "0")
-    tell("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS", "at most {} frames per refresh")
     tell("OSU_FRAMEWORK_LATE_CURSOR", "the cursor is drawn at the newest mouse position", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE", "a game update runs right before each shown frame", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_DEADLINE", "JIT VSync uses the compositor's deadline if it reports one", "1")
