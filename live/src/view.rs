@@ -1,5 +1,6 @@
 //! Draws the panel.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::input::{Check, Clocks, Game, SoundBuffer};
@@ -26,14 +27,14 @@ const WIDEST: usize = 120;
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
-    "waits for next frame",
+    "move waits for frame",
     "updates",
-    "waits to draw",
+    "update waits to draw",
     "CPU prepares",
     "GPU draws",
-    "frame waits",
+    "frame waits for niri",
     "renders",
-    "waits for screen",
+    "waits for monitor",
 ];
 /// All steps after the GPU, if no niri tells them apart.
 const AFTER_GPU: &str = "waits until shown";
@@ -874,8 +875,14 @@ impl View<'_> {
                     false => ["without", "with"],
                 };
                 line.push(format!(" {this} tearing, {other:.2} ms {that} it"), PLAIN);
-            } else if session.full() {
-                let seen = latency + self.monitor_draws();
+                if let Some(draws) = self.monitor_draws() {
+                    line.push(
+                        format!(", and about {draws:.1} ms more until you see it"),
+                        PLAIN,
+                    );
+                }
+            } else if let Some(draws) = self.monitor_draws() {
+                let seen = latency + draws;
                 line.push(format!(", and about {seen:.1} ms until you see it"), PLAIN);
             }
             line.push(".", PLAIN);
@@ -928,25 +935,70 @@ impl View<'_> {
         }
     }
 
+    /// The time of a refresh, of the same frames as the typical steps. In milliseconds.
+    fn typical_refresh(&self) -> f32 {
+        let session = self.session;
+        let summary = match session.summary.frames {
+            0 => &session.outside,
+            _ => &session.summary,
+        };
+        summary.refresh().unwrap_or(session.output.refresh())
+    }
+
     /// The monitor draws from top to bottom, also with tearing, so a spot waits for half a refresh on
-    /// average. In milliseconds.
-    fn monitor_draws(&self) -> f32 {
-        self.session.output.refresh() / 2.
+    /// average. In milliseconds. A guess of the refresh is too long if the game is slow.
+    fn monitor_draws(&self) -> Option<f32> {
+        let is_known = self.session.full() && !self.session.output.guessed;
+        is_known.then(|| self.typical_refresh() / 2.)
+    }
+
+    /// Compares the time between two frames with a refresh.
+    fn frames_per_refresh(&self, wait: f32) -> Ordering {
+        let half = self.typical_refresh() / 2.;
+        if wait < half * 0.85 {
+            Ordering::Greater
+        } else if wait > half * 1.15 {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        }
     }
 
     /// The largest step with VSync, and nothing in lazer or niri is slow then.
-    fn explain_wait(&self, indent: &str, wait: f32) -> [Line; 2] {
-        let name = STEP_NAMES[WAITS_FOR_UPDATE];
-        let tip = match self.session.summary.is_tearing() {
-            true => "",
-            false => " Only a faster monitor or tearing makes it shorter.",
+    fn explain_wait(&self, wait: f32) -> Vec<Line> {
+        let between = wait * 2.;
+        let text = match self.frames_per_refresh(wait) {
+            Ordering::Equal => format!(
+                "lazer already has your move, but the monitor takes one frame per refresh ({between:.2} ms), \
+                 so you see it in the next one, on average {wait:.2} later. This is the cost of VSync, not a fault. \
+                 Only tearing or a faster monitor makes it shorter."
+            ),
+            Ordering::Greater => format!(
+                "lazer already has your move, but you see it in the next frame, on average {wait:.2} later. \
+                 The patched lazer starts a frame at once for a key press, so keys hardly wait."
+            ),
+            Ordering::Less => format!(
+                "lazer already has your move, but it shows a new frame only every {between:.2} ms, \
+                 so you see it in the next one, on average {wait:.2} later. More fps make it shorter."
+            ),
         };
-        let longest = wait * 2.;
-        [
-            format!("{indent}{name}: you moved after a frame was made, so lazer shows your move in the next one,"),
-            format!("{indent}{:1$}0 to {longest:.2} ms later, on average {wait:.2}.{tip}", "", name.len() + 2),
-        ]
-        .map(|text| Line::styled(text, DIM))
+        self.explain_step(STEP_NAMES[WAITS_FOR_UPDATE], &text)
+    }
+
+    fn explain_step(&self, name: &str, what: &str) -> Vec<Line> {
+        let indent = 5 + name.len() + 2;
+        let columns = self.width.min(118).saturating_sub(indent);
+        let lines = text::wrap(what, columns).into_iter().enumerate();
+        let lines = lines.map(|(i, text)| {
+            let name = if i == 0 {
+                format!("{name}:")
+            } else {
+                String::new()
+            };
+            let left = indent - 5;
+            Line::styled(format!("     {name:<left$}{text}"), DIM)
+        });
+        lines.collect()
     }
 
     /// The color of the latency, if it is not like in the session before.
@@ -974,8 +1026,8 @@ impl View<'_> {
         // Both ways of a mixed session, or all frames.
         let modes = if session.is_mixed() {
             vec![
-                (session.steps_with(true), "   with tearing"),
-                (session.steps_with(false), "   without tearing"),
+                (session.steps_with(true), " with tearing"),
+                (session.steps_with(false), " without tearing"),
             ]
         } else {
             vec![(session.typical_steps(), "")]
@@ -985,48 +1037,29 @@ impl View<'_> {
                 continue;
             };
             let latency: f32 = steps.iter().sum();
+            let draws = self.monitor_draws();
+            let about = if draws.is_some() { "≈" } else { "" };
             let mut line = row(if i == 0 { "Picture" } else { "" });
-            line.push(format!("{latency:.2} ms"), self.compared(latency));
+            let seen = latency + draws.unwrap_or(0.);
+            line.push(format!("{about}{seen:.2} ms"), self.compared(latency));
+            let refresh = self.typical_refresh();
+            let is_vsync = self.frames_per_refresh(steps[WAITS_FOR_UPDATE]).is_eq();
+            let text = match (session.full(), draws) {
+                (true, Some(_)) => " until you see it",
+                (true, None) => " until the monitor gets it",
+                (false, _) => " from when a frame is ready",
+            };
+            line.push(text, PLAIN);
             line.push(mode, PLAIN);
-            let wait = steps[WAITS_FOR_UPDATE];
-            let osu: f32 = steps[..NIRI].iter().sum();
-            let rest: f32 = steps[NIRI..].iter().sum();
-            line.push(
-                match (session.full(), &session.without_niri) {
-                    (true, None) => {
-                        format!("   lazer {osu:.2} ({wait:.2} of it waits for next frame), niri {rest:.2}")
-                    }
-                    (true, Some(_)) => {
-                        format!("   lazer {osu:.2} ({wait:.2} of it waits for next frame), until shown {rest:.2}")
-                    }
-                    (false, _) => "   from when a frame is ready".to_owned(),
-                },
-                PLAIN,
-            );
+            if mode.is_empty() && session.full() && is_vsync && latency <= refresh {
+                let hz = 1000. / refresh;
+                line.push(format!(": good for VSync at {hz:.0} Hz"), PLAIN);
+            }
             if let Some(last) = self.last_latency {
-                line.push(format!("   session before: {last:.2}"), DIM);
+                let last = last + draws.unwrap_or(0.);
+                line.push(format!("   before: {about}{last:.2}"), DIM);
             }
             lines.push(line);
-        }
-        if let Some(latency) = session.typical_latency().filter(|_| session.full()) {
-            let draws = self.monitor_draws();
-            let seen = latency + draws;
-            let mode = match (session.is_mixed(), session.summary.is_tearing()) {
-                (false, _) => "",
-                (true, true) => " with tearing",
-                (true, false) => " without tearing",
-            };
-            let text =
-                format!(" until you see it{mode}, as the monitor needs ≈{draws:.2} to draw it");
-            lines.push(
-                row("")
-                    .with(format!("≈{seen:.2} ms"), BOLD)
-                    .with(text, PLAIN),
-            );
-            let wait = session
-                .typical_steps()
-                .map_or(0., |steps| steps[WAITS_FOR_UPDATE]);
-            lines.extend(self.explain_wait(&" ".repeat(12), wait));
         }
         let Some(sound) = session.sound() else {
             return lines;
@@ -1829,10 +1862,10 @@ impl View<'_> {
 
         let mut rows = Vec::new();
         if full {
-            rows.push(("", "input to screen", total, &spread.total, None));
+            rows.push(("", "input to monitor", total, &spread.total, None));
             rows.push(("├─ ", "lazer", sum(0..NIRI), &spread.osu, None));
         } else {
-            rows.push(("", "ready to screen", total, &spread.niri, None));
+            rows.push(("", "ready to monitor", total, &spread.niri, None));
         }
         for i in first..STEPS {
             if session.without_niri.is_some() && i >= NIRI {
@@ -1842,7 +1875,13 @@ impl View<'_> {
                 continue;
             }
             if full && i == NIRI {
-                rows.push(("└─ ", "niri", sum(NIRI..STEPS), &spread.niri, None));
+                rows.push((
+                    "└─ ",
+                    "niri (desktop)",
+                    sum(NIRI..STEPS),
+                    &spread.niri,
+                    None,
+                ));
             }
             let last = i == STEPS - 1 || i == NIRI - 1;
             let prefix = match (full, i < NIRI, last) {
@@ -1895,20 +1934,21 @@ impl View<'_> {
             lines.push(line);
         }
         if full {
-            let draws = self.monitor_draws();
-            for (name, ms, style) in [
-                ("+ monitor draws it", draws, PLAIN),
-                ("= until you see it", total + draws, BOLD),
-            ] {
-                let ms = format!("≈{ms:.2}");
-                lines.push(Line::styled(format!("  {name:<26}{ms:>6}"), style));
+            if let Some(draws) = self.monitor_draws() {
+                for (name, ms, style) in [
+                    ("+ monitor draws it", draws, PLAIN),
+                    ("= until you see it", total + draws, BOLD),
+                ] {
+                    let ms = format!("≈{ms:.2}");
+                    lines.push(Line::styled(format!("  {name:<26}{ms:>6}"), style));
+                }
             }
-            // The summary has it already.
-            if self.is_report() {
-                lines.extend(self.explain_wait("     ", typical[WAITS_FOR_UPDATE]));
+            lines.extend(self.explain_wait(typical[WAITS_FOR_UPDATE]));
+            if self.monitor_draws().is_some() {
+                let text = "from top to bottom in about one refresh, also with tearing. \
+                    This is the average, and comes on top of the wait above.";
+                lines.extend(self.explain_step("monitor draws it", text));
             }
-            let text = "     monitor draws it: from top to bottom, also with tearing, so your cursor waits half a refresh on average";
-            lines.push(Line::styled(text, DIM));
         }
         lines
     }
@@ -1958,9 +1998,9 @@ impl View<'_> {
             .then(|| sum(&steps, 0))
             .or((!full).then(|| sum(&steps, NIRI)));
         let root = if full {
-            "input to screen"
+            "input to monitor"
         } else {
-            "ready to screen"
+            "ready to monitor"
         };
         lines.push(self.step_line("", root, sum(&typical, first), shown_total));
 
@@ -1978,7 +2018,7 @@ impl View<'_> {
                 let (prefix, name) = if i == WAITS_FOR_UPDATE {
                     ("├─ ", "lazer")
                 } else {
-                    ("└─ ", "niri")
+                    ("└─ ", "niri (desktop)")
                 };
                 let typical: f32 = typical[i..end].iter().sum();
                 let this = steps[i..end].iter().sum();

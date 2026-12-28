@@ -73,17 +73,21 @@ The row "cause" has the first letter of each:
 An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](audio-latency.md#if-it-crackles).
 Gray is outside of maps, where late frames do not count.
 
-The first step of lazer, "waits for next frame", is not work.
-When you move the mouse, the last frame is already made, so your move is only in the next one.
-At 180 Hz, that is 0 to 5.6 ms later, and 2.8 ms on average.
-lazer knows about your move almost at once, and keeps it until it makes that frame.
-Only more shown frames make it shorter: a faster monitor, or [tearing](patched-niri.md#tearing).
+The first step of lazer, "move waits for frame", is not work, and not a fault.
+lazer has your move almost at once, but the monitor takes only one frame per refresh, so you see the move in the next one.
+At 180 Hz, that is 0 to 5.6 ms later, and 2.8 ms on average, calculated for a move at a random time.
+Only [tearing](patched-niri.md#tearing) or a faster monitor makes it shorter, or more fps if lazer makes fewer frames than the monitor can show.
 Your hits and their sound do not wait for it.
+With tearing, the patched lazer also starts a frame at once for a key press, so keys hardly wait.
 
-"Input to screen" ends when the monitor starts to show the frame.
-The monitor draws from top to bottom, also with tearing, so your cursor waits half a refresh more on average, 2.8 ms at 180 Hz.
+"Input to monitor" ends when the monitor starts to show the frame.
+The monitor draws from top to bottom, also with tearing, so half a refresh more passes on average, 2.8 ms at 180 Hz.
+With VSync, it is less at the top of the screen and more at the bottom.
 "Until you see it" has both, so use it to compare JIT VSync with tearing.
 The time that the pixels need to change color is not in it.
+It is missing when the refresh rate is only a guess.
+On NVIDIA, it can be too low: the driver tells when it took the frame, and the monitor can start to draw it later.
+With the late cursor, the cursor in a map is 0.2 to 0.3 ms newer than these numbers.
 
 ## The keys
 

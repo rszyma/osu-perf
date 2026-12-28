@@ -549,6 +549,11 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// The average refresh of its frames, in milliseconds.
+    pub fn refresh(&self) -> Option<f32> {
+        (self.refreshes > 0).then(|| self.time as f32 / self.refreshes as f32 / 1000.)
+    }
+
     /// Whether most of the frames did not wait for a refresh.
     pub fn is_tearing(&self) -> bool {
         self.torn.is_some_and(|torn| torn * 2 > self.frames)
@@ -2922,6 +2927,30 @@ mod tests {
     }
 
     #[test]
+    fn explains_the_wait_for_the_frame() {
+        let text = |name: &str| {
+            let text = panel(&play(&Simulation::default().run(&story(name))));
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let smooth = text("smooth");
+        assert!(
+            smooth.contains("not a fault. Only tearing or a faster monitor"),
+            "{smooth}"
+        );
+        // More frames help a slow game, not a faster monitor.
+        let slow = play(&Simulation::default().run(&[Story::Overloaded; 12]));
+        let slow = panel(&slow);
+        assert!(slow.contains("More fps"), "{slow}");
+        assert!(!slow.contains("faster monitor"), "{slow}");
+        let lazer = slow.find("├─ lazer").unwrap();
+        let wait = slow.find("│  ├─ move waits for frame").unwrap();
+        assert!(
+            lazer < wait && wait < slow.find("└─ niri (desktop)").unwrap(),
+            "{slow}"
+        );
+    }
+
+    #[test]
     fn leaves_out_silence_which_is_too_short_to_show() {
         let mut session = play(&Simulation::default().run(&story("smooth")));
         assert!(panel(&session).contains(" and up to 0.9 ms of silence"));
@@ -3532,7 +3561,7 @@ mod tests {
         }
         let short_text = short.join("\n");
         assert!(
-            short_text.contains("waits for next frame: you moved"),
+            !short_text.contains("lazer already has your move"),
             "{short_text}"
         );
         assert!(short_text.contains("until you see it"), "{short_text}");
