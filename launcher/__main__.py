@@ -19,6 +19,7 @@ These variables fix their setting:
   OSU_FRAMEWORK_FRAME_PACING=1|0
   OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS=1..8
   OSU_FRAMEWORK_FRAME_PACING_DEADLINE=1|0
+  __GL_4718a5=0|1                  (0: NVIDIA's driver keeps no statistics, which is the NVIDIA stutter fix)
   OSU_FRAMEWORK_FRAME_LOG=FILE     (lazer writes the times of its frames to it)
   OSU_PERF_LAUNCHER_GAMEMODE=1|0   (1: start lazer with gamemoderun)
   OSU_PERF_LAUNCHER_TEARING=1|0    (1: let the compositor of #tty show frames at once)
@@ -103,10 +104,8 @@ def osu_environment(picks, built, live_view):
     if env.get("ALSAFORCE_PERIOD") and not picks.lock("periods"):
         env["ALSAFORCE_BUFFER"] = str(int(picks["periods"]) * int(env["ALSAFORCE_PERIOD"]))
 
-    # NVIDIA's driver keeps statistics about each batch of work for the GPU, and processes them only once
-    # 1024 are full, which stops lazer for 1.6 ms (2026-12-28, 620.85.02). This turns them off.
-    # Other drivers ignore the variable.
-    env.setdefault("__GL_4718a5", "0")
+    if not picks.lock("nvidia") and picks.applies("nvidia") and picks["nvidia"] == "1":
+        env[SETTINGS["nvidia"].env] = "0"
 
     if built.driver:
         env["__EGL_VENDOR_LIBRARY_FILENAMES"] = f"{built.driver}/{MESA_FILE}"
@@ -163,8 +162,7 @@ def tell_settings(env):
     tell("OSU_FRAMEWORK_LATE_CURSOR", "the cursor is drawn at the newest mouse position", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE", "a game update runs right before each shown frame", "1")
     tell("OSU_FRAMEWORK_FRAME_PACING_DEADLINE", "JIT VSync uses the compositor's deadline if it reports one", "1")
-    if os.path.exists("/proc/driver/nvidia/version"):
-        tell("__GL_4718a5", "NVIDIA fix: the statistics of the driver are off, which removes pauses of 1.6 ms", "0")
+    tell("__GL_4718a5", "NVIDIA stutter fix: the statistics of the driver are off", "0")
     if env.get("OSU_FRAMEWORK_FRAME_LOG"):
         info(f"lazer writes its frame log to {tilde(env['OSU_FRAMEWORK_FRAME_LOG'])}")
 

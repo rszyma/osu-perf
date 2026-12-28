@@ -83,6 +83,10 @@ def nvidia_shows_desktop():
     return drivers == {"nvidia"}
 
 
+def has_nvidia_driver():
+    return os.path.exists("/proc/driver/nvidia/version")
+
+
 # --- the compositor -----------------------------------------------------------
 
 

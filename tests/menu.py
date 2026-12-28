@@ -116,6 +116,7 @@ class Launcher:
             with open(f"{source}/{name}") as f:
                 module = f.read().replace("/sys/class/sound/", f"{self.home}/sound/")
             module = module.replace("/sys/class/drm/", f"{self.home}/drm/")
+            module = module.replace("/proc/driver/", f"{self.home}/driver/")
             with open(f"{code}/{name}", "w") as f:
                 f.write(module.replace("/proc/asound/", f"{self.home}/asound/"))
         text = text.replace(source, code).replace('export PATH="', f'export PATH="{self.home}/bin:', 1)
@@ -275,8 +276,8 @@ def no_gray_values(group):
     m = Launcher(picks={"soundcard": "Fake 0", "period": "64", "mesa-fix": "on", "click-delay": "0"})
     m.go(group)
     m.press("enter")
-    # Tearing needs the patched compositor, so it is gray here.
-    for name in [line[2:24] for line in m.screen.display if "│" in line and "│ Tearing " not in line]:
+    # These need the patched compositor and the driver of NVIDIA, so they are gray here.
+    for name in [line[2:24] for line in m.screen.display if "│" in line and not re.search("│ (Tearing|NVIDIA) ", line)]:
         m.go(name)
         seen = []
         while (line := m.line()) not in seen:
@@ -1017,6 +1018,39 @@ def no_patched_mesa_on_nvidia():
             assert "Not with the monitor on an NVIDIA card" in m.text(), m.text()
 
 
+def nvidia_stutter_fix():
+    class Plain(Launcher):
+        def script(self, name, text):
+            super().script(name, text.replace("echo OSU", "echo statistics=$__GL_4718a5.; echo OSU"))
+
+    class Nvidia(Plain):
+        def start(self):
+            os.makedirs(self.home + "/driver/nvidia", exist_ok=True)
+            with open(self.home + "/driver/nvidia/version", "w") as f:
+                f.write("NVRM version: NVIDIA UNIX Open Kernel Module\n")
+            super().start()
+
+    m = Launcher(osu="path")
+    m.open("Graphics", "NVIDIA stutter fix")
+    assert "—" in m.line() and "Only with NVIDIA's own driver" in m.text(), m.text()
+    # The variable of the driver has the opposite meaning of the row.
+    for kind, picks, env, row, value in (
+        (Nvidia, {}, {}, "on", "0"),
+        (Nvidia, {"nvidia-stutter-fix": "0"}, {}, "off", ""),
+        (Nvidia, {}, {"__GL_4718a5": "1"}, "off", "1"),
+        (Nvidia, {"nvidia-stutter-fix": "0"}, {"__GL_4718a5": "0"}, "on", "0"),
+        (Plain, {}, {}, "—", ""),
+    ):
+        m = kind(osu="path", picks=picks, env=env)
+        m.open("Graphics", "NVIDIA stutter fix")
+        assert re.search(rf"NVIDIA stutter fix +{row}\b" if row != "—" else "—", m.line()), m.line()
+        m.press("esc")
+        assert ("no NVIDIA stutter fix" in m.line()) == (row == "off"), m.line()
+        m.launch()
+        m.wait(lambda m=m: "OSU RAN" in m.text())
+        assert f"statistics={value}." in m.text(), m.text()
+
+
 def notes_of_the_profiles():
     m = Launcher(picks={"mesa-fix": "on"})
     folder = os.path.dirname(os.path.dirname(m.picks))
@@ -1174,7 +1208,7 @@ TESTS = [
     no_gray_values_osu, no_gray_values_graphics, no_gray_values_sound, no_gray_values_input,
     no_gray_values_extras, no_gray_summaries,
     blue_differs_from_a_new_profile, choices_which_ask_have_a_dot, list_of_choices,
-    summary_names_the_mesa_fixes_which_are_off, no_patched_mesa_on_nvidia, summary_has_the_buffer_of_the_card, card_profiles_are_named_by_their_outputs,
+    summary_names_the_mesa_fixes_which_are_off, no_patched_mesa_on_nvidia, nvidia_stutter_fix, summary_has_the_buffer_of_the_card, card_profiles_are_named_by_their_outputs,
     settings_of_osu_which_turn_off_the_pacing,
     sources, local_clones_need_git, deadline_of_the_compositor, each_osu_tells_what_is_left_to_build, undo, key_delay_warns, late_cursor,
     list_of_an_unused_setting_closes,

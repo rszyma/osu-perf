@@ -41,6 +41,7 @@ SOURCE_BUILD = Need("only for the patched lazer", lambda picks: picks["osu"] == 
 PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
 MESA_GPU = Need("not with the monitor on an NVIDIA card", lambda picks: not system.nvidia_shows_desktop())
+NVIDIA_DRIVER = Need("only with NVIDIA's own driver", lambda picks: system.has_nvidia_driver())
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
 PACING = Need("only with JIT VSync on", lambda picks: picks["pacing"] != "0")
 OUR_NIRI = Need(
@@ -379,6 +380,25 @@ class Tearing(Switch):
     """
     default = "0"
     needs = (OUR_NIRI,)
+
+
+class NvidiaStatistics(Switch):
+    id, page, title, what = "nvidia", "graphics", "NVIDIA stutter fix", "NVIDIA stutter fix"
+    # The driver reads the variable, and there 0 means that the statistics are off, so that the fix is on.
+    file, env = "nvidia-stutter-fix", "__GL_4718a5"
+    about = "turns off statistics of NVIDIA's driver which stop lazer for 1.6 ms, again and again"
+    help = """
+        The driver notes how long the GPU worked on each batch of work. Once it has 1024 notes, it goes through all of them at once, and lazer waits meanwhile.
+        That was every 341st frame with the patched lazer: every 0.3 seconds at 1000 fps, and every 1.9 seconds at 180 fps.
+        The fix is a hidden setting of the driver, tested with an RTX 5050 and driver 620.85.02. It works with each build of lazer.
+
+        No downside is known, but NVIDIA does not document the setting. If lazer runs worse with it, turn it off.
+    """
+    default = "1"
+    needs = (NVIDIA_DRIVER,)
+
+    def from_env(self, value):
+        return "1" if value == "0" else "0"
 
 
 class Mesa(Setting):
@@ -1008,6 +1028,7 @@ def summary(page, picks):
     elif page == "graphics":
         add("video")
         add("tearing", "0", "tearing")
+        add("nvidia", "1", "no NVIDIA stutter fix")
         add("mesa", "off", "patched Mesa")
         if picks.applies("mesa") and picks["mesa"] == "off":
             parts.append(Part("system Mesa"))

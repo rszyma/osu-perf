@@ -77,8 +77,8 @@ You can leave them as they are.
 
 ### NVIDIA cards
 
-With each build of lazer, the launcher turns off a statistic of NVIDIA's driver, which can stop the game for 1.6 ms again and again.
-It is not in the menu, but the launcher tells you when it starts lazer.
+"NVIDIA stutter fix" in "Graphics" is on by default, and works with each build of lazer.
+It turns off statistics of NVIDIA's driver, which can stop the game for 1.6 ms again and again.
 [What it does, and how to use it for other games](fixes.md#turn-off-the-statistics-of-the-nvidia-driver)
 
 ## 4. Try the patched compositor

@@ -83,7 +83,8 @@ Lazer stands still for about 1.6 ms meanwhile. <!-- 2026-12-28, RTX 5050, driver
 The patched lazer sends 3 batches per frame, so this hit every 341st frame: every 0.3 seconds at 1000 fps, and every 1.9 seconds with JIT VSync at 180 Hz.
 With JIT VSync, such a frame can come too late for its refresh.
 
-The launcher turns the list off with a hidden setting of the driver, for each build of lazer.
+"NVIDIA stutter fix" in the launcher turns the list off with a hidden setting of the driver.
+It is on by default, and works with each build of lazer.
 If you start lazer another way, add `__GL_4718a5=0` before its command.
 In a small test program, all of these pauses were gone (not measured in lazer yet).
 For another game that uses OpenGL, set it too, for example in the launch options of Steam:
