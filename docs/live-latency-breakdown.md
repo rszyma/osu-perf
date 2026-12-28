@@ -79,6 +79,11 @@ So the move waits in the memory of lazer, as the new position of the cursor, whi
 Only more shown frames make it shorter: a faster monitor, or [tearing](patched-niri.md#tearing).
 Your hits and their sound do not wait for it.
 
+"Input to screen" ends when the monitor starts to show the frame.
+The monitor draws from top to bottom, also with tearing, so your cursor waits half a refresh more on average, 2.8 ms at 180 Hz.
+"Until you see it" has both, so use it to compare JIT VSync with tearing.
+The time that the pixels need to change color is not in it.
+
 ## The keys
 
 | Key | What it does |

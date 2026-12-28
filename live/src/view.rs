@@ -874,6 +874,9 @@ impl View<'_> {
                     false => ["without", "with"],
                 };
                 line.push(format!(" {this} tearing, {other:.2} ms {that} it"), PLAIN);
+            } else if session.full() {
+                let seen = latency + self.monitor_draws();
+                line.push(format!(", and about {seen:.1} ms until you see it"), PLAIN);
             }
             line.push(".", PLAIN);
             if let Some(last) = self.last_latency {
@@ -923,6 +926,12 @@ impl View<'_> {
             (None, true) => format!("{}, {hz:.0} Hz, VRR", output.name),
             (None, false) => format!("{}, {hz:.0} Hz, no VRR", output.name),
         }
+    }
+
+    /// The monitor draws from top to bottom, also with tearing, so a spot waits for half a refresh on
+    /// average. In milliseconds.
+    fn monitor_draws(&self) -> f32 {
+        self.session.output.refresh() / 2.
     }
 
     /// The color of the latency, if it is not like in the session before.
@@ -1860,8 +1869,20 @@ impl View<'_> {
             lines.push(line);
         }
         if full {
-            let text = "     input waits: in the memory of lazer, until it draws the next frame (on average half the time between two)";
-            lines.push(Line::styled(text, DIM));
+            let draws = self.monitor_draws();
+            for (name, ms, style) in [
+                ("+ monitor draws it", draws, PLAIN),
+                ("= until you see it", total + draws, BOLD),
+            ] {
+                let ms = format!("≈{ms:.2}");
+                lines.push(Line::styled(format!("  {name:<24}{ms:>6}"), style));
+            }
+            for text in [
+                "     input waits: in the memory of lazer, until it draws the next frame (on average half the time between two)",
+                "     monitor draws it: from top to bottom, also with tearing, so your cursor waits half a refresh on average",
+            ] {
+                lines.push(Line::styled(text, DIM));
+            }
         }
         lines
     }

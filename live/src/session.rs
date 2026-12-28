@@ -2907,6 +2907,13 @@ mod tests {
             assert!(!session.is_mixed());
             let text = panel(&session);
             assert!(text.contains("Steps of all frames"), "{text}");
+            // The simulated monitor also draws from top to bottom with tearing.
+            let seen = session.typical_latency().unwrap() + session.output.refresh() / 2.;
+            assert!(text.contains(&format!("≈{seen:.2}")), "{text}");
+            assert!(
+                text.contains(&format!("about {seen:.1} ms until you see it")),
+                "{text}"
+            );
             assert!(
                 !text.contains("without it") && !text.contains("with it"),
                 "{text}"
