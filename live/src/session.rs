@@ -1005,6 +1005,21 @@ impl Session {
         let tips = results.iter().position(|check| check.status == "tip");
         let at = tips.unwrap_or(results.len());
         results.splice(at..at, measured);
+        // The doctor's own hints say to run the live view, which is this.
+        for check in results.iter_mut().filter(|check| check.status == "tip") {
+            let hint = match check.name.as_str() {
+                "Compositor" if self.without_niri.is_some() => "only the patched niri tells",
+                "Compositor" => "not measured yet: play a map, and it shows up here",
+                "Hit sounds" if self.log().0 => {
+                    "not checked yet: play a map, and lazer checks each hit sound when it plays"
+                }
+                "Hit sounds" => {
+                    "to check it here, play a map in the patched lazer with Frame log on"
+                }
+                _ => continue,
+            };
+            check.hint = hint.to_owned();
+        }
         results
     }
 
@@ -2620,6 +2635,15 @@ mod tests {
             });
             results(&lines.collect::<String>())
         };
+        // Without any hit sound yet, it does not send the user to the live view.
+        let mut session = play(&recording);
+        session.hit_sounds.clear();
+        let results_now = session.results();
+        let tip = results_now.iter().find(|check| check.name == "Hit sounds");
+        let tip = tip.unwrap();
+        assert_eq!(tip.status, "tip");
+        assert!(tip.hint.starts_with("not checked yet"), "{}", tip.hint);
+
         let (name, status, detail) = &missing(usize::MAX)[1];
         assert_eq!((&name[..], &status[..]), ("niri timing", "ok"));
         assert!(detail.starts_with("it missed none"));
