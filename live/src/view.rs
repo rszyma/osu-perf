@@ -876,14 +876,11 @@ impl View<'_> {
                 };
                 line.push(format!(" {this} tearing, {other:.2} ms {that} it"), PLAIN);
                 if let Some(draws) = self.monitor_draws() {
-                    line.push(
-                        format!(", and about {draws:.1} ms more until you see it"),
-                        PLAIN,
-                    );
+                    line.push(format!(", and visible about {draws:.1} ms later"), PLAIN);
                 }
             } else if let Some(draws) = self.monitor_draws() {
                 let seen = latency + draws;
-                line.push(format!(", and about {seen:.1} ms until you see it"), PLAIN);
+                line.push(format!(", and visible after about {seen:.1} ms"), PLAIN);
             }
             line.push(".", PLAIN);
             if let Some(last) = self.last_latency {
@@ -970,16 +967,16 @@ impl View<'_> {
         let text = match self.frames_per_refresh(wait) {
             Ordering::Equal => format!(
                 "lazer already has your move, but the monitor takes one frame per refresh ({between:.2} ms), \
-                 so you see it in the next one, on average {wait:.2} later. This is the cost of VSync, not a fault. \
+                 so it shows in the next one, on average {wait:.2} later. This is the cost of VSync, not a fault. \
                  Only tearing or a faster monitor makes it shorter."
             ),
             Ordering::Greater => format!(
-                "lazer already has your move, but you see it in the next frame, on average {wait:.2} later. \
+                "lazer already has your move, but it shows in the next frame, on average {wait:.2} later. \
                  The patched lazer starts a frame at once for a key press, so keys hardly wait."
             ),
             Ordering::Less => format!(
                 "lazer already has your move, but it shows a new frame only every {between:.2} ms, \
-                 so you see it in the next one, on average {wait:.2} later. More fps make it shorter."
+                 so it shows in the next one, on average {wait:.2} later. More fps make it shorter."
             ),
         };
         self.explain_step(STEP_NAMES[WAITS_FOR_UPDATE], &text)
@@ -1045,7 +1042,7 @@ impl View<'_> {
             let refresh = self.typical_refresh();
             let is_vsync = self.frames_per_refresh(steps[WAITS_FOR_UPDATE]).is_eq();
             let text = match (session.full(), draws) {
-                (true, Some(_)) => " until you see it",
+                (true, Some(_)) => " until visible",
                 (true, None) => " until the monitor gets it",
                 (false, _) => " from when a frame is ready",
             };
@@ -1937,7 +1934,7 @@ impl View<'_> {
             if let Some(draws) = self.monitor_draws() {
                 for (name, ms, style) in [
                     ("+ monitor draws it", draws, PLAIN),
-                    ("= until you see it", total + draws, BOLD),
+                    ("= time until visible", total + draws, BOLD),
                 ] {
                     let ms = format!("≈{ms:.2}");
                     lines.push(Line::styled(format!("  {name:<26}{ms:>6}"), style));

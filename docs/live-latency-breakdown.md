@@ -74,7 +74,7 @@ An `x` means that the sound cut out (an "xrun"), which you hear as a [crackle](a
 Gray is outside of maps, where late frames do not count.
 
 The first step of lazer, "move waits for frame", is not work, and not a fault.
-lazer has your move almost at once, but the monitor takes only one frame per refresh, so you see the move in the next one.
+lazer has your move almost at once, but the monitor takes only one frame per refresh, so the move shows in the next one.
 At 180 Hz, that is 0 to 5.6 ms later, and 2.8 ms on average, calculated for a move at a random time.
 Only [tearing](patched-niri.md#tearing) or a faster monitor makes it shorter, or more fps if lazer makes fewer frames than the monitor can show.
 Your hits and their sound do not wait for it.
@@ -83,7 +83,7 @@ With tearing, the patched lazer also starts a frame at once for a key press, so 
 "Input to monitor" ends when the monitor starts to show the frame.
 The monitor draws from top to bottom, also with tearing, so half a refresh more passes on average, 2.8 ms at 180 Hz.
 With VSync, it is less at the top of the screen and more at the bottom.
-"Until you see it" has both, so use it to compare JIT VSync with tearing.
+"Time until visible" has both, so use it to compare JIT VSync with tearing.
 The time that the pixels need to change color is not in it.
 It is missing when the refresh rate is only a guess.
 On NVIDIA, it can be too low: the driver tells when it took the frame, and the monitor can start to draw it later.

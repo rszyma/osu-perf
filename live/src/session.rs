@@ -2916,7 +2916,7 @@ mod tests {
             let seen = session.typical_latency().unwrap() + session.output.refresh() / 2.;
             assert!(text.contains(&format!("≈{seen:.2}")), "{text}");
             assert!(
-                text.contains(&format!("about {seen:.1} ms until you see it")),
+                text.contains(&format!("visible after about {seen:.1} ms")),
                 "{text}"
             );
             assert!(
@@ -3564,7 +3564,7 @@ mod tests {
             !short_text.contains("lazer already has your move"),
             "{short_text}"
         );
-        assert!(short_text.contains("until you see it"), "{short_text}");
+        assert!(short_text.contains("until visible"), "{short_text}");
         for name in ["  Steps of all", "  Sound of", "  Audio buffer"] {
             assert_eq!(at(&short, name), None);
             assert!(at(&long, name) > at(&long, "  Buffer "), "{name}");
