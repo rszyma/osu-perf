@@ -435,6 +435,26 @@ class Facts:
         return environ
 
     @cached_property
+    def cpu_renderer(self):
+        """What lazer draws with if that is the CPU, or "". From its log, and only one from this start."""
+        data = self.environ.get("XDG_DATA_HOME") or f"{self.environ.get('HOME', '')}/.local/share"
+        folders = [f"{data}/osu"]
+        moved = find(r"^\s*FullPath\s*=\s*(.+?)\s*$", read(f"{data}/osu/storage.ini"))
+        if moved:
+            folders.append(moved)
+        logs = [log for folder in folders for log in paths(f"{glob.escape(folder)}/logs/*.runtime.log")]
+        try:
+            ticks = int(stat_fields(f"/proc/{self.pid}/stat")[19])  # field 22, since the boot
+            started = int(find(r"^btime (\d+)", read("/proc/stat")) or 0) + ticks / os.sysconf("SC_CLK_TCK")
+            logs = [(os.stat(ROOT + log).st_mtime, log) for log in logs]
+        except (OSError, IndexError, ValueError):
+            return ""
+        written, log = max(logs, default=(0, ""))
+        if written < started - 1:  # btime has whole seconds
+            return ""
+        return find(r"(?:GL Renderer|Vulkan Device):\s*((?:llvmpipe|softpipe|SwiftShader).*?)\s*$", read(log))
+
+    @cached_property
     def threads(self):
         """(role, thread) of each thread of osu. The role is Input, Update, Draw, Audio, BASS or ""."""
         # osu-framework runs the Input thread on the main thread, which keeps the process name. The
@@ -1117,6 +1137,12 @@ def cpu_cores(facts):
 # A frame from another GPU than the monitor's has to be copied, and the compositor often draws it again.
 @check("osu", "GPU")
 def gpu(facts):
+    if facts.cpu_renderer:
+        chosen = [name for name in ("__EGL_VENDOR_LIBRARY_FILENAMES", "VK_DRIVER_FILES") if facts.environ.get(name)]
+        hint = "the game found no driver for the graphics card. Check that the driver is installed"
+        if chosen:
+            hint += f", and start the game without {' and '.join(chosen)}, which can pick the wrong one"
+        return warn(f"the CPU draws the game, not the graphics card: {facts.cpu_renderer}", hint)
     monitors = gpus()
     if len(monitors) < 2 or not any(monitors.values()):
         return None

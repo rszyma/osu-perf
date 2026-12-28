@@ -430,6 +430,24 @@ class DoctorTest(unittest.TestCase):
         cycles = "drm-cycles-rcs:\t900\ndrm-total-cycles-rcs:\t99999999"
         self.check({**two, **opened(24, "/dev/dri/renderD129", other, 9, cycles)}, "osu GPU", "warn")
 
+    def test_drawn_by_the_cpu(self):
+        def log(renderer, folder="/home/player/.local/share/osu"):
+            text = f"[verbose]: GL Initialized\n[verbose]: GL Renderer:                {renderer}\n"
+            return {f"{folder}/logs/170.runtime.log": text}
+
+        home = {**OSU, f"{PID}/environ": "HOME=/home/player\0"}
+        llvmpipe = "llvmpipe (LLVM 21.1.8, 256 bits)"
+        result = self.check({**home, **log(llvmpipe)}, "osu GPU", "warn", llvmpipe)
+        self.assertNotIn("without", result["hint"])
+        self.assertNotIn("osu GPU", self.results({**home, **log("NVIDIA GeForce RTX 5050/PCIe/SSE2")}))
+        # The log of an earlier start.
+        self.assertNotIn("osu GPU", self.results({**home, **log(llvmpipe), "/proc/stat": "btime 99999999999\n"}))
+        # A driver picked with a variable, and a data folder which was moved in lazer.
+        picked = {f"{PID}/environ": "HOME=/home/player\0__EGL_VENDOR_LIBRARY_FILENAMES=/mesa.json\0"}
+        self.check({**home, **picked, **log(llvmpipe)}, "osu GPU", "warn", "without __EGL_VENDOR_LIBRARY_FILENAMES")
+        moved = {"/home/player/.local/share/osu/storage.ini": "FullPath = /games/osu\n"}
+        self.check({**home, **moved, **log(llvmpipe, "/games/osu")}, "osu GPU", "warn", llvmpipe)
+
     def test_audio(self):
         self.check(OSU, "osu Audio", "info", "sound server")
         self.check({**OSU, **PLAYING}, "osu Audio", "ok", "period 48 frames (1.00 ms), buffer 96 frames (2.00 ms)")
