@@ -101,6 +101,9 @@ buildDotnetModule (finalAttrs: {
   selfContainedBuild = true;
   dotnetFlags = [
     "-p:RuntimeFrameworkVersion=10.0.16"
+    # Compile ahead of time. Else .NET compiles each function when it first runs, also during the
+    # first map after a start.
+    "-p:PublishReadyToRun=true"
     "-p:Version=${osuVersion}"
     # osu shows this up to the "+".
     "-p:InformationalVersion=${osuVersion}-lazer+source"
