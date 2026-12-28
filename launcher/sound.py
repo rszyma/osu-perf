@@ -39,8 +39,22 @@ def list_devices():
     return devices
 
 
-# The devices at the start of the launcher.
-DEVICE_NAMES = {device.key: device.name for device in list_devices()}
+DEVICES = []
+DEVICE_NAMES = {}
+
+
+def refresh_devices():
+    """Looks which cards are plugged in now. Returns whether that changed."""
+    devices = list_devices()
+    if devices == DEVICES:
+        return False
+    DEVICES[:] = devices
+    DEVICE_NAMES.clear()
+    DEVICE_NAMES.update((device.key, device.name) for device in devices)
+    return True
+
+
+refresh_devices()
 
 
 def volume_db(percent):

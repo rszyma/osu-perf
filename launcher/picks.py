@@ -105,6 +105,10 @@ class Picks:
     def known_card(self):
         return sound.Card(self["device"])
 
+    def forget_card(self):
+        """After a card was plugged in or out."""
+        self.__dict__.pop("known_card", None)
+
     def applies(self, id):
         return not SETTINGS[id].unused_because(self)
 

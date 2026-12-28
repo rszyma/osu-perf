@@ -5,6 +5,7 @@ import os
 import re
 
 import crackles
+import sound
 import system
 from build import Estimates
 from common import (
@@ -69,7 +70,7 @@ class Screen:
                 self.terminal.drop_keys()
                 first = False
             action, self.at = self.terminal.menu(
-                self.hint(typing), header, self.at, rows, typing=typing, poll=self.estimates.poll
+                self.hint(typing), header, self.at, rows, typing=typing, poll=self.poll
             )
             if action == "quit":
                 self.terminal.erase()
@@ -154,7 +155,7 @@ class Screen:
             if setting.id == "pacing":
                 # The line names several settings.
                 problem = problem.replace("⚠ ", "⚠ frame pacing ")
-            if setting.id in ("osu", "pacing"):
+            if setting.id in ("osu", "pacing") or self.is_unplugged(setting):
                 line += f"  {problem}"
             else:
                 # The text is long, and shows below while the cursor is here.
@@ -165,6 +166,10 @@ class Screen:
 
     def warning(self, setting):
         return setting.warning(self.picks) if self.picks.applies(setting.id) else ""
+
+    def is_unplugged(self, setting):
+        """Whether it is the sound card, and not there. Its other warnings are too long for a row."""
+        return setting.id == "device" and self.picks["device"] not in ("skip", *sound.DEVICE_NAMES)
 
     def setting_row(self, setting):
         picks, id = self.picks, setting.id
@@ -196,7 +201,7 @@ class Screen:
         if picks[id] != picks.saved[id]:
             label += CHANGED
         problem = self.warning(setting)
-        if setting.warns_in_row:
+        if setting.warns_in_row or self.is_unplugged(setting):
             label += f"  {problem}" if problem else ""
             problem = setting.solution() if problem and id == "pacing" else ""
         elif "⚠" in problem:
@@ -333,7 +338,22 @@ class Screen:
         while self.terminal.read_key() not in ("enter", "quit"):
             pass
 
+    def poll(self):
+        """Whether something changed while no key was pressed."""
+        devices = self.refresh_devices()
+        return self.estimates.poll() or devices
+
+    def refresh_devices(self):
+        """Looks for cards which were plugged in or out. Returns whether there are any."""
+        if not sound.refresh_devices():
+            return False
+        self.picks.forget_card()
+        if self.open == "device":
+            self.open_choices = SETTINGS["device"].choices(self.picks)
+        return True
+
     def launch(self):
+        self.refresh_devices()  # it can be unplugged since the last key
         problems = self.picks.problems()
         self.live_view = self.at == "launch_live"
         self.status = "\n".join(problems)

@@ -742,6 +742,38 @@ def sound_with_a_device():
     assert "8.71 ms (3 periods)" in m.line()
 
 
+def a_card_can_be_plugged_in_later():
+    m = Launcher(osu="path", picks={"soundcard": "DX1 0"})
+
+    def plug(plugged):
+        for name, text, lines in (("cards", CARDS, slice(2, None)), ("pcm", PCMS, slice(0, 2))):
+            with open(f"{m.home}/asound/{name}", "w") as f:
+                f.write(text if plugged else "".join(text.splitlines(True)[lines]))
+
+    plug(False)
+    m.press("enter")
+    assert "no playback device DX1,0" in m.text() and "OSU RAN" not in m.text(), m.text()
+    m.go("Sound")
+    assert "DX1,0" in m.line() and "⚠ not plugged in" in m.line(), m.line()
+    m.open("Sound", "ALSA device")
+    assert re.search("DX1,0 +⚠ not plugged in", m.line()), m.line()
+    m.press("right")
+    assert "DX1,0" not in m.line(), m.line()
+    m.press("enter")
+    assert "DX1,0" not in m.text(), m.text()
+    plug(True)
+    m.wait(lambda: "DX1,0" in m.text())
+    m.go("DX1,0")
+    m.press("enter")
+    assert "Topping" not in m.line() and "DX1: USB Audio" in m.line(), m.line()
+    plug(False)
+    m.launch()
+    assert "no playback device DX1,0" in m.text(), m.text()
+    plug(True)
+    m.press("enter")
+    m.wait(lambda: "OSU RAN" in m.text())
+
+
 def usb_1_speed_warns():
     for speed, warns in (("12", True), ("480", False), (None, False)):
 
@@ -1098,7 +1130,7 @@ TESTS = [
     sources, local_clones_need_git, deadline_of_the_compositor, each_osu_tells_what_is_left_to_build, undo, key_delay_warns, late_cursor,
     list_of_an_unused_setting_closes,
     only_the_picked_osu_is_explained, system_osu_is_missing,
-    left_and_right, esc_goes_back_to_launch, sound_needs_a_device, sound_with_a_device, usb_1_speed_warns, a_card_which_reads_ahead_warns, the_last_play_crackled, period_of_a_picked_card, a_picked_period_keeps_its_buffer, sample_rate_of_the_card,
+    left_and_right, esc_goes_back_to_launch, sound_needs_a_device, sound_with_a_device, a_card_can_be_plugged_in_later, usb_1_speed_warns, a_card_which_reads_ahead_warns, the_last_play_crackled, period_of_a_picked_card, a_picked_period_keeps_its_buffer, sample_rate_of_the_card,
     profiles, notes_of_the_profiles, notes_leave_out_what_all_profiles_have,
     rename_a_profile, what_is_left_to_build, what_the_live_view_has_to_download, the_card_is_held_while_osu_runs,
     the_card_is_taken_after_the_live_view_is_built, the_card_profile_needs_the_tools_of_pipewire,
