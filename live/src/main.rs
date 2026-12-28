@@ -3,6 +3,7 @@
 
 mod background;
 mod input;
+mod peaks;
 mod session;
 mod sources;
 mod text;

@@ -667,6 +667,7 @@ impl View<'_> {
                 parts.push(part(BUFFER, self.buffer(Some(selection))));
             } else {
                 parts.push(part(BUFFER, self.summary()));
+                parts.push(part(4, self.regular_peaks().into_iter().collect()));
                 parts.push(part(5, self.settings(!self.is_report())));
                 if self.details {
                     parts.push(part(3, self.outside().into_iter().collect()));
@@ -1572,6 +1573,31 @@ impl View<'_> {
             }
         }
         lines
+    }
+
+    /// A step which takes longer at a regular distance. It hides in all other numbers.
+    fn regular_peaks(&self) -> Option<Line> {
+        let (step, rhythm) = self.session.regular_peaks()?;
+        let time = match rhythm.time {
+            us @ ..1_000_000 => format!("{} ms", us / 1000),
+            us => format!("{:.1} s", us as f32 / 1e6),
+        };
+        let often = if rhythm.by_frames {
+            format!("{} frames ({time})", rhythm.frames)
+        } else {
+            time
+        };
+        // The driver counts 1024 batches of work: 3 per frame of the patched lazer, else 2.
+        let nvidia = step == TO_NIRI && matches!(rhythm.frames, 335..=343 | 505..=514);
+        let why = if nvidia && rhythm.by_frames {
+            "NVIDIA's driver, so turn on NVIDIA stutter fix in the launcher"
+        } else {
+            "load has no rhythm, so look for a timer, the driver or another program"
+        };
+        let (name, extra) = (STEP_NAMES[step], rhythm.extra);
+        let text = format!("💡 often every {often}, \"{name}\" takes {extra:.1} ms longer: {why}");
+        let line = Line::styled("  Regular peaks", BOLD).with("   ", PLAIN);
+        Some(line.with(text, color(Color::Tip)))
     }
 
     /// What happened outside of maps, which no other number contains.

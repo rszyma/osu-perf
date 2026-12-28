@@ -116,6 +116,10 @@ Only [tearing](patched-niri.md#tearing) or a faster monitor makes it shorter, or
 Your hits and their sound do not wait for it.
 With tearing, the patched lazer also starts a frame at once for a key press, so keys hardly wait.
 
+**Regular peaks** is a line that only shows up if one step takes longer again and again at the same distance, such as every 340 frames.
+A busy PC has no such rhythm, so it points to a timer, a driver or another program.
+These frames are too rare for the averages: this line would have found the [pause of the NVIDIA driver](fixes.md#turn-off-the-statistics-of-the-nvidia-driver) at once.
+
 "On the way to niri" starts when the GPU has finished the frame, and ends when the compositor has it.
 The graphics driver, the connection or the compositor can take this time, and the live view cannot tell which.
 

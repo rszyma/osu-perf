@@ -8,6 +8,7 @@ use crate::input::{
     Check, Clocks, Game, Input, LateFrame, NiriFrame, NiriOutput, NiriPress, OsuFrame, OsuLine,
     SoundBuffer, Suspect,
 };
+use crate::peaks::{Peaks, Rhythm};
 use crate::view::{plural, thousands};
 
 /// The steps from an input to the screen.
@@ -920,6 +921,9 @@ pub struct Session {
     pub rates: BTreeMap<u32, u32>,
     /// Without the frames right after a break or a start.
     pub spread: Spread,
+    /// The frames in which each step took clearly longer, after the first ones of a map.
+    peaks: [Peaks; STEPS],
+    settled_frames: u64,
     pub slowest_press: Option<f32>,
     /// The first press of each update, by the start of the update in nanoseconds.
     key_presses: BTreeMap<u64, KeyPress>,
@@ -1023,6 +1027,17 @@ impl Session {
         } else {
             self.typical_steps()
         }
+    }
+
+    /// The step which loses the most time in regular peaks.
+    pub fn regular_peaks(&self) -> Option<(usize, Rhythm)> {
+        let rhythms = self.peaks.iter().enumerate();
+        rhythms
+            .filter_map(|(step, peaks)| Some((step, peaks.rhythm()?)))
+            .max_by(|(_, a), (_, b)| {
+                let lost = |rhythm: &Rhythm| rhythm.share * f64::from(rhythm.extra);
+                lost(a).total_cmp(&lost(b))
+            })
     }
 
     /// For the same frames as `typical_steps`.
@@ -2198,6 +2213,14 @@ impl Session {
             self.full_frames += u32::from(frame.full);
             *self.rates.entry(frame.refresh_us).or_default() += 1;
             self.summary.add(frame);
+        }
+        for frame in frames.iter().filter(|frame| !frame.after_break) {
+            self.settled_frames += 1;
+            let steps = frame.steps();
+            for step in [UPDATES, DRAWS, GPU, TO_NIRI, WAITS_FOR_NIRI, RENDERS] {
+                let extra = steps[step] - normal[step];
+                self.peaks[step].add(self.settled_frames, frame.shown, extra);
+            }
         }
         let second = self.second_of(time, &frames, usual);
         // The first frames of a map are slower, and no other number of the session counts them.
