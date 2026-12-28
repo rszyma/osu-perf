@@ -904,9 +904,10 @@ class FrameLog(Switch):
 
         The file grows by about 100 MB per hour at 180 Hz. lazer empties it at each start, so only the last session stays.
         Needs an osu-framework source with OSU_FRAMEWORK_FRAME_LOG; others ignore it.
+        Older ones write nothing while frame pacing is off.
     """
     default = "0"  # it writes about 100 MB per hour at 180 Hz
-    needs = (PATCHED_OSU, WAYLAND, PACING)
+    needs = (PATCHED_OSU, WAYLAND)
 
     def from_env(self, value):
         return "1"  # the variable is the path of the log
