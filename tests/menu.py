@@ -264,7 +264,7 @@ def no_gray_values(group):
     m = Launcher(picks={"soundcard": "Fake 0", "period": "64", "mesa-fix": "on", "click-delay": "0"})
     m.go(group)
     m.press("enter")
-    # Tearing needs JIT VSync off, so it is gray here.
+    # Tearing needs the patched compositor, so it is gray here.
     for name in [line[2:24] for line in m.screen.display if "│" in line and "│ Tearing " not in line]:
         m.go(name)
         seen = []
@@ -785,15 +785,16 @@ def tearing_loads_the_other_niri_config():
     m.open("Graphics", "Tearing")
     assert "—" in m.line() and "only in the patched compositor" in m.text().lower(), m.text()
     env = {"OSU_PERF_NIRI_KDL": "/normal.kdl", "OSU_PERF_NIRI_TEARING_KDL": "/tearing.kdl"}
-    for value, config in (("0", "normal"), ("1", "tearing")):
-        m = Niri(osu="path", env=env, picks={"tearing": value})
+    # JIT VSync can stay on, as it pauses while lazer tears.
+    for value, config, pacing in (("0", "normal", "1"), ("1", "tearing", "1"), ("1", "tearing", "0")):
+        m = Niri(osu="path", env=env, picks={"tearing": value, "frame-pacing": pacing})
         m.launch()
         m.wait(lambda: "OSU RAN" in m.text())
         with open(m.home + "/niri.log") as f:
             assert f.read() == f"msg action load-config-file --path /{config}.kdl\n"
     m = Niri(env=env, picks={"tearing": "1"})
     m.open("Graphics", "Tearing")
-    assert "only with jit vsync off" in m.text().lower(), m.text()
+    assert "—" not in m.line() and "JIT VSync can stay on" in " ".join(m.text().split()), m.text()
 
 
 def usb_1_speed_warns():

@@ -42,10 +42,6 @@ PATCHED_OSU = Need("only for the patched lazer", reads_framework_settings)
 WAYLAND = Need("only on Wayland", lambda picks: picks["video"] != "x11")
 PATCHED_MESA = Need("only with a patched Mesa", lambda picks: picks["mesa"] != "off")
 PACING = Need("only with JIT VSync on", lambda picks: picks["pacing"] != "0")
-# With it, lazer makes one frame per refresh, just before the refresh.
-NO_PACING = Need(
-    "only with JIT VSync off", lambda picks: not picks.applies("pacing") or picks["pacing"] == "0"
-)
 OUR_NIRI = Need(
     "only in the patched compositor (#tty)", lambda picks: bool(os.environ.get("OSU_PERF_NIRI_TEARING_KDL"))
 )
@@ -375,12 +371,13 @@ class Tearing(Switch):
         The compositor swaps to a new frame while the display still draws the old one, instead of waiting for the next refresh.
         On average, that was 1.3 ms faster than JIT VSync at 180 Hz, and 6.7 ms at 60 Hz (partly calculated).
 
-        In lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more: with fewer frames, there is little to gain.
+        JIT VSync can stay on: it pauses while lazer tears, so lazer then draws as many frames as it can, and it comes back when lazer does not tear.
+        With JIT VSync off, set the frame limiter of lazer to "Unlimited" or "2x refresh rate" or more: with fewer frames, there is little to gain.
         Only fullscreen windows tear, and only while nothing is above them, such as a notification.
         In your own niri config, the window rule `allow-tearing true` does the same.
     """
     default = "0"
-    needs = (OUR_NIRI, NO_PACING)
+    needs = (OUR_NIRI,)
 
 
 class Mesa(Setting):

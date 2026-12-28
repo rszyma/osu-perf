@@ -98,8 +98,7 @@ On average, it was [1.3 ms faster than JIT VSync at 180 Hz, and 6.7 ms at 60 Hz]
 
 It is off by default, and everything else on the desktop stays clean and is still drawn late.
 
-- **In the `#tty` mode:** in the launcher, open "Frames and input" and turn "Just-in-time VSync" off, if you play the patched lazer.
-  Then open "Graphics" and turn "Tearing" on.
+- **In the `#tty` mode:** in the launcher, open "Graphics" and turn "Tearing" on.
 - **In your own niri:** add this to `~/.config/niri/config.kdl`:
 
   ```kdl
@@ -109,7 +108,8 @@ It is off by default, and everything else on the desktop stays clean and is stil
   }
   ```
 
-In lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more.
+With the patched lazer, just-in-time VSync can stay on: it pauses while lazer tears, so lazer draws as many frames as it can.
+With just-in-time VSync off, or with the official lazer, set the frame limiter to "Unlimited" or "2x refresh rate" or more.
 Lazer tears only in fullscreen, and only while nothing is above it, such as a notification.
 It needs Linux 6.11 or later, and is tested only on an AMD GPU.
 To see if it tears, open the doctor in the [live view](live-latency-breakdown.md) with `d` after a map: the line "Tearing" tells.
