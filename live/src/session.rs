@@ -893,6 +893,9 @@ pub struct Session {
     pub outside_seconds: Vec<Second>,
     pub typical: Typical,
     pub ready_typical: Typical,
+    /// The same and `spread` for the frames without tearing, and for those with it. An average of both
+    /// would be true for neither.
+    by_mode: [(Typical, Typical, Spread); 2],
     /// How long the update and the draw thread ran in the frames which were not late: the sum in
     /// milliseconds, and the number of frames.
     ran: [(f64, u32); 2],
@@ -971,11 +974,48 @@ impl Session {
         }
     }
 
+    /// Whether tearing was on for a part of the maps, so that the numbers of all frames say little.
+    pub fn is_mixed(&self) -> bool {
+        let torn = u64::from(self.summary.torn.unwrap_or(0)) * 100;
+        let frames = u64::from(self.summary.frames);
+        (frames * 2..=frames * 98).contains(&torn)
+            && [false, true]
+                .iter()
+                .all(|torn| self.steps_with(*torn).is_some())
+    }
+
+    /// The typical steps of the frames with tearing, or of those without it.
+    pub fn steps_with(&self, tearing: bool) -> Option<[f32; STEPS]> {
+        let (typical, ready, _) = &self.by_mode[usize::from(tearing)];
+        if self.full() { typical } else { ready }.steps()
+    }
+
+    /// Of all frames, or only of those with or without tearing, whichever were more, if both were on.
     pub fn typical_steps(&self) -> Option<[f32; STEPS]> {
-        if self.full() {
+        if self.is_mixed() {
+            self.steps_with(self.summary.is_tearing())
+        } else if self.full() {
             self.typical.steps()
         } else {
             self.ready_typical.steps()
+        }
+    }
+
+    /// The typical steps to compare this frame with.
+    pub fn typical_steps_for(&self, frame: &Frame) -> Option<[f32; STEPS]> {
+        if self.is_mixed() {
+            self.steps_with(frame.torn == Some(true))
+        } else {
+            self.typical_steps()
+        }
+    }
+
+    /// For the same frames as `typical_steps`.
+    pub fn typical_spread(&self) -> &Spread {
+        if self.is_mixed() {
+            &self.by_mode[usize::from(self.summary.is_tearing())].2
+        } else {
+            &self.spread
         }
     }
 
@@ -1858,6 +1898,7 @@ impl Session {
         self.typical = Typical::default();
         self.ready_typical = Typical::default();
         self.spread = Spread::default();
+        self.by_mode = Default::default();
         self.rates.clear();
         for frame in &mut self.frames {
             frame.in_map = false;
@@ -2135,6 +2176,9 @@ impl Session {
         for frame in &frames {
             if !frame.after_break {
                 self.spread.add(frame);
+                self.by_mode[usize::from(frame.torn == Some(true))]
+                    .2
+                    .add(frame);
             }
             self.full_frames += u32::from(frame.full);
             *self.rates.entry(frame.refresh_us).or_default() += 1;
@@ -2145,6 +2189,12 @@ impl Session {
         let settled: Vec<Frame> = frames.iter().filter(|f| !f.after_break).copied().collect();
         self.typical.merge(&Typical::of(&settled, true));
         self.ready_typical.merge(&Typical::of(&settled, false));
+        let (torn, others): (Vec<Frame>, Vec<Frame>) =
+            settled.iter().partition(|frame| frame.torn == Some(true));
+        for ((typical, ready, _), frames) in self.by_mode.iter_mut().zip([others, torn]) {
+            typical.merge(&Typical::of(&frames, true));
+            ready.merge(&Typical::of(&frames, false));
+        }
         self.seconds.push(second);
     }
 
@@ -2828,6 +2878,39 @@ mod tests {
             // half a refresh before that.
             let latency = session.typical_latency().unwrap() - refresh_us as f32 / 2000.;
             assert!((3.7..3.9).contains(&latency), "{latency}");
+        }
+    }
+
+    #[test]
+    fn tells_the_latency_with_and_without_tearing() {
+        let recording = Simulation::default().run(&story("smooth"));
+        let half = recording.lines().count() / 2;
+        // From the middle on, or always, or never.
+        let session = |from: usize| {
+            let lines = recording.lines().enumerate().map(|(i, line)| {
+                let told = format!("\"direct_scanout\":true,\"torn\":{}", i >= from);
+                line.replace("\"direct_scanout\":true", &told) + "\n"
+            });
+            play(&lines.collect::<String>())
+        };
+        let mixed = session(half);
+        assert!(mixed.is_mixed());
+        let text = panel(&mixed);
+        assert!(
+            text.contains("tearing, 3") || text.contains("tearing, 6"),
+            "{text}"
+        );
+        assert!(text.contains("Steps of the frames with"), "{text}");
+        assert!(!text.contains("frames per second"), "{text}");
+        for from in [0, usize::MAX] {
+            let session = session(from);
+            assert!(!session.is_mixed());
+            let text = panel(&session);
+            assert!(text.contains("Steps of all frames"), "{text}");
+            assert!(
+                !text.contains("without it") && !text.contains("with it"),
+                "{text}"
+            );
         }
     }
 

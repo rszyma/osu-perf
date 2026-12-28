@@ -866,6 +866,15 @@ impl View<'_> {
             let place = self.in_gameplay();
             let mut line = Line::plain(format!("Typical latency{place}: "));
             line.push(format!("{latency:.2} ms"), self.compared(latency));
+            let other = session.steps_with(!session.summary.is_tearing());
+            if let Some(other) = other.filter(|_| session.is_mixed()) {
+                let other: f32 = other.iter().sum();
+                let [this, that] = match session.summary.is_tearing() {
+                    true => ["with", "without"],
+                    false => ["without", "with"],
+                };
+                line.push(format!(" {this} tearing, {other:.2} ms {that} it"), PLAIN);
+            }
             line.push(".", PLAIN);
             if let Some(last) = self.last_latency {
                 let text = format!(" In the session before: {last:.2} ms.");
@@ -938,9 +947,23 @@ impl View<'_> {
         }
         let row = |name: &str| Line::styled(format!("  {name:<10}"), BOLD);
         let mut lines = Vec::new();
-        if let (Some(latency), Some(steps)) = (session.typical_latency(), session.typical_steps()) {
-            let mut line = row("Picture");
+        // Both ways of a mixed session, or all frames.
+        let modes = if session.is_mixed() {
+            vec![
+                (session.steps_with(true), "   with tearing"),
+                (session.steps_with(false), "   without tearing"),
+            ]
+        } else {
+            vec![(session.typical_steps(), "")]
+        };
+        for (i, (steps, mode)) in modes.into_iter().enumerate() {
+            let Some(steps) = steps else {
+                continue;
+            };
+            let latency: f32 = steps.iter().sum();
+            let mut line = row(if i == 0 { "Picture" } else { "" });
             line.push(format!("{latency:.2} ms"), self.compared(latency));
+            line.push(mode, PLAIN);
             let wait = steps[WAITS_FOR_UPDATE];
             let osu: f32 = steps[UPDATES..NIRI].iter().sum();
             let rest: f32 = steps[NIRI..].iter().sum();
@@ -1349,7 +1372,7 @@ impl View<'_> {
             line.push(mark, if dim { DIM } else { style });
         }
         let label = if self.knows_torn() {
-            "  ━ direct (good)   ▪ tearing (good, fastest)   ■ composited (bad)"
+            "  ━ direct (good)   ▪ tearing (good)   ■ composited (bad)"
         } else {
             "  ━ direct (good)   ■ composited (bad)"
         };
@@ -1746,7 +1769,7 @@ impl View<'_> {
     /// The steps of all frames, one after the other, and how much longer each one can take.
     fn all_steps(&self) -> Vec<Line> {
         let session = self.session;
-        let spread = &session.spread;
+        let spread = session.typical_spread();
         let Some(typical) = session.typical_steps() else {
             return Vec::new();
         };
@@ -1809,9 +1832,14 @@ impl View<'_> {
         let end = ends.fold(total, f32::max).min(total * 2.5).max(0.01);
         let scale = Scale { end, columns };
 
+        let which = match (session.is_mixed(), session.summary.is_tearing()) {
+            (false, _) => "all frames",
+            (true, true) => "the frames with tearing",
+            (true, false) => "the frames without tearing",
+        };
         // The names of the columns are between the legend and the bars, which look alike.
         let mut lines = vec![
-            Line::styled("  Steps of all frames, ms", BOLD)
+            Line::styled(format!("  Steps of {which}, ms"), BOLD)
                 .with("   ━ longer in the slowest 1 %", DIM),
             Line::styled(format!("  {:<24}{}", "", number_names("slowest 1 %")), DIM),
         ];
@@ -1839,7 +1867,7 @@ impl View<'_> {
         let session = self.session;
         let full = session.full();
         let frame = selection.frame;
-        let Some(typical) = session.typical_steps() else {
+        let Some(typical) = session.typical_steps_for(&frame) else {
             return Vec::new();
         };
         let steps = frame.steps();
@@ -2906,14 +2934,15 @@ impl View<'_> {
         }
         if session.is_osu() {
             let mut parts = Vec::new();
-            if let Some(made) = session.made_per_second() {
+            // An average of both would be wrong for both.
+            if let Some(made) = session.made_per_second().filter(|_| !session.is_mixed()) {
                 parts.push(format!("makes {made:.0} frames per second"));
             }
             let clocks = session.latest_clocks();
             if let Some(delay) = clocks.and_then(|clocks| clocks.click_delay_ms) {
                 parts.push(format!("Key delay {delay:.2} ms"));
             }
-            if session.made_per_second().is_none() {
+            if session.made_per_second().is_none() && !session.is_mixed() {
                 parts.splice(0..0, self.frame_rate());
             }
             if !parts.is_empty() {
@@ -3424,7 +3453,7 @@ mod tests {
     fn the_labels_fit_next_to_a_full_chart() {
         for width in [120, 130, 150, 200] {
             let used = LEFT + candle_columns(width);
-            let legend = "  ━ direct (good)   ▪ tearing (good, fastest)   ■ composited (bad)";
+            let legend = "  ━ direct (good)   ▪ tearing (good)   ■ composited (bad)";
             for label in [legend.to_owned(), format!("  {BUFFER_LEGEND}")] {
                 assert!(used + label.chars().count() <= width, "{width}: {label}");
             }
