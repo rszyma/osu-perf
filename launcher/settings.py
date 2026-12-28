@@ -716,7 +716,7 @@ class Slots(Number):
         This sets a limit of FPS as a multiple of monitor Hz.
         Increasing this number will increase maximum FPS limit the game will generate.
         However, very important thing to understand, that you have to unlearn from both stable and lazer,
-        is that, with Frame Pacer enabled, generating FPS above monitor Hz does NOT impact your latency AT ALL.
+        is that, with Frame Pacer enabled, generating FPS above monitor Hz does NOT lower your latency AT ALL.
 
         The only thing more FPS will do is:
         - Generate more CPU/GPU load and waste electricity;
@@ -725,9 +725,12 @@ class Slots(Number):
         So it's recommended to start with 1, and only increase if you're experiencing any frame drops or unevenness.
         Raise it until they disappear.
 
+        Keep it at 1 if your compositor draws right after each refresh, such as niri without max-render-time, or Hyprland:
+        it would take the first of the frames too early, and the newest one then waits for almost a whole refresh (from the source code of niri, not measured).
+
         Note on VRR:
         If both your monitor and compositor support VRR, you should enable it, and then set this option to 1 and forget about it.
-        That's because the types of frame delays/drops that the values >1 intend to fix just don't happen with VRR on.
+        That's because the types of frame delays/drops that the values >1 intend to fix hardly happen with VRR on.
     """
     default = "1"  # not unset: older versions of osu-framework then draw as many as the frame limiter allows
     limits = (1, 8)
@@ -815,7 +818,7 @@ class UpdateRate(Number):
     about = "higher lowers input latency, for more CPU and GPU time"
     help = """
         Input waits less for the next frame then.
-        With a frame limiter of Unlimited, or a limit at or above this rate, each frame is also drawn right away.
+        Without frame pacing, and with a frame limiter of Unlimited or at least this rate, each frame is also drawn right away.
         Only the patched build reads it.
     """
     limits, unit = (60, 10000), "Hz"
