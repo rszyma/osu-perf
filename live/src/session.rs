@@ -1604,6 +1604,9 @@ impl Session {
             let since = state.since / 1000;
             if self.in_map.back().is_none_or(|(last, _)| *last < since) {
                 let in_map = matches!(state.state.as_str(), "playing" | "replay");
+                if self.in_map.is_empty() && !in_map {
+                    self.start_was_outside();
+                }
                 self.in_map.push_back((since, in_map));
             }
         }
@@ -1770,6 +1773,20 @@ impl Session {
     }
 
     /// Whether the game was in a map at this time, or does not tell.
+    /// Until osu! tells what it does, all frames count as in a map. They were not if it is in a menu then.
+    fn start_was_outside(&mut self) {
+        self.outside = std::mem::take(&mut self.summary);
+        self.outside_seconds = std::mem::take(&mut self.seconds);
+        self.outside_full_frames = std::mem::take(&mut self.full_frames);
+        self.typical = Typical::default();
+        self.ready_typical = Typical::default();
+        self.spread = Spread::default();
+        self.rates.clear();
+        for frame in &mut self.frames {
+            frame.in_map = false;
+        }
+    }
+
     fn is_in_map(&self, time: u64) -> bool {
         let next = self.in_map.partition_point(|(since, _)| *since <= time);
         match next.checked_sub(1) {
@@ -2409,6 +2426,34 @@ mod tests {
             old.push('\n');
         }
         old
+    }
+
+    #[test]
+    fn frames_before_the_log_of_a_menu_are_outside_of_maps() {
+        let recording = Simulation::default().run(&[Story::Good; 12]);
+        let mut from_osu = 0;
+        let late: Vec<_> = recording
+            .lines()
+            .filter(|line| {
+                from_osu += u32::from(line.starts_with("{\"time\":"));
+                !line.starts_with("{\"version\":")
+                    && (from_osu > 3 || !line.starts_with("{\"time\":"))
+            })
+            .map(|line| {
+                let menu = r#""states":[{"since":1000,"state":"menu"}]"#;
+                match line.split_once("\"states\":[") {
+                    Some((before, after)) => {
+                        let after = after.split_once(']').unwrap().1;
+                        format!("{before}{menu}{after}")
+                    }
+                    None => line.to_owned(),
+                }
+            })
+            .collect();
+        let session = play(&late.join("\n"));
+        assert_eq!(session.summary.frames, 0);
+        assert!(session.outside.frames > 0 && session.full());
+        assert!(session.frames.iter().all(|frame| !frame.in_map));
     }
 
     #[test]

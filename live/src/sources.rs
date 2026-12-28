@@ -188,20 +188,23 @@ pub fn follow_osu(path: PathBuf, events: Sender<Event>) {
 
 /// The complete lines after `position`. The first time, only the ones of the last seconds, and none if
 /// osu! does not write the file now: it can be from a session before, and this osu! may not write one.
-fn read_new(path: &Path, position: &mut Option<u64>) -> io::Result<Vec<String>> {
+fn read_new(path: &Path, position: &mut Option<(u64, Vec<u8>)>) -> io::Result<Vec<String>> {
     const RECENT: u64 = 200_000;
     // osu! writes a line about every second.
     const OLD: Duration = Duration::from_secs(5);
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     let len = metadata.len();
+    // A new log can be as long as the old one was, but its first line has another time.
+    let mut head = Vec::new();
+    file.by_ref().take(100).read_to_end(&mut head)?;
     if position.is_none() && metadata.modified()?.elapsed().is_ok_and(|age| age > OLD) {
-        *position = Some(len);
+        *position = Some((len, head));
         return Ok(Vec::new());
     }
     let mut in_line = false;
-    let start = match *position {
-        Some(position) if position <= len => position,
+    let start = match position {
+        Some((position, old)) if *position <= len && head.starts_with(old) => *position,
         Some(_) => 0,
         None => {
             in_line = len > RECENT;
@@ -223,7 +226,7 @@ fn read_new(path: &Path, position: &mut Option<u64>) -> io::Result<Vec<String>> 
             lines.push(String::from_utf8_lossy(&line).trim_end().to_owned());
         }
     }
-    *position = Some(position_now);
+    *position = Some((position_now, head));
     Ok(lines)
 }
 
@@ -1209,6 +1212,10 @@ mod tests {
         // osu! truncates it.
         fs::write(&path, "new\n").unwrap();
         assert_eq!(read_new(&path, &mut position).unwrap(), ["new"]);
+
+        // Also when the new one is already as long as the old one.
+        fs::write(&path, "two\n").unwrap();
+        assert_eq!(read_new(&path, &mut position).unwrap(), ["two"]);
 
         // Of a long log, only the end counts, from the start of a line.
         fs::write(&path, format!("{}\nlast\n", "x".repeat(300_000))).unwrap();
