@@ -10,16 +10,19 @@ use crate::input::{
 };
 use crate::view::{plural, thousands};
 
-/// The steps of a frame, from the start of its update to the screen.
-pub const STEPS: usize = 7;
-pub const UPDATES: usize = 0;
-pub const DRAWS: usize = 2;
-pub const GPU: usize = 3;
+/// The steps from an input to the screen.
+pub const STEPS: usize = 8;
+/// How long an input waits on average for the next update which gets to the screen. Without it,
+/// tearing would look slower than one frame per refresh, as the many frames make the GPU busy.
+pub const WAITS_FOR_UPDATE: usize = 0;
+pub const UPDATES: usize = 1;
+pub const DRAWS: usize = 3;
+pub const GPU: usize = 4;
 /// The first step of niri.
-pub const NIRI: usize = 4;
-pub const WAITS_FOR_NIRI: usize = 4;
-pub const RENDERS: usize = 5;
-pub const WAITS_FOR_SCREEN: usize = 6;
+pub const NIRI: usize = 5;
+pub const WAITS_FOR_NIRI: usize = 5;
+pub const RENDERS: usize = 6;
+pub const WAITS_FOR_SCREEN: usize = 7;
 
 const SECOND: u64 = 1_000_000;
 /// How many frames to keep with all their steps: about 90 minutes at 180 Hz.
@@ -267,16 +270,18 @@ impl Frame {
                 us(osu.gpu).unwrap_or(*ready),
             ])
         });
-        let first = known.unwrap_or([*ready; NIRI + 1]);
+        let first = known.unwrap_or([*ready; NIRI]);
 
         let mut starts = [0; STEPS];
         let mut last = 0;
         let times = first.into_iter().chain([niri.started_us, niri.queued_us]);
-        for (start, time) in starts.iter_mut().zip(times) {
+        for (start, time) in starts[UPDATES..].iter_mut().zip(times) {
             // niri plans the start of a redraw before it knows how late a frame comes.
             last = time.max(last).min(niri.shown_us);
             *start = (niri.shown_us - last) as u32;
         }
+        // Only the frame before tells how long an input waits, see `set_wait`.
+        starts[WAITS_FOR_UPDATE] = starts[UPDATES];
         Self {
             shown: niri.shown_us,
             refresh_us: waiting.refresh_us,
@@ -314,10 +319,25 @@ impl Frame {
 
     /// When its update started, in microseconds of the monotonic clock.
     fn updated(&self) -> u64 {
-        self.shown.saturating_sub(self.starts[0].into())
+        self.shown.saturating_sub(self.starts[UPDATES].into())
     }
 
-    /// From the osu! update (or, if not `full`, from when the frame was ready) to the screen, in
+    /// An input can come at any time since the update of the frame shown before, so it waits for half
+    /// of that on average. After a break, it is the same as before the break.
+    fn set_wait(&mut self, before: Option<&Self>) {
+        let wait = match before.filter(|before| before.full) {
+            Some(before) if self.gap > 0 => {
+                (self.updated().saturating_sub(before.updated()) / 2) as u32
+            }
+            Some(before) => before.starts[WAITS_FOR_UPDATE] - before.starts[UPDATES],
+            None => self.refresh_us / 2,
+        };
+        if self.full {
+            self.starts[WAITS_FOR_UPDATE] = self.starts[UPDATES] + wait;
+        }
+    }
+
+    /// From an input (or, if not `full`, from when the frame was ready) to the screen, in
     /// microseconds.
     pub fn latency_us(&self, full: bool) -> u32 {
         self.starts[if full { 0 } else { NIRI }]
@@ -454,7 +474,7 @@ impl Spread {
         self.left.add(frame.left);
         self.niri.add(frame.starts[NIRI]);
         if frame.full {
-            self.osu.add(frame.starts[0] - frame.starts[NIRI]);
+            self.osu.add(frame.starts[UPDATES] - frame.starts[NIRI]);
             self.total.add(frame.starts[0]);
         }
     }
@@ -942,7 +962,7 @@ impl Session {
         Some((first, last))
     }
 
-    /// Whether the latency starts at the osu! update, instead of when the frame was ready.
+    /// Whether the latency starts at the input, instead of when the frame was ready.
     pub fn full(&self) -> bool {
         // Before the first map, the frames of the menus tell it.
         match self.summary.frames {
@@ -2017,6 +2037,7 @@ impl Session {
                 self.break_ended = frame.shown;
             }
             frame.after_break = frame.shown < self.break_ended + SETTLE;
+            frame.set_wait(last.as_ref());
             last = Some(*frame);
         }
 
@@ -2803,10 +2824,38 @@ mod tests {
             let session = play(&simulation.run(&story("smooth")));
             assert_eq!(session.summary.lost, 0);
             assert_eq!(session.seconds.len(), 60);
-            // As simulated: 1.95 ms of osu!, and 0.7 + 1.12 ms until the VBlank.
-            let latency = session.typical_latency().unwrap();
+            // As simulated: 1.95 ms of osu!, and 0.7 + 1.12 ms until the VBlank. An input waits for
+            // half a refresh before that.
+            let latency = session.typical_latency().unwrap() - refresh_us as f32 / 2000.;
             assert!((3.7..3.9).contains(&latency), "{latency}");
         }
+    }
+
+    #[test]
+    fn counts_the_wait_for_the_next_update() {
+        let frame = |update: u64, full: bool, gap: u32, before: Option<&Frame>| {
+            let simulated = play(&Simulation::default().run(&story("smooth")));
+            let mut frame = *simulated.frames.back().unwrap();
+            frame.shown = update + 3000;
+            frame.starts = [3000, 3000, 2900, 2800, 2600, 1000, 900, 800];
+            (frame.full, frame.gap) = (full, gap);
+            frame.set_wait(before);
+            frame
+        };
+        let wait = |frame: &Frame| (frame.steps()[WAITS_FOR_UPDATE] * 1000.).round();
+        let first = frame(100_000, true, 0, None);
+        assert_eq!(wait(&first), (first.refresh_us / 2) as f32);
+        let paced = frame(105_600, true, 5600, Some(&first));
+        assert_eq!((wait(&paced), paced.latency_us(true)), (2800., 5800));
+        assert_eq!(paced.updated(), 105_600);
+        // Many more frames, so less of a wait.
+        let torn = frame(107_000, true, 1400, Some(&paced));
+        assert_eq!(wait(&torn), 700.);
+        // The time of a break is no wait.
+        let after_break = frame(9_000_000, true, 0, Some(&torn));
+        assert_eq!(wait(&after_break), 700.);
+        let unknown = frame(9_001_400, false, 1400, Some(&after_break));
+        assert_eq!(wait(&unknown), 0.);
     }
 
     #[test]
@@ -3651,7 +3700,8 @@ mod tests {
             assert!(session.output.guessed);
             assert!(session.rates.len() > 1, "{:?}", session.rates);
             let text = panel(&session);
-            assert!(text.contains("  one refresh\n"), "{text}");
+            // One line for all columns.
+            assert!(text.contains("  2 refreshes\n"), "{text}");
             assert!(!text.contains("refresh at"), "{text}");
         }
     }
@@ -3946,7 +3996,8 @@ mod tests {
             cells.filter(|(_, c)| *c == '┄').map(|(i, _)| i).collect()
         };
         assert_eq!(dashes(&slow), [0, 1, 2, 3, 8, 9, 10, 11], "{text}");
-        assert_eq!(dashes(&fast), [4, 5, 6, 7], "{text}");
+        // The bars are as high as this line, so they can cover it.
+        assert!(dashes(&fast).iter().all(|i| (4..8).contains(i)), "{text}");
         assert!(
             text.contains("22.2 ms ┤") && text.contains("16.7 ms ┤"),
             "{text}"

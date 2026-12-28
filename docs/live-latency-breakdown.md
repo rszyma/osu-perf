@@ -65,7 +65,7 @@ The row "cause" has the first letter of each:
 
 | Row | What it shows | Good |
 |---|---|---|
-| Latency | from the game update to the screen | low and short lines |
+| Latency | from an input to the screen on average: the wait for the next game update that is shown, then lazer and the compositor | low and short lines |
 | stutter | how many refreshes the longest frame stayed | no number |
 | scanout (only in the patched niri) | `━` direct, `▪` direct with [tearing](patched-niri.md#tearing), `■` drawn again by the compositor | `━` or `▪` |
 | audio buffer | how full the buffer of the sound card stayed | high bars, no `x` |

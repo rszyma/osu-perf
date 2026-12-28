@@ -6,7 +6,7 @@ use crate::input::{Check, Clocks, Game, SoundBuffer};
 use crate::session::{
     Cause, CauseSummary, DRAWS, Frame, GPU, Held, Histogram, KeyPress, LateReason, NIRI,
     PressTimes, RENDERS, STEPS, Second, Session, SoundLevels, Summary, UPDATES, WAITS_FOR_NIRI,
-    WAITS_FOR_SCREEN, Why, at_least,
+    WAITS_FOR_SCREEN, WAITS_FOR_UPDATE, Why, at_least,
 };
 use crate::text::{self, BLOCK, BOLD, Color, DIM, Line, PLAIN, Style, color};
 
@@ -26,6 +26,7 @@ const WIDEST: usize = 120;
 const ZOOM_COLUMNS: usize = 60;
 
 const STEP_NAMES: [&str; STEPS] = [
+    "waits for update",
     "updates",
     "waits to draw",
     "CPU prepares",
@@ -36,7 +37,7 @@ const STEP_NAMES: [&str; STEPS] = [
 ];
 /// All steps after the GPU, if no niri tells them apart.
 const AFTER_GPU: &str = "waits until shown";
-const IS_WORK: [bool; STEPS] = [true, false, true, true, false, true, false];
+const IS_WORK: [bool; STEPS] = [false, true, false, true, true, false, true, false];
 
 const CPU_TIP: &str =
     "echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor";
@@ -940,12 +941,17 @@ impl View<'_> {
         if let (Some(latency), Some(steps)) = (session.typical_latency(), session.typical_steps()) {
             let mut line = row("Picture");
             line.push(format!("{latency:.2} ms"), self.compared(latency));
-            let osu: f32 = steps[..NIRI].iter().sum();
+            let wait = steps[WAITS_FOR_UPDATE];
+            let osu: f32 = steps[UPDATES..NIRI].iter().sum();
             let rest: f32 = steps[NIRI..].iter().sum();
             line.push(
                 match (session.full(), &session.without_niri) {
-                    (true, None) => format!("   lazer {osu:.2}, niri {rest:.2}"),
-                    (true, Some(_)) => format!("   lazer {osu:.2}, until shown {rest:.2}"),
+                    (true, None) => {
+                        format!("   wait for update {wait:.2}, lazer {osu:.2}, niri {rest:.2}")
+                    }
+                    (true, Some(_)) => format!(
+                        "   wait for update {wait:.2}, lazer {osu:.2}, until shown {rest:.2}"
+                    ),
                     (false, _) => "   from when a frame is ready".to_owned(),
                 },
                 PLAIN,
@@ -1174,7 +1180,7 @@ impl View<'_> {
         let slowest = refreshes_us.clone().max();
         let refresh = slowest.map_or(session.output.refresh(), |us| us as f32 / 1000.);
         let from = if session.full() {
-            "  Latency, from the lazer update to the screen"
+            "  Latency, from an input to the screen"
         } else {
             "  Latency, from when a frame is ready to the screen"
         };
@@ -1756,12 +1762,21 @@ impl View<'_> {
 
         let mut rows = Vec::new();
         if full {
-            rows.push(("", "update to screen", total, &spread.total, None));
-            rows.push(("├─ ", "lazer", sum(0..NIRI), &spread.osu, None));
+            rows.push(("", "input to screen", total, &spread.total, None));
+            let wait = WAITS_FOR_UPDATE;
+            let spread_of_wait = &spread.steps[wait];
+            rows.push((
+                "├─ ",
+                STEP_NAMES[wait],
+                typical[wait],
+                spread_of_wait,
+                Some(wait),
+            ));
+            rows.push(("├─ ", "lazer", sum(UPDATES..NIRI), &spread.osu, None));
         } else {
             rows.push(("", "ready to screen", total, &spread.niri, None));
         }
-        for i in first..STEPS {
+        for i in first.max(UPDATES)..STEPS {
             if session.without_niri.is_some() && i >= NIRI {
                 if i == WAITS_FOR_SCREEN {
                     rows.push(("└─ ", AFTER_GPU, typical[i], &spread.steps[i], Some(i)));
@@ -1864,7 +1879,7 @@ impl View<'_> {
             .then(|| sum(&steps, 0))
             .or((!full).then(|| sum(&steps, NIRI)));
         let root = if full {
-            "update to screen"
+            "input to screen"
         } else {
             "ready to screen"
         };
@@ -1879,9 +1894,9 @@ impl View<'_> {
             if without_niri && (i == WAITS_FOR_NIRI || i == RENDERS) {
                 continue;
             }
-            if full && (i == 0 || i == NIRI) {
-                let end = if i == 0 { NIRI } else { STEPS };
-                let (prefix, name) = if i == 0 {
+            if full && (i == UPDATES || i == NIRI) {
+                let end = if i == UPDATES { NIRI } else { STEPS };
+                let (prefix, name) = if i == UPDATES {
                     ("├─ ", "lazer")
                 } else {
                     ("└─ ", "niri")
@@ -1895,6 +1910,7 @@ impl View<'_> {
             let branch = if last { "└─ " } else { "├─ " };
             let prefix = match (full, i < NIRI) {
                 (false, _) => branch.to_owned(),
+                _ if i == WAITS_FOR_UPDATE => "├─ ".to_owned(),
                 (true, true) => format!("│  {branch}"),
                 (true, false) => format!("   {branch}"),
             };
@@ -2113,7 +2129,7 @@ impl View<'_> {
         let cells: Vec<Option<Frame>> = frames_in.iter().map(|f| worst(session, f)).collect();
 
         let what = if full {
-            "  Latency of each frame, from the lazer update to the screen"
+            "  Latency of each frame, from an input to the screen"
         } else {
             "  Latency of each frame, from when it is ready to the screen"
         };

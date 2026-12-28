@@ -887,7 +887,11 @@ impl LastLatency {
     fn load() -> Self {
         let text = Self::path().and_then(|path| fs::read_to_string(path).ok());
         Self(text.and_then(|text| {
-            let (refresh, latency) = text.trim().split_once(' ')?;
+            // Older versions saved it without the wait for the update, and without the last word.
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let [refresh, latency, "from-input"] = words[..] else {
+                return None;
+            };
             Some((refresh.parse().ok()?, latency.parse().ok()?))
         }))
     }
@@ -910,7 +914,7 @@ impl LastLatency {
         self.0 = Some((session.output.refresh_us, latency));
         if let Some(path) = Self::path().filter(|_| save) {
             let _ = path.parent().map(fs::create_dir_all);
-            let text = format!("{} {latency:.3}\n", session.output.refresh_us);
+            let text = format!("{} {latency:.3} from-input\n", session.output.refresh_us);
             let _ = fs::write(path, text);
         }
     }
