@@ -8,6 +8,7 @@ Each fix here was tried on a real computer, and measured before and after.
 | [Keep the GPU awake](#keep-the-gpu-awake) | from the game update to the screen | 7.3 ms | 5.2 ms | laptop |
 | [Keep the GPU clocks up](#keep-the-gpu-clocks-up) | the GPU draws a frame | 3.2 ms | 1.6 to 1.8 ms | desktop PC, AMD GPU |
 | [Keep the GPU clocks up](#keep-the-gpu-clocks-up) | late frames with JIT VSync | 2,096 of 27,874 | 34 of 36,254 | desktop PC, NVIDIA card |
+| [Turn off the statistics of the NVIDIA driver](#turn-off-the-statistics-of-the-nvidia-driver) | the longest pause of the driver | 1.6 to 1.8 ms, every 1024 batches | under 0.8 ms | desktop PC, NVIDIA card |
 | [Use the GPU that has the display](#use-the-gpu-that-has-the-display) | how early the compositor has to start | 2.6 to 3 ms | 1.15 to 1.3 ms | desktop PC |
 | [Plug in the charger](#plug-in-the-charger) | from the game update to the screen | 7.58 ms | 6.65 ms | laptop |
 | [Turn off Wi-Fi power saving](#turn-off-wi-fi-power-saving) | crackles | 24 in 7 minutes | 1 in 2 minutes | laptop |
@@ -73,6 +74,24 @@ nvidia-smi --query-supported-clocks=graphics --format=csv
 
 It uses more power, until you reboot or run `sudo nvidia-smi -rgc`.
 With [tearing](patched-niri.md#tearing) at 1000 fps, the card did not need it.
+
+## Turn off the statistics of the NVIDIA driver
+
+NVIDIA's driver for Linux keeps a list of how long the GPU worked on each batch of work.
+It only looks at the list once it is full, and then goes through all 1024 entries at once.
+Lazer stands still for about 1.6 ms meanwhile. <!-- 2026-12-28, RTX 5050, driver 620.85.02. In the game: bpftrace on eglSwapBuffers, 32 swaps of 1.63 to 1.93 ms in 20 s, 340 or 341 swaps apart. Without the statistics: only a test program without a window, 0 of 18,000 rounds over 0.8 ms, before 17 of 18,000. -->
+The patched lazer sends 3 batches per frame, so this hit every 341st frame: every 0.3 seconds at 1000 fps, and every 1.9 seconds with JIT VSync at 180 Hz.
+With JIT VSync, such a frame can come too late for its refresh.
+
+The launcher turns the list off with a hidden setting of the driver.
+In a small test program, all of these pauses were gone (not measured in lazer yet).
+For another game that uses OpenGL, set it yourself, for example in the launch options of Steam:
+
+```console
+__GL_4718a5=0 %command%
+```
+
+NVIDIA does not document this setting, so a new driver can change it.
 
 ## Use the GPU that has the display
 

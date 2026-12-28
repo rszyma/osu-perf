@@ -103,6 +103,11 @@ def osu_environment(picks, built, live_view):
     if env.get("ALSAFORCE_PERIOD") and not picks.lock("periods"):
         env["ALSAFORCE_BUFFER"] = str(int(picks["periods"]) * int(env["ALSAFORCE_PERIOD"]))
 
+    # NVIDIA's driver keeps statistics about each batch of work for the GPU, and processes them only once
+    # 1024 are full, which stops lazer for 1.6 ms (2026-12-28, 620.85.02). This turns them off.
+    # Other drivers ignore the variable.
+    env.setdefault("__GL_4718a5", "0")
+
     if built.driver:
         env["__EGL_VENDOR_LIBRARY_FILENAMES"] = f"{built.driver}/{MESA_FILE}"
         env["LIBGL_DRIVERS_PATH"] = f"{built.driver}/lib/dri"
