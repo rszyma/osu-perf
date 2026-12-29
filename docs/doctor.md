@@ -2,7 +2,7 @@
 
 The doctor is a script that checks your Linux system for what makes osu!lazer stutter, react late or crackle.
 It suggests fixes, and changes nothing by itself.
-It works on any desktop, also for [stable/winello](#stable-and-osu-winello).
+It works on any desktop, also for [stable/winello](#stable-and-osu-winello), and finds lazer from the AppImage, Flatpak, the AUR and Nix.
 
 Most stutter in lazer on Linux comes from software, such as a driver or a power setting, and not from a slow PC.
 
@@ -73,7 +73,8 @@ Start stable, then run the same command.
 The doctor checks the system and how the game runs, and skips what is only about lazer.
 If lazer is open too, close it, as the doctor would check that one.
 
-This is not tested with a real osu-winello yet, only with a stand-in for the game.
+It finds the real stable in the Wine and the container of osu-winello, but was not tested while somebody plays. <!-- 2026-12-29, in a VM without a graphics card: osu-winello's Wine 11.22-1, prefix and yawl 0.8.2. -->
+Wine from Lutris, Bottles or Steam should work too, as the game has the same name there (not tested).
 
 ## What the doctor checks
 

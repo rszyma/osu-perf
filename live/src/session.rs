@@ -971,6 +971,12 @@ impl Session {
         self.app.as_deref().is_some_and(is_osu)
     }
 
+    pub fn is_stable(&self) -> bool {
+        self.app
+            .as_deref()
+            .is_some_and(|app| app.eq_ignore_ascii_case(STABLE))
+    }
+
     /// The first and the last second with frames.
     pub fn span(&self) -> Option<(u64, u64)> {
         let first = [self.seconds.first(), self.outside_seconds.first()];
@@ -1489,7 +1495,7 @@ impl Session {
             unix_us: game.unix_us,
         };
         if let Some(pid) = game.pid {
-            self.pick_window(pid.into(), "osu!");
+            self.pick_window(pid.into(), if game.stable { STABLE } else { "osu!" });
         }
         // The log tells more about the focus. Without it, nothing does.
         let logs = self.log().1 && game.monotonic_us < self.osu_until + SILENT;
@@ -2354,6 +2360,9 @@ fn result(name: &str, bad: bool, detail: String, hint: &str) -> Check {
         hint: if bad { hint } else { "" }.to_owned(),
     }
 }
+
+/// Its window in Wine.
+const STABLE: &str = "osu!.exe";
 
 fn is_osu(app: &str) -> bool {
     let app = app.to_ascii_lowercase();
@@ -3829,6 +3838,7 @@ mod tests {
                     monotonic_us: niri.monotonic_us,
                     unix_us: niri.unix_us,
                     pid: Some(1),
+                    stable: false,
                     desktop: "KDE".to_owned(),
                     x11: false,
                 };
@@ -3963,6 +3973,14 @@ mod tests {
         for wanted in ["the official lazer does not tell", "sound ", "clocks "] {
             assert!(text.contains(wanted), "{wanted}:\n{text}");
         }
+
+        let text = panel(&play(
+            &stock.replace("\"stable\":false", "\"stable\":true"),
+        ));
+        for wanted in ["stable does not tell", "sound ", "clocks "] {
+            assert!(text.contains(wanted), "{wanted}:\n{text}");
+        }
+        assert!(!text.contains("official lazer"), "{text}");
 
         // With a log, but on X11 or without JIT VSync.
         let header = r#"{"version":1,"pid":7,"unit":"ns","monotonic":1,"unix":2}"#;

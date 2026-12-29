@@ -96,6 +96,7 @@ fn follow_game(events: &Sender<Event>) {
     let mut pid = None;
     loop {
         pid = pid.filter(|pid| is_osu(*pid)).or_else(find_osu);
+        let stable = pid.is_some_and(|pid| game_of(Path::new("/proc"), pid) == Some(Osu::Stable));
         // Without the game, one line is enough.
         if pid.is_some() || last != Some(pid) {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -103,6 +104,7 @@ fn follow_game(events: &Sender<Event>) {
                 monotonic_us: monotonic_us(),
                 unix_us: now.map_or(0, |now| now.as_micros() as u64),
                 pid,
+                stable,
                 desktop: desktop.clone(),
                 x11,
             };
@@ -359,7 +361,7 @@ fn read_turns(proc: &Path) -> Turns {
     let mut turns = Turns::new();
     for pid in list(proc.to_owned()).filter_map(number) {
         let process = proc.join(pid.to_string());
-        if pid == std::process::id() || read(&process.join("comm")).as_deref() == Some("osu!") {
+        if pid == std::process::id() || game_of(proc, pid).is_some() {
             continue;
         }
         for thread in list(process.join("task")).filter_map(number) {
@@ -729,8 +731,35 @@ fn read(path: &Path) -> Option<String> {
     Some(text.trim().to_owned())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Osu {
+    Stable,
+    Lazer,
+}
+
+/// The doctor does the same (`game_of`).
+fn game_of(proc: &Path, pid: u32) -> Option<Osu> {
+    let process = proc.join(pid.to_string());
+    let name = read(&process.join("comm"))?.to_lowercase();
+    let command = fs::read(process.join("cmdline")).unwrap_or_default();
+    let command = String::from_utf8_lossy(&command).to_lowercase();
+    let mut args = command
+        .split('\0')
+        .map(|arg| arg.rsplit(['/', '\\']).next().unwrap_or_default());
+    let program = args.next().unwrap_or_default();
+    let is = |wanted| name == wanted || program == wanted;
+    // Wine names the process after the program, and also puts its path first in the arguments.
+    if is("osu!.exe") {
+        return Some(Osu::Stable);
+    }
+    // The AppImage, Flatpak and Nix run a program "osu!". The package osu-lazer of the AUR runs
+    // `dotnet osu!.dll`.
+    let lazer = is("osu!") || program == "dotnet" && args.any(|arg| arg == "osu!.dll");
+    lazer.then_some(Osu::Lazer)
+}
+
 fn is_osu(pid: u32) -> bool {
-    read(Path::new(&format!("/proc/{pid}/comm"))).as_deref() == Some("osu!")
+    game_of(Path::new("/proc"), pid).is_some()
 }
 
 pub fn osu_runs() -> bool {
@@ -738,31 +767,48 @@ pub fn osu_runs() -> bool {
 }
 
 fn find_osu() -> Option<u32> {
-    let processes = fs::read_dir("/proc").ok()?.flatten();
-    processes
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .find(|pid| is_osu(*pid))
+    find_osu_in(Path::new("/proc"))
 }
 
-/// The CPUs which ran the Update and Draw threads last.
+/// Lazer if both run. A script which starts the game, or its updater, can have the same name, but not
+/// as many threads.
+fn find_osu_in(proc: &Path) -> Option<u32> {
+    let threads =
+        |pid: u32| fs::read_dir(proc.join(format!("{pid}/task"))).map_or(0, Iterator::count);
+    let processes = fs::read_dir(proc).ok()?.flatten();
+    processes
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((game_of(proc, pid)?, threads(pid), pid)))
+        .max()
+        .map(|(_, _, pid)| pid)
+}
+
+/// The CPUs which ran the Update and Draw threads last. Stable does both on its main thread.
 fn game_cpus(pid: u32) -> Vec<u32> {
     let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
         return Vec::new();
     };
-    tasks
+    let cpu = |task: &Path| {
+        let stat = read(&task.join("stat"))?;
+        // The name, in parentheses, can have spaces. The state, field 3, comes after it, and
+        // the CPU is field 39.
+        let (_, fields) = stat.rsplit_once(") ")?;
+        fields.split(' ').nth(36)?.parse().ok()
+    };
+    let cpus: Vec<u32> = tasks
         .flatten()
         .filter_map(|task| {
             let name = read(&task.path().join("comm"))?;
-            if !name.starts_with("Update (") && !name.starts_with("Draw (") {
-                return None;
-            }
-            let stat = read(&task.path().join("stat"))?;
-            // The name, in parentheses, can have spaces. The state, field 3, comes after it, and
-            // the CPU is field 39.
-            let (_, fields) = stat.rsplit_once(") ")?;
-            fields.split(' ').nth(36)?.parse().ok()
+            let draws = name.starts_with("Update (") || name.starts_with("Draw (");
+            draws.then(|| cpu(&task.path()))?
         })
-        .collect()
+        .collect();
+    if cpus.is_empty() {
+        return cpu(Path::new(&format!("/proc/{pid}")))
+            .into_iter()
+            .collect();
+    }
+    cpus
 }
 
 fn click_delay(pid: u32) -> Option<f32> {
@@ -965,6 +1011,50 @@ fn current_level(levels: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_the_game_of_each_package() {
+        let proc = std::env::temp_dir().join(format!("osu-perf-games-{}", std::process::id()));
+        let start = |pid: u32, name: &str, command: &str, threads: u32| {
+            for thread in 0..threads {
+                fs::create_dir_all(proc.join(format!("{pid}/task/{}", pid + thread))).unwrap();
+            }
+            fs::write(proc.join(format!("{pid}/comm")), format!("{name}\n")).unwrap();
+            fs::write(proc.join(format!("{pid}/cmdline")), command).unwrap();
+        };
+        // The commands are the ones of the real packages.
+        for (name, command, wanted) in [
+            ("osu!", "osu!\0", Some(Osu::Lazer)),
+            ("osu!", "/app/bin/osu!\0", Some(Osu::Lazer)),
+            (
+                "dotnet",
+                "dotnet\0/opt/osu-lazer/osu!.dll\0",
+                Some(Osu::Lazer),
+            ),
+            ("dotnet", "dotnet\0/opt/other/other.dll\0", None),
+            ("osu.AppImage", "./osu.AppImage\0", None),
+            (
+                "osu!.exe",
+                "Z:\\home\\n\\osu!.exe\0-go\0",
+                Some(Osu::Stable),
+            ),
+            ("Main", "Z:\\home\\n\\osu!.exe\0\0\0", Some(Osu::Stable)),
+            ("bash", "bash\0/usr/bin/osu-wine\0osu!.exe\0", None),
+            ("wineserver", "/opt/wine-osu/bin/wineserver\0", None),
+        ] {
+            start(5, name, command, 1);
+            assert_eq!(game_of(&proc, 5), wanted, "{name} {command}");
+        }
+        assert_eq!(find_osu_in(&proc), None);
+        start(20, "osu!.exe", "osu!.exe\0", 3);
+        start(100, "osu!.exe", "osu!.exe\0", 9);
+        start(300, "osu!.exe", "osu!.exe\0", 1);
+        assert_eq!(find_osu_in(&proc), Some(100));
+        start(400, "osu!", "/bin/sh\0/usr/bin/osu!\0", 1);
+        start(401, "osu!", "osu!\0", 2);
+        assert_eq!(find_osu_in(&proc), Some(401));
+        fs::remove_dir_all(&proc).unwrap();
+    }
+
     use std::io::Write;
 
     use super::*;

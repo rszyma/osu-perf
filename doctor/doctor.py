@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # Checks the system for settings which affect the latency of osu!, and the running game for what it got:
-# lazer (the process "osu!"), else stable in Wine, such as from osu-winello ("osu!.exe"), or PID. It
-# only reads.
+# lazer, else stable in Wine, such as from osu-winello, or PID. It only reads.
 #
 # With --json it prints the same checks as one line, a JSON array of
 # {"section", "status": "ok"|"info"|"warn"|"tip", "name", "detail", "hint"}.
@@ -38,13 +37,13 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from functools import cached_property
 
 ROOT = ""  # the tests put a made-up /proc and /sys here
 CPU = "/sys/devices/system/cpu"
-STABLE = "osu!.exe"  # the name of its process in Wine
 USAGE = """\
 usage: osu-perf-doctor [--json] [--pid PID]
        osu-perf-doctor --live [ARGS...]
@@ -316,15 +315,30 @@ class Gamemode:
         return ini
 
 
+def game_of(pid):
+    """"lazer", "stable", or "" for another process. The live view does the same (`game_of`)."""
+    name = read(f"/proc/{pid}/comm").lower()
+    args = [re.split(r"[/\\]", arg)[-1].lower() for arg in read(f"/proc/{pid}/cmdline").split("\0")]
+    # Wine names the process after the program, and also puts its path first in the arguments.
+    if "osu!.exe" in (name, args[0]):
+        return "stable"
+    # The AppImage, Flatpak and Nix run a program "osu!". The package osu-lazer of the AUR runs `dotnet osu!.dll`.
+    if "osu!" in (name, args[0]) or args[0] == "dotnet" and "osu!.dll" in args[1:]:
+        return "lazer"
+    return ""
+
+
 class Facts:
     """What the checks look at. Each fact is read when a check first asks for it."""
 
     def __init__(self, pid=None):
         if pid is None:
-            names = {name: pid for pid, name in reversed(self.processes)}
-            pid = names.get("osu!") or names.get(STABLE, "")
+            games = [(game, pid) for pid, _ in self.processes if (game := game_of(pid))]
+            # A script which starts the game, or its updater, can have the same name, but not as many threads.
+            most = max(games, key=lambda it: (it[0] == "lazer", len(paths(f"/proc/{it[1]}/task/*"))), default=("", ""))
+            pid = most[1]
         self.pid = pid if pid and exists(f"/proc/{pid}") else ""
-        self.is_stable = bool(self.pid) and read(f"/proc/{self.pid}/comm") == STABLE
+        self.is_stable = bool(self.pid) and game_of(self.pid) == "stable"
 
     # The system.
 
@@ -339,14 +353,29 @@ class Facts:
 
     @cached_property
     def kernel_config(self):
-        """The kernel's build options, if it has /proc/config.gz. Not every Python has gzip."""
+        """The kernel's build options, or {} if they are nowhere. Not every Python has gzip."""
         try:
             command = ["gzip", "-cd", f"{ROOT}/proc/config.gz"]
-            output = subprocess.run(command, check=False, capture_output=True).stdout
+            text = subprocess.run(command, check=False, capture_output=True).stdout.decode(errors="replace")
         except OSError:
-            return {}
-        lines = output.decode(errors="replace").splitlines()
+            text = ""
+        release = read("/proc/sys/kernel/osrelease")
+        # Debian, Ubuntu and Fedora; Fedora and openSUSE; the package with the headers, such as on Arch.
+        places = (f"/boot/config-{release}", f"/lib/modules/{release}/config", f"/lib/modules/{release}/build/.config")
+        for path in places if release else ():
+            text = text or read(path)
+        lines = text.splitlines()
         return dict(line.split("=", 1) for line in lines if line.startswith("CONFIG_") and "=" in line)
+
+    @cached_property
+    def kernel_flags(self):
+        """Such as {"SMP", "PREEMPT_DYNAMIC"}, which each kernel tells."""
+        return set(read("/proc/sys/kernel/version").split())
+
+    @cached_property
+    def preempt_dynamic(self):
+        """Whether the preemption model can be picked at boot."""
+        return self.kernel_config.get("CONFIG_PREEMPT_DYNAMIC") == "y" or "PREEMPT_DYNAMIC" in self.kernel_flags
 
     @cached_property
     def preemption(self):
@@ -366,7 +395,17 @@ class Facts:
         for mode in ("lazy", "voluntary", "none"):
             if f"CONFIG_PREEMPT_{mode.upper()}" in built_in:
                 return mode
-        return ""
+        if "PREEMPT_RT" in self.kernel_flags:
+            return "rt"
+        if not self.preempt_dynamic:
+            return ""
+        # The kernel logs its model at boot. Many distros let the first user read its log.
+        command = ["journalctl", "-k", "-b", "-o", "cat", "--no-pager", "--grep", "^Dynamic Preempt: "]
+        try:
+            log = subprocess.run(command, check=False, capture_output=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return find(r"^Dynamic Preempt: (none|voluntary|full|lazy)$", log.decode(errors="replace"))
 
     @cached_property
     def cpu_drivers(self):
@@ -437,6 +476,8 @@ class Facts:
     @cached_property
     def cpu_renderer(self):
         """What lazer draws with if that is the CPU, or "". From its log, and only one from this start."""
+        if self.is_stable:
+            return ""
         data = self.environ.get("XDG_DATA_HOME") or f"{self.environ.get('HOME', '')}/.local/share"
         folders = [f"{data}/osu"]
         moved = find(r"^\s*FullPath\s*=\s*(.+?)\s*$", read(f"{data}/osu/storage.ini"))
@@ -562,7 +603,7 @@ def preemption(facts):
     mode, config = facts.preemption, facts.kernel_config
     hz = config.get("CONFIG_HZ")
     tick = f"a tick ({1000 // int(hz)} ms at CONFIG_HZ={hz})" if hz else "a tick"
-    if config.get("CONFIG_PREEMPT_DYNAMIC") == "y":
+    if facts.preempt_dynamic:
         fix = (
             "to try it until the next reboot: echo full | sudo tee /sys/kernel/debug/sched/preempt\n"
             "(only root can read the current mode, so this check does not notice it)\n"
@@ -580,7 +621,12 @@ def preemption(facts):
             fix,
         )
     if not mode:
-        return info("unknown: the kernel has no /proc/config.gz")
+        if facts.preempt_dynamic:
+            return info(
+                "unknown: this kernel can switch it, and only root can read the current mode",
+                "to see it, in parentheses: sudo cat /sys/kernel/debug/sched/preempt\nfull is the best one here",
+            )
+        return info("unknown: found no build options of this kernel")
     return warn(f"{mode}: a woken thread of the game waits until another task leaves the kernel", fix)
 
 
@@ -599,9 +645,12 @@ def clock_source(facts):
 
 @check("system", "Timers")
 def timers(facts):
-    if not facts.kernel_config:
-        return None
-    if facts.kernel_config.get("CONFIG_HIGH_RES_TIMERS") == "y" and "highres=off" not in facts.cmdline:
+    if facts.kernel_config:
+        precise = facts.kernel_config.get("CONFIG_HIGH_RES_TIMERS") == "y" and "highres=off" not in facts.cmdline
+    else:
+        # 1 ns, or the length of a tick.
+        precise = time.clock_getres(time.CLOCK_MONOTONIC) < 1e-6
+    if precise:
         return ok("high resolution: sleeps end on time instead of on the next tick")
     return warn(
         "low resolution: sleeps end on the next tick",

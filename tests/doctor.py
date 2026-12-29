@@ -183,7 +183,30 @@ class DoctorTest(unittest.TestCase):
             "boot with preempt=full",
         )
         self.check({**SYSTEM, "/sys/kernel/debug/sched/preempt": "none (voluntary) full"}, "Preemption", "info")
-        self.check({}, "Preemption", "info", "no /proc/config.gz")
+        self.check({}, "Preemption", "info", "found no build options")
+
+    def test_kernel_without_config_gz(self):
+        text = "CONFIG_HZ=300\nCONFIG_PREEMPT_VOLUNTARY=y\nCONFIG_HIGH_RES_TIMERS=y\n"
+        without = {path: content for path, content in SYSTEM.items() if path != "/proc/config.gz"}
+        for path in ("/boot/config-6.18.3", "/lib/modules/6.18.3/config", "/lib/modules/6.18.3/build/.config"):
+            self.check({**without, path: text}, "Preemption", "info", "voluntary")
+        self.check({**without, "/boot/config-6.17.1": text}, "Preemption", "info", "found no build options")
+
+        # The kernel tells that it can switch, and its log may tell the mode.
+        dynamic = {**without, "/proc/sys/kernel/version": "#1 SMP PREEMPT_DYNAMIC Mon, 28 Dec 2026"}
+
+        def log(line):
+            return {**dynamic, "BIN/journalctl": f"#!/bin/sh\n{line}\n"}
+
+        self.check(log("echo 'Dynamic Preempt: full'"), "Preemption", "ok", "full: ")
+        self.check(log("echo 'Dynamic Preempt: lazy'"), "Preemption", "info", "lazy: ", "boot with preempt=full")
+        self.check(log("exit 1"), "Preemption", "info", "unknown: this kernel can switch it", "sudo cat")
+        rt = {**without, "/proc/sys/kernel/version": "#1 SMP PREEMPT_RT Mon, 28 Dec 2026"}
+        self.check(rt, "Preemption", "ok", "rt: ")
+
+        for resolution, status in ((1e-9, "ok"), (0.004, "warn")):
+            with mock.patch.object(doctor.time, "clock_getres", return_value=resolution):
+                self.check(without, "Timers", status)
 
     def test_slow_timers(self):
         self.check({**SYSTEM, "/proc/cmdline": "highres=off"}, "Timers", "warn")
@@ -314,6 +337,33 @@ class DoctorTest(unittest.TestCase):
         # With both, it is about lazer.
         both = self.results({**OSU, **process(900, "osu!.exe")})
         self.assertEqual(both["osu Audio"]["section"], "lazer (pid 1000)")
+
+    def test_packages_of_the_game(self):
+        def section(*processes):
+            files = dict(SYSTEM)
+            for pid, name, command, threads in processes:
+                files.update({f"/proc/{pid}/comm": name, f"/proc/{pid}/cmdline": command})
+                files.update({f"/proc/{pid}/task/{pid + n}/comm": name for n in range(threads)})
+            sections = {result["section"] for result in self.results(files).values()}
+            return next((name for name in sections if "(pid" in name), "")
+
+        # The commands are the ones of the real packages.
+        for name, command, game in (
+            ("osu!", "osu!\0", "lazer"),  # the AppImage
+            ("osu!", "/app/bin/osu!\0", "lazer"),  # Flatpak
+            ("dotnet", "dotnet\0/opt/osu-lazer/osu!.dll\0", "lazer"),  # osu-lazer of the AUR
+            ("osu!.exe", "Z:\\home\\n\\osu!.exe\0-go\0\0", "stable"),  # osu-winello
+            ("Main", "Z:\\home\\n\\osu!.exe\0\0", "stable"),  # if the game names its main thread
+            ("dotnet", "dotnet\0/opt/other/other.dll\0", ""),
+            ("osu.AppImage", "./osu.AppImage\0", ""),
+            ("bash", "bash\0/usr/bin/osu-wine\0osu!.exe\0", ""),
+        ):
+            self.assertEqual(section((5, name, command, 1)), game and f"{game} (pid 5)", command)
+        exe = "osu!.exe\0"
+        several = (20, "osu!.exe", exe, 3), (100, "osu!.exe", exe, 9), (300, "osu!.exe", exe, 1)
+        self.assertEqual(section(*several), "stable (pid 100)")
+        script = (400, "osu!", "/bin/sh\0/usr/bin/osu!\0", 1)
+        self.assertEqual(section(*several, script, (401, "osu!", "osu!\0", 2)), "lazer (pid 401)")
 
     def test_version(self):
         self.assertNotIn("osu Version", self.results(OSU))
@@ -468,6 +518,9 @@ class DoctorTest(unittest.TestCase):
         self.assertNotIn("osu GPU", self.results({**home, **log("NVIDIA GeForce RTX 5050/PCIe/SSE2")}))
         # The log of an earlier start.
         self.assertNotIn("osu GPU", self.results({**home, **log(llvmpipe), "/proc/stat": "btime 99999999999\n"}))
+        # Lazer may have run too, but its log tells nothing about stable.
+        stable = process(1000, "osu!.exe")
+        self.assertNotIn("osu GPU", self.results({**home, **log(llvmpipe), **stable}))
         # A driver picked with a variable, and a data folder which was moved in lazer.
         picked = {f"{PID}/environ": "HOME=/home/player\0__EGL_VENDOR_LIBRARY_FILENAMES=/mesa.json\0"}
         self.check({**home, **picked, **log(llvmpipe)}, "osu GPU", "warn", "without __EGL_VENDOR_LIBRARY_FILENAMES")

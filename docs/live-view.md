@@ -4,7 +4,7 @@ The live view records while you play osu!lazer on Linux.
 It shows which frames came late, which step made them late, and when the sound cut out.
 
 Run the [doctor](doctor.md) first, as it is easier.
-The live view does not work with stable.
+With stable, it shows the sound and the clocks, but not the steps of a frame.
 
 [Back to osu-perf-tools](../README.md)
 
@@ -151,6 +151,8 @@ The frames depend on who reports them:
 | [Patched compositor](patched-niri.md) (niri) | late frames, latency after the GPU | everything |
 | Other Wayland desktops | no frames | late frames, causes, latency (not tested on KDE and GNOME) |
 | X11 | no frames | no frames |
+
+**Stable/winello** is like the official lazer in this table, but late frames in the patched niri are not tested with it.
 
 The patched lazer also shows [the way of a key press to the sound card](measurements.md#from-the-key-press-to-the-sound).
 Without just-in-time VSync, only the cause "Just too late" is missing: such frames show as "Unknown".

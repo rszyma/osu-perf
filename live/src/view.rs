@@ -1212,6 +1212,10 @@ impl View<'_> {
     fn no_frames(&self, game: &Game) -> Vec<Line> {
         let place = desktop(game);
         let texts = match self.session.log() {
+            _ if game.stable => [
+                format!("No latency and stutter here: stable does not tell when its frames are shown, and neither does {place}."),
+                "The patched niri can tell which of them came late.".to_owned(),
+            ],
             (false, _) => [
                 format!("No latency and stutter here: the official lazer does not tell when its frames are shown, and neither does {place}."),
                 "The patched lazer can tell it: pick it in osu-perf, and start it with the live view.".to_owned(),
@@ -1227,7 +1231,7 @@ impl View<'_> {
         };
         let mut lines: Vec<Line> = texts.into_iter().map(Line::plain).collect();
         lines.push(Line::plain(
-            "The sound and the settings below, and the doctor, work with any lazer and desktop.",
+            "The sound and the settings below, and the doctor, work with stable, with any lazer and on any desktop.",
         ));
         lines
     }
@@ -3101,10 +3105,19 @@ impl View<'_> {
                 parts.splice(0..0, self.frame_rate());
             }
             if !parts.is_empty() {
-                items.push(("lazer", parts.join(", "), false));
+                let game = if session.is_stable() {
+                    "stable"
+                } else {
+                    "lazer"
+                };
+                items.push((game, parts.join(", "), false));
             }
             if !session.full() && session.has_frames() {
-                let text = "unknown: only the patched lazer tells them, with Frame log on";
+                let text = if session.is_stable() {
+                    "unknown: only the patched lazer tells them"
+                } else {
+                    "unknown: only the patched lazer tells them, with Frame log on"
+                };
                 items.push(("steps", text.to_owned(), true));
             }
         } else if let Some(rate) = self.frame_rate() {

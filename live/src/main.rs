@@ -47,7 +47,7 @@ Start it, play, then come back to this window: it records while the game has the
 It works on each desktop and with each lazer, but not everywhere with everything:
   the patched niri        the way of each frame. When it runs as another user, sudo asks for a password.
   another desktop         the patched lazer tells about its frames itself, with its frame log and on Wayland.
-                          With the official lazer, only the sound, the clocks and the settings.
+                          With the official lazer and stable, only the sound, the clocks and the settings.
 The output of `niri msg --json render-times` can also come through a pipe.";
 
 pub enum Event {

@@ -345,6 +345,8 @@ pub struct Game {
     pub unix_us: u64,
     /// The process of the game, if it runs.
     pub pid: Option<u32>,
+    /// Whether it is stable, in Wine.
+    pub stable: bool,
     /// Such as KDE, or empty if unknown.
     pub desktop: String,
     /// Whether the desktop uses X11.
