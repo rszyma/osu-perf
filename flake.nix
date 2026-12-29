@@ -96,6 +96,9 @@
             flake = "path:${self}";
           };
 
+          # The patched niri alone, with the config of the user, for use as a desktop.
+          inherit (inputs.niri.packages.${system}) niri;
+
           # osu!lazer built from the osu and osu-framework branches with the latency patches.
           # No online functionality due to build from source. Compiles in 1-2 minutes.
           osu-source = pkgs.callPackage ./nix/osu-lazer-source-patched/package.nix {

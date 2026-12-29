@@ -54,6 +54,8 @@ With only an NVIDIA card, you need the [NVIDIA setup of Home Manager](https://gi
 
 This is the normal niri with a few changes, so it works with all your programs and your own config.
 
+To build only this niri, without the launcher, run `nix build github:rszyma/osu-perf-tools#niri`.
+
 **On NixOS,** add the input to your `flake.nix`:
 
 ```nix
