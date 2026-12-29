@@ -10,7 +10,7 @@ The live view does not work with stable.
 
 ## Start it
 
-You need [Nix with flakes](launcher.md#1-install-nix).
+You need [Nix with flakes](launcher.md#install-nix).
 
 - **With the launcher:** pick "Launch with live view" in the [menu](launcher.md).
 - **For a lazer that already runs:** `nix run github:rszyma/osu-perf-tools#doctor -- --live`.

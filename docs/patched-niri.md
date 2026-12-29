@@ -18,7 +18,7 @@ You can try it once next to your desktop, or [use it as your desktop](#use-it-as
 <a id="start-it"></a>
 ## Try it once
 
-1. [Install Nix](launcher.md#1-install-nix), if you do not have it yet.
+1. [Install Nix](launcher.md#install-nix), if you do not have it yet.
 2. Open this page on your phone, because you cannot paste in the next steps.
 3. Press Ctrl+Alt+F3.
    This opens a TTY, a black text screen outside your desktop, which asks for your login.
@@ -33,7 +33,7 @@ You can try it once next to your desktop, or [use it as your desktop](#use-it-as
 
    The first start takes some minutes, because it compiles the compositor.
    Then the menu of the launcher fills the screen.
-6. [Pick a build of lazer](launcher.md#3-pick-a-build-of-lazer-and-play), go to "Launch", and press Enter.
+6. [Pick a lazer](launcher.md#lazer), go to "Launch", and press Enter.
    For your scores, pick an official one.
 
 To go back to your desktop, close lazer and press Ctrl+Alt+F2 (on some systems F1 or F7).
@@ -41,7 +41,7 @@ To go back to your desktop, close lazer and press Ctrl+Alt+F2 (on some systems F
 ### If something goes wrong
 
 - **The download fails:** run the command again.
-- **"experimental Nix feature ... is disabled":** [turn on flakes](launcher.md#1-install-nix).
+- **"experimental Nix feature ... is disabled":** [turn on flakes](launcher.md#install-nix).
 - **The screen stays black:** press Ctrl+Alt+F2 to go back.
   The end of `~/.local/state/osu-perf-launcher/niri.log` can show the reason.
 - **Ctrl+Alt+F2 shows a login screen, not your desktop:** try F1 or F7.

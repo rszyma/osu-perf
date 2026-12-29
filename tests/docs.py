@@ -49,6 +49,20 @@ class Docs(unittest.TestCase):
         saved = round(OSU_BUFFER - length(period, periods))
         self.expect("docs/patches.md", f"about {saved} ms with the [default buffer of the launcher]")
 
+    def test_launcher_page_has_every_setting(self):
+        sys.path.insert(0, str(ROOT / "launcher"))
+        from settings import PAGES, SETTINGS
+
+        page = read("docs/launcher.md")
+        for heading in PAGES.values():
+            self.assertIn(f"\n## {heading}\n", page)
+        groups = page.partition("\n## Command line\n")[0]  # after it, the variables have the same names
+        rows = re.findall(r"^\| ([^|]+?) \| [^|]+ \| [^|]+ \|$", groups, re.MULTILINE)
+        for setting in SETTINGS.values():
+            self.assertIn(setting.row.strip(), rows)
+            if setting.env and setting.env != "ALSAFORCE_BUFFER":
+                self.expect("docs/launcher.md", f"| {setting.row.strip()} | `{setting.env}` |")
+
 
 if __name__ == "__main__":
     unittest.main()

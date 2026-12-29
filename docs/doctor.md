@@ -20,7 +20,7 @@ curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf-tools/main/doctor/do
 python3 doctor.py
 ```
 
-**With [Nix and flakes](launcher.md#1-install-nix),** one command does both:
+**With [Nix and flakes](launcher.md#install-nix),** one command does both:
 
 ```console
 nix run github:rszyma/osu-perf-tools#doctor
@@ -56,7 +56,7 @@ Stop at the step where it is gone.
 These steps are only for lazer.
 
 1. **Find out if it is your desktop.**
-   Play in the [patched niri](patched-niri.md#try-it-once), a desktop that you can start next to yours without installing it (needs [Nix](launcher.md#1-install-nix)).
+   Play in the [patched niri](patched-niri.md#try-it-once), a desktop that you can start next to yours without installing it (needs [Nix](launcher.md#install-nix)).
    Your scores still count with the official lazer.
    If the stutter is gone there, it probably came from your desktop.
 2. **Find the late frames.**
