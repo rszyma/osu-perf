@@ -22,13 +22,14 @@ This gets you a quick diagnosis of system health for any latency-sensitive games
 No dependencies needed, works on any Linux system.
 To run:
 ```console
-curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf-launcher/main/doctor/doctor.py
+curl -fLO https://raw.githubusercontent.com/rszyma/osu-perf-tools/main/doctor/doctor.py
 python3 doctor.py
 ```
 
-#### Launcher
+#### Launcher (lazer-only) 
 
-To run the launcher: (Requires [Nix][nix] installed first):
+The Launcher tool runs osu!lazer allowing to selectively toggle its features/tweaks/fixes.\
+Requires [Nix][nix] installed first. To run:
 
 ```console
 nix run github:rszyma/osu-perf-tools#launcher
@@ -36,7 +37,6 @@ nix run github:rszyma/osu-perf-tools#launcher
 
 For the gist of features it offers see the screenshots at the bottom of this page.\
 All features are described here: [./docs/launcher.md](./docs/launcher.md).
-
 
 #### Launcher from TTY (performance profiling)
 
