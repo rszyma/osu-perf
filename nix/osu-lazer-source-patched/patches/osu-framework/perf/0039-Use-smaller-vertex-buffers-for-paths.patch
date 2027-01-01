@@ -1,0 +1,24 @@
+From 4d34900f3a344014898d56e70bf9e7df360e3afa Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 13:07:14 +0100
+Subject: [PATCH] Use smaller vertex buffers for paths
+
+Every path allocated room for 9000 quads, however short it was. Use more but
+smaller buffers, with the same total size.
+---
+ osu.Framework/Graphics/Lines/Path.DrawNode.cs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Graphics/Lines/Path.DrawNode.cs b/osu-framework/osu.Framework/Graphics/Lines/Path.DrawNode.cs
+index aacf5129b..94d9f80a3 100644
+--- a/osu-framework/osu.Framework/Graphics/Lines/Path.DrawNode.cs
++++ b/osu-framework/osu.Framework/Graphics/Lines/Path.DrawNode.cs
+@@ -57,7 +57,7 @@ protected override void Draw(IRenderer renderer)
+                 // Size must be divisible by 4 such that the amount of vertices is a multiple of the amount of vertices
+                 // per primitive (quads in this case). Otherwise overflowing the batch will result in wrong
+                 // grouping of vertices into primitives.
+-                quadBatch ??= renderer.CreateQuadBatch<PathVertex>(9000, 10);
++                quadBatch ??= renderer.CreateQuadBatch<PathVertex>(200, 450);
+ 
+                 renderer.PushLocalMatrix(DrawInfo.Matrix);
+ 

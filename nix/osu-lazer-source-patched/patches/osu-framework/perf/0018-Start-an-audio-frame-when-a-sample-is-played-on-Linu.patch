@@ -1,0 +1,68 @@
+From e8059cb5c0be7f21ded66dc1038723a7e1beadcc Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 08:17:54 +0000
+Subject: [PATCH] Start an audio frame when a sample is played on Linux
+
+Playing a sample enqueues the start of its channel for the audio thread,
+which runs it in its next frame, half a frame later on average (0.5ms at
+1000 Hz). Hit sounds are played this way.
+
+On Linux the audio thread now sleeps on an eventfd, and playing a sample
+ends the sleep. The limiter sleeps longer in the next frames, so the
+average audio thread rate stays the same.
+
+Estimated latency improvement: 0.50ms on average for samples such as
+hit sounds (1000 Hz audio thread).
+---
+ osu.Framework/Audio/Sample/SampleChannelBass.cs |  3 +++
+ osu.Framework/Threading/AudioThread.cs          | 14 ++++++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+index dfabd409e..68250ca21 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+@@ -181,6 +181,9 @@ public override void Play()
+             }
+ 
+             EnqueueAction(playAction);
++
++            // Start the playback in the next frame of the audio thread at once, rather than up to a frame later.
++            AudioThread.RequestFrame();
+         }
+ 
+         public override void Stop()
+diff --git a/osu-framework/osu.Framework/Threading/AudioThread.cs b/osu-framework/osu.Framework/Threading/AudioThread.cs
+index 539a0fda5..a5f5280e8 100644
+--- a/osu-framework/osu.Framework/Threading/AudioThread.cs
++++ b/osu-framework/osu.Framework/Threading/AudioThread.cs
+@@ -14,6 +14,7 @@
+ using osu.Framework.Bindables;
+ using osu.Framework.Development;
+ using osu.Framework.Logging;
++using osu.Framework.Platform;
+ using osu.Framework.Platform.Linux.Native;
+ 
+ namespace osu.Framework.Threading
+@@ -25,8 +26,21 @@ public AudioThread()
+         {
+             OnNewFrame += onNewFrame;
+             PreloadBass();
++
++            if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep sleep)
++                Clock.CustomSleep = wakeableSleep = sleep;
+         }
+ 
++        private static volatile IWakeableSleep? wakeableSleep;
++
++        /// <summary>
++        /// Starts the next frame of the audio thread at once, instead of at the next frame of its limiter.
++        /// </summary>
++        /// <remarks>
++        /// For actions which the user hears, such as starting a sample.
++        /// This only has an effect on platforms with a wakeable sleep, and on the latest audio thread.
++        /// </remarks>
++        internal static void RequestFrame() => wakeableSleep?.Wake();
+         /// <summary>
+         /// Called when a sample is played for the first time, with how long it takes until it can be heard.
+         /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.

@@ -1,0 +1,210 @@
+From 8ded48a502e0613dc9c25a3931ebd24cb76bd576 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 06:46:44 +0000
+Subject: [PATCH] Add a way to set sprite text without allocating a string
+
+Text which changes in each frame, such as a rolling score counter,
+allocated a new string for each value. At 1000 Hz this is about 1000
+strings per second during gameplay.
+
+SpriteText.SetText takes characters and changes one reused string in
+place while the length stays the same. IHasText gets a default
+implementation which sets Text, so composite text components can forward
+it.
+
+Garbage in an osu! autoplay test at 1000 Hz: 294 -> 267 KB/s, with
+osu!'s score and accuracy counters using it.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ .../Sprites/TestSceneSpriteTextSetText.cs     | 100 ++++++++++++++++++
+ osu.Framework/Graphics/Sprites/IHasText.cs    |   7 ++
+ osu.Framework/Graphics/Sprites/SpriteText.cs  |  38 +++++++
+ 3 files changed, 145 insertions(+)
+ create mode 100644 osu.Framework.Tests/Visual/Sprites/TestSceneSpriteTextSetText.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Visual/Sprites/TestSceneSpriteTextSetText.cs b/osu-framework/osu.Framework.Tests/Visual/Sprites/TestSceneSpriteTextSetText.cs
+new file mode 100644
+index 000000000..78fbfb2b9
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Visual/Sprites/TestSceneSpriteTextSetText.cs
+@@ -0,0 +1,100 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using NUnit.Framework;
++using osu.Framework.Graphics.Sprites;
++using osu.Framework.Testing;
++
++namespace osu.Framework.Tests.Visual.Sprites
++{
++    public partial class TestSceneSpriteTextSetText : FrameworkTestScene
++    {
++        private SpriteText text = null!;
++
++        [SetUpSteps]
++        public void SetUpSteps()
++        {
++            AddStep("add text", () => Child = text = new SpriteText { Text = "1" });
++        }
++
++        [Test]
++        public void TestTextChangesInPlace()
++        {
++            float widthOfOne = 0;
++            float widthOfMany = 0;
++
++            AddStep("set text from characters", () =>
++            {
++                widthOfOne = text.DrawWidth;
++                text.SetText("WWW".AsSpan());
++            });
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("WWW"));
++
++            AddStep("set text of same length", () =>
++            {
++                widthOfMany = text.DrawWidth;
++                text.SetText("iii".AsSpan());
++            });
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("iii"));
++            AddAssert("current is set", () => text.Current.Value, () => Is.EqualTo("iii"));
++            AddAssert("width updated", () => text.DrawWidth, () => Is.Not.EqualTo(widthOfMany));
++
++            AddStep("set shorter text", () => text.SetText("1".AsSpan()));
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("1"));
++            AddAssert("width matches", () => text.DrawWidth, () => Is.EqualTo(widthOfOne));
++        }
++
++        [Test]
++        public void TestTextPropertyAfterSetText()
++        {
++            string? reused = null;
++
++            AddStep("set text from characters", () =>
++            {
++                text.SetText("123".AsSpan());
++                reused = text.Text.ToString();
++            });
++
++            AddStep("set text property", () => text.Text = "456");
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("456"));
++
++            AddStep("set text from characters", () => text.SetText("789".AsSpan()));
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("789"));
++            AddAssert("string is reused", () => ReferenceEquals(text.Text.ToString(), reused));
++
++            AddStep("set text property to same characters", () => text.Text = "789");
++            AddStep("set text from characters", () => text.SetText("780".AsSpan()));
++            AddAssert("text is set", () => text.Text.ToString(), () => Is.EqualTo("780"));
++        }
++
++        [Test]
++        public void TestSetTextDoesNotAllocate()
++        {
++            long allocated = 0;
++
++            // Loads the glyphs of all digits.
++            AddStep("set text from characters", () =>
++            {
++                text.SetText("0123456789".AsSpan());
++                _ = text.DrawWidth;
++                text.SetText("1000".AsSpan());
++            });
++            AddStep("set text in each frame", () =>
++            {
++                Span<char> buffer = stackalloc char[4];
++                long before = GC.GetAllocatedBytesForCurrentThread();
++
++                for (int i = 1000; i < 2000; i++)
++                {
++                    i.TryFormat(buffer, out _);
++                    text.SetText(buffer);
++                    _ = text.DrawWidth;
++                }
++
++                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
++            });
++            AddAssert("no allocations", () => allocated, () => Is.Zero);
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Graphics/Sprites/IHasText.cs b/osu-framework/osu.Framework/Graphics/Sprites/IHasText.cs
+index f5a82b4f5..50cc91df9 100644
+--- a/osu-framework/osu.Framework/Graphics/Sprites/IHasText.cs
++++ b/osu-framework/osu.Framework/Graphics/Sprites/IHasText.cs
+@@ -1,6 +1,7 @@
+ ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using osu.Framework.Localisation;
+ 
+ namespace osu.Framework.Graphics.Sprites
+@@ -11,5 +12,11 @@ namespace osu.Framework.Graphics.Sprites
+     public interface IHasText : IDrawable
+     {
+         LocalisableString Text { get; set; }
++
++        /// <summary>
++        /// Sets <see cref="Text"/> from characters.
++        /// Implementations may do this without allocating a string for each change, see <see cref="SpriteText.SetText"/>.
++        /// </summary>
++        void SetText(ReadOnlySpan<char> text) => Text = new string(text);
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Graphics/Sprites/SpriteText.cs b/osu-framework/osu.Framework/Graphics/Sprites/SpriteText.cs
+index 62a447046..9abf87abf 100644
+--- a/osu-framework/osu.Framework/Graphics/Sprites/SpriteText.cs
++++ b/osu-framework/osu.Framework/Graphics/Sprites/SpriteText.cs
+@@ -5,6 +5,8 @@
+ 
+ using System;
+ using System.Collections.Generic;
++using System.Runtime.CompilerServices;
++using System.Runtime.InteropServices;
+ using osu.Framework.Allocation;
+ using osu.Framework.Bindables;
+ using osu.Framework.Development;
+@@ -118,6 +120,42 @@ public LocalisableString Text
+             }
+         }
+ 
++        /// <summary>
++        /// The string which <see cref="SetText"/> changes in place.
++        /// </summary>
++        private string reusedText;
++
++        /// <summary>
++        /// Sets <see cref="Text"/> from characters, without allocating a string for each change.
++        /// Use this for text which changes in many frames, such as a counter.
++        /// </summary>
++        /// <remarks>
++        /// This reuses one string while the length of the text stays the same, and changes its characters in place.
++        /// <see cref="Text"/> and <see cref="Current"/> then hold that string, and <see cref="Current"/> does not raise
++        /// <see cref="IBindable{T}.ValueChanged"/> for a change in place.
++        /// Do not keep the string past the next call to this method.
++        /// </remarks>
++        public void SetText(ReadOnlySpan<char> value)
++        {
++            if (reusedText == null || reusedText.Length != value.Length)
++            {
++                Text = reusedText = new string(value);
++                return;
++            }
++
++            bool isDisplayed = ReferenceEquals(text.Data, reusedText);
++
++            if (isDisplayed && value.SequenceEqual(reusedText))
++                return;
++
++            value.CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.AsRef(in reusedText.GetPinnableReference()), reusedText.Length));
++
++            if (isDisplayed)
++                invalidate(true);
++            else
++                Text = reusedText;
++        }
++
+         private readonly BindableWithCurrent<string> current = new BindableWithCurrent<string>();
+ 
+         public Bindable<string> Current

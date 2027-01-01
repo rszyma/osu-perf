@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 196" width="760" height="196" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>What a late frame costs with JIT VSync</title>
+<desc>Without Adaptive VSync, a late frame waits for the next refresh, 22.2 ms at 45 Hz. With it, 198 late frames came 0.0 ms after their refresh typically, and 5.1 ms at worst.</desc>
+<rect width="760" height="196" rx="8" fill="#ffffff"/>
+<text x="20.0" y="28.0" fill="#191919" font-size="16" font-weight="600" text-anchor="start">What a late frame costs with JIT VSync</text>
+<text x="20.0" y="47.0" fill="#666666" font-size="12" font-weight="400" text-anchor="start">how long after its refresh a late frame came, in ms, lower is better. Measured on the laptop, in maps</text>
+<line x1="200.0" y1="62.0" x2="200.0" y2="158.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
+<text x="200.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">0</text>
+<line x1="305.0" y1="62.0" x2="305.0" y2="158.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="305.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">5</text>
+<line x1="410.0" y1="62.0" x2="410.0" y2="158.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="410.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">10</text>
+<line x1="515.0" y1="62.0" x2="515.0" y2="158.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="515.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">15</text>
+<line x1="620.0" y1="62.0" x2="620.0" y2="158.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="620.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">20</text>
+<line x1="725.0" y1="62.0" x2="725.0" y2="158.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="725.0" y="175.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">25 ms</text>
+<text x="188.0" y="86.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">Without</text>
+<text x="188.0" y="101.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">it waits for the next refresh</text>
+<path d="M200.0 78.0h462.2a4 4 0 0 1 4 4v12.0a4 4 0 0 1 -4 4h-462.2z" fill="#a3a3a3"/>
+<text x="674.2" y="93.0" fill="#191919" font-size="13" font-weight="600" text-anchor="start">22.2</text>
+<text x="188.0" y="132.0" fill="#191919" font-size="13" font-weight="600" text-anchor="end">Adaptive VSync</text>
+<text x="188.0" y="147.0" fill="#666666" font-size="11" font-weight="400" text-anchor="end">it tears</text>
+<line x1="200.0" y1="134.0" x2="307.1" y2="134.0" stroke="#2a78d6" stroke-width="6" stroke-linecap="round"/>
+<circle cx="200.0" cy="134.0" r="8" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<text x="319.1" y="138.0" fill="#191919" font-size="13" font-weight="600" text-anchor="start">0.0 typically, 5.1 at worst</text>
+</svg>

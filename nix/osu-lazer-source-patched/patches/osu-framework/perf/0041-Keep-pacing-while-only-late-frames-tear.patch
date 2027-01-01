@@ -1,0 +1,220 @@
+From e66ec727abd44009accdbda7b79c90be211665ff Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 13:57:46 +0100
+Subject: [PATCH] Keep pacing while only late frames tear
+
+Four torn frames in a row stopped the pacing, as with a compositor which tears
+for each frame. With adaptive vertical sync, that also happens when frames get
+slightly heavier: then a frame was drawn without pacing, and the next ones
+started over 1 ms earlier. So the age of the shown frames jumped up, came down
+over some seconds, and jumped again. Wait for 250 ms of torn frames instead.
+
+Late frames which tear also raise the draw margin again, but 30 times less than
+a repeated refresh. Without that, up to 9% of the frames were late.
+---
+ osu.Framework.Tests/Timing/FramePacerTest.cs | 52 ++++++++++++++++----
+ osu.Framework/Timing/FramePacer.cs           | 44 ++++++++++++++---
+ 2 files changed, 80 insertions(+), 16 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+index af29aa6fc..bb9f6f5a4 100644
+--- a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
++++ b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+@@ -946,7 +946,7 @@ public void TestStopsPacingWhenTearing()
+             pacer.NextFrameStart(6 * ms);
+             Assert.That(pacer.NextIsPaced, Is.True);
+ 
+-            for (int i = 0; i < 4; i++)
++            for (int i = 0; i <= 250; i++)
+             {
+                 Assert.That(pacer.IsTearing, Is.False);
+                 frame = pacer.BeforeSwap();
+@@ -956,12 +956,12 @@ public void TestStopsPacingWhenTearing()
+ 
+             Assert.That(pacer.IsTearing, Is.True);
+             Assert.That(pacer.Active, Is.False);
+-            Assert.That(pacer.NextFrameStart(12 * ms), Is.EqualTo(12 * ms));
++            Assert.That(pacer.NextFrameStart(262 * ms), Is.EqualTo(262 * ms));
+             Assert.That(pacer.NextIsPaced, Is.False);
+ 
+             frame = pacer.BeforeSwap();
+-            pacer.AfterSwap(frame, 13 * ms);
+-            pacer.Presented(frame, 16 * ms, 5_556_000, true);
++            pacer.AfterSwap(frame, 263 * ms);
++            pacer.Presented(frame, 266 * ms, 5_556_000, true);
+             Assert.That(pacer.IsTearing, Is.False);
+             Assert.That(pacer.Active, Is.True);
+         }
+@@ -993,9 +993,41 @@ public void TestKeepsPacingWhenOnlyLateFramesTear()
+             }
+         }
+ 
+-        [TestCase(true)]
+-        [TestCase(false)]
+-        public void TestLateFramesWhichTearDoNotStartFramesEarlier(bool tears)
++        [Test]
++        public void TestKeepsPacingWhenManyLateFramesInARowTear()
++        {
++            const long refresh = 5_556_000;
++            const long deadline = 1500_000;
++            var pacer = new FramePacer(true);
++            ulong frame = pacer.BeforeSwap();
++            pacer.AfterSwap(frame, 1 * ms);
++            pacer.FrameReady(frame, 1 * ms);
++            pacer.Presented(frame, refresh, refresh, true);
++
++            for (int i = 2; i < 200; i++)
++            {
++                // 8 in a row are 0.1 ms late, and shown in the blank.
++                bool late = i % 9 != 0;
++                long vblank = i * refresh;
++                pacer.DeadlineReported(deadline, vblank - refresh);
++                long start = pacer.NextFrameStart(vblank - refresh + 100_000);
++                Assert.That(pacer.NextIsPaced, Is.True);
++
++                pacer.BeginFrame(start);
++                frame = pacer.BeforeSwap();
++                long ready = vblank - deadline + (late ? 100_000 : -100_000);
++                pacer.AfterSwap(frame, ready);
++                pacer.FrameReady(frame, ready);
++                pacer.Presented(frame, vblank, late ? 0 : refresh, !late);
++                Assert.That(pacer.IsTearing, Is.False);
++            }
++        }
++
++        // At 100 Hz. They can take less than half of the draw time of 2 ms.
++        [TestCase(true, 20, 250_000, 500_000)]
++        [TestCase(true, 400, 0, 30_000)]
++        [TestCase(false, 400, 250_000, 500_000)]
++        public void TestLateFramesWhichTearStartFramesEarlierOnlyWhenFrequent(bool tears, int interval, long minMargin, long maxMargin)
+         {
+             const long refresh = 10 * ms;
+             const long deadline = 1500_000;
+@@ -1013,7 +1045,7 @@ public void TestLateFramesWhichTearDoNotStartFramesEarlier(bool tears)
+                 pacer.BeginFrame(start);
+                 frame = pacer.BeforeSwap();
+ 
+-                bool late = i > 200 && i % 20 == 0;
++                bool late = i > 200 && i % interval == 0;
+                 long ready = late ? pacer.NextPlan.Vblank - deadline + 300_000 : start + 2 * ms;
+                 pacer.AfterSwap(frame, ready);
+                 pacer.FrameReady(frame, ready);
+@@ -1029,9 +1061,9 @@ public void TestLateFramesWhichTearDoNotStartFramesEarlier(bool tears)
+                 }
+             }
+ 
+-            Assert.That(pacer.Statistics.Missed, Is.GreaterThan(20));
++            Assert.That(pacer.Statistics.Missed, Is.GreaterThanOrEqualTo(800 / interval - 1));
+             Assert.That(pacer.Lead, Is.EqualTo(deadline));
+-            Assert.That(pacer.DrawMargin, tears ? Is.Zero : Is.GreaterThan(0));
++            Assert.That(pacer.DrawMargin, Is.InRange(minMargin, maxMargin));
+         }
+ 
+         [Test]
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index 77446e448..f8d8edc9e 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -28,6 +28,7 @@ namespace osu.Framework.Timing
+     /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
+     /// The margin is learned like the lead, aiming at one late frame per <see cref="target_late_interval"/>: each slightly late frame
+     /// whose vblank showed nothing new raises it by <see cref="lead_step"/>, and in between it comes down slowly.
++    /// A late frame which the compositor tears to show raises it much less, aiming at one per <see cref="target_torn_interval"/>.
+     /// So it is only as long as the frame times vary.
+     /// It is a share of the draw time, as slower frames also vary more: it shrinks at once when the frames get lighter.
+     /// Hitches do not change it, as no reasonable margin covers them.
+@@ -195,10 +196,19 @@ internal sealed class FramePacer
+         private const int max_frames_in_flight = 64;
+ 
+         /// <summary>
+-        /// How many frames in a row the compositor has to tear for until frames are not paced.
++        /// How many frames in a row, and for how long, the compositor has to tear for until frames are not paced.
+         /// It can also tear only for late frames (adaptive vertical sync), and the vblank timing stays valid then.
++        /// Several frames in a row are late when they get heavier, until the draw time caught up.
+         /// </summary>
+         private const int min_torn_frames = 4;
++
++        private const long min_torn_time = 250_000_000;
++
++        /// <summary>
++        /// The margin aims at one torn late frame per this time. Shorter than <see cref="target_late_interval"/>, as such a frame costs little.
++        /// </summary>
++        private const long target_torn_interval = 2_000_000_000;
++
+         private const long load_window = 1_000_000_000;
+ 
+         /// <summary>
+@@ -260,6 +270,7 @@ internal sealed class FramePacer
+         private long lastVblank = -1;
+         private long refreshInterval;
+         private int tornInRow;
++        private long tornSince;
+ 
+         private long lead = initial_lead;
+         private long leadUpdated = -1;
+@@ -564,9 +575,12 @@ public void FrameReady(ulong frame, long readyTime)
+         /// <param name="vsync">Whether the frame was shown in step with the vblank (not torn).</param>
+         public void Presented(ulong frame, long presentationTime, long refresh, bool vsync)
+         {
+-            tornInRow = vsync ? 0 : tornInRow + 1;
++            if (vsync)
++                tornInRow = 0;
++            else if (++tornInRow == 1)
++                tornSince = presentationTime;
+ 
+-            if (!vsync && Active && tornInRow < min_torn_frames)
++            if (!vsync && Active && (tornInRow < min_torn_frames || presentationTime - tornSince < min_torn_time))
+             {
+                 onLateTear(frame, presentationTime);
+                 return;
+@@ -705,7 +719,7 @@ private void updateBehind(long presentationTime, long plannedVblank)
+         /// <summary>
+         /// The compositor tore to show <paramref name="frame"/>, as it was late for its vblank.
+         /// Without tearing it would have been shown a refresh later, which is a miss as well, but one which costs little:
+-        /// it does not raise the margin, and the lead only without a reported deadline to trust.
++        /// it raises the margin only slightly, and the lead only without a reported deadline to trust.
+         /// </summary>
+         private void onLateTear(ulong frame, long presentationTime)
+         {
+@@ -821,6 +835,9 @@ private void onMissed(PacedFrame paced)
+             long spare = paced.Vblank - paced.Ready;
+             long now = Math.Max(paced.Ready, paced.Vblank);
+ 
++            if (paced.Torn && deadline > 0 && !deadlineTooShort)
++                onTorn(paced);
++
+             Statistics.Missed++;
+             Statistics.LastMiss = new PacerMiss(spare, paced.Start >= 0 ? paced.Ready - paced.Start : 0, paced.Start >= 0 ? paced.Start - paced.DrawStart : 0);
+ 
+@@ -911,14 +928,29 @@ private void onLate(PacedFrame paced)
+             if (paced.UpdateWait > 0 && late <= late_tolerance)
+                 return;
+ 
+-            // A hitch, not the usual variation. Without the margin, or a longer margin would let longer hitches raise it further.
+-            if (late + paced.DrawMargin > DrawTime / 2)
++            if (isHitch(paced))
+                 return;
+ 
+             drawMarginShare = shareOfDrawTime(Math.Min(DrawMargin + lead_step, maximumDrawMargin));
+             pacedWithoutLate = 0;
+         }
+ 
++        /// <summary>
++        /// A late frame tore. When many do, the age of the shown frames jumps often, so they raise the margin together.
++        /// </summary>
++        private void onTorn(PacedFrame paced)
++        {
++            if (paced.Settling || isHitch(paced))
++                return;
++
++            drawMarginShare = shareOfDrawTime(Math.Min(DrawMargin + lead_step * target_torn_interval / target_late_interval, maximumDrawMargin));
++        }
++
++        /// <summary>
++        /// Whether a frame was later than the usual variation. Without the margin, or a longer margin would let longer hitches raise it further.
++        /// </summary>
++        private bool isHitch(PacedFrame paced) => paced.Ready - paced.UpdateWait - paced.Target + paced.DrawMargin > DrawTime / 2;
++
+         /// <summary>
+         /// Whether most frames miss although they are ready before the reported deadline, as <paramref name="missed"/> did.
+         /// </summary>

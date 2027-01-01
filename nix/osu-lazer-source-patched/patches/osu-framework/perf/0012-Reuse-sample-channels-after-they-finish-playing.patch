@@ -1,0 +1,542 @@
+From 8f075ba8c22a24b7bf8f3f9c416b687f803bea10 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 07:12:24 +0000
+Subject: [PATCH] Reuse sample channels after they finish playing
+
+Each playback of a sample created a new channel, with its own action
+queue, adjustment bindables and aggregates, and bound those to the
+sample. This was the largest source of garbage during gameplay, about
+55 KB per second.
+
+A sample now keeps up to 8 channels which finished playing, and returns
+them from GetChannel again. A channel is only kept if nothing used its
+own adjustments, as those may be bound by its user, and if it is not
+ManualFree. Its stream is freed when it is kept, and a new one is made
+when it plays again. Playing a kept channel through an old reference
+throws, as with a disposed channel before. DrawableSample now tracks the
+channels it returned in a list, as a weak reference allocated for each
+playback.
+
+Garbage in an osu! autoplay test at 1000 Hz: 258 -> 203 KB/s.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ .../Visual/Audio/TestSceneSampleChannels.cs   | 43 ++++++++--
+ .../Audio/AdjustableAudioComponent.cs         | 40 +++++++--
+ osu.Framework/Audio/AudioCollectionManager.cs |  9 +-
+ .../Audio/Mixing/Bass/BassAudioMixer.cs       | 12 +++
+ osu.Framework/Audio/Sample/Sample.cs          | 86 ++++++++++++++++++-
+ osu.Framework/Audio/Sample/SampleBass.cs      |  2 +
+ osu.Framework/Audio/Sample/SampleChannel.cs   | 44 +++++++++-
+ .../Audio/Sample/SampleChannelBass.cs         | 26 +++++-
+ .../Graphics/Audio/DrawableSample.cs          | 20 ++++-
+ 9 files changed, 251 insertions(+), 31 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Visual/Audio/TestSceneSampleChannels.cs b/osu-framework/osu.Framework.Tests/Visual/Audio/TestSceneSampleChannels.cs
+index 11e53e3f5..295d92659 100644
+--- a/osu-framework/osu.Framework.Tests/Visual/Audio/TestSceneSampleChannels.cs
++++ b/osu-framework/osu.Framework.Tests/Visual/Audio/TestSceneSampleChannels.cs
+@@ -71,7 +71,7 @@ public void TestDoesNotRestart()
+         }
+ 
+         [Test]
+-        public void TestChannelLifetime()
++        public void TestChannelReusedAfterPlaybackFinished()
+         {
+             SampleChannel channel = null;
+ 
+@@ -93,7 +93,29 @@ public void TestChannelLifetime()
+             });
+ 
+             AddUntilStep("wait for two audio frames", () => audioFrames >= 2);
+-            AddAssert("channel 1 disposed", () => channel.IsDisposed);
++            AddAssert("channel 1 not disposed", () => !channel.IsDisposed);
++            AddAssert("channel 1 returned again", () => sample.GetChannel(), () => Is.SameAs(channel));
++            AddAssert("channel 1 not played", () => !channel.Played);
++
++            AddStep("play channel 1 again", () => channel.Play());
++            AddAssert("channel 1 playing", () => channel.Playing);
++            AddStep("stop channel 1", () => channel.Stop());
++        }
++
++        [Test]
++        public void TestChannelWithAdjustmentsNotReused()
++        {
++            SampleChannel channel = null;
++
++            AddStep("play channel 1 sample", () =>
++            {
++                channel = sample.GetChannel();
++                channel.Frequency.Value = 2;
++                channel.Play();
++            });
++            AddUntilStep("wait for channel 1 to end", () => !channel.Playing);
++            AddUntilStep("channel 1 disposed", () => channel.IsDisposed);
++            AddAssert("new channel returned", () => sample.GetChannel(), () => Is.Not.SameAs(channel));
+         }
+ 
+         [Test]
+@@ -130,16 +152,19 @@ public void TestTogglePlayingManualFree()
+         }
+ 
+         [Test]
+-        public void TestChannelWithNoReferenceDisposedAfterPlaybackFinished()
++        public void TestManualFreeChannelNotReused()
+         {
+-            var channelRef = new WeakReference<SampleChannel>(null);
+-            AddStep("play sample", () => channelRef.SetTarget(sample.Play()));
+-            AddUntilStep("reference lost", () =>
++            SampleChannel channel = null;
++
++            AddStep("play sample", () =>
+             {
+-                GC.Collect();
+-                GC.WaitForPendingFinalizers();
+-                return !channelRef.TryGetTarget(out _);
++                channel = sample.GetChannel();
++                channel.ManualFree = true;
++                channel.Play();
+             });
++            AddUntilStep("wait for channel to end", () => !channel.Playing);
++            AddAssert("new channel returned", () => sample.GetChannel(), () => Is.Not.SameAs(channel));
++            AddStep("dispose channel", () => channel.Dispose());
+         }
+ 
+         [Test]
+diff --git a/osu-framework/osu.Framework/Audio/AdjustableAudioComponent.cs b/osu-framework/osu.Framework/Audio/AdjustableAudioComponent.cs
+index 1adc5c08e..d79eb0df0 100644
+--- a/osu-framework/osu.Framework/Audio/AdjustableAudioComponent.cs
++++ b/osu-framework/osu.Framework/Audio/AdjustableAudioComponent.cs
+@@ -41,33 +41,51 @@ protected internal AudioAdjustments Adjustments
+             }
+         }
+ 
++        /// <summary>
++        /// Whether the adjustments of this component were accessed or changed through its public members.
++        /// </summary>
++        /// <remarks>
++        /// Components which are reused can only be reset when this is <c>false</c>,
++        /// because the adjustment bindables may have been bound or changed by their user.
++        /// </remarks>
++        internal bool AdjustmentsUsed { get; private set; }
++
++        private AudioAdjustments usedAdjustments
++        {
++            get
++            {
++                AdjustmentsUsed = true;
++                return Adjustments;
++            }
++        }
++
+         /// <summary>
+         /// The volume of this component.
+         /// </summary>
+-        public BindableNumber<double> Volume => Adjustments.Volume;
++        public BindableNumber<double> Volume => usedAdjustments.Volume;
+ 
+         /// <summary>
+         /// The playback balance of this sample (-1 .. 1 where 0 is centered)
+         /// </summary>
+-        public BindableNumber<double> Balance => Adjustments.Balance;
++        public BindableNumber<double> Balance => usedAdjustments.Balance;
+ 
+         /// <summary>
+         /// Rate at which the component is played back (affects pitch). 1 is 100% playback speed, or default frequency.
+         /// </summary>
+-        public BindableNumber<double> Frequency => Adjustments.Frequency;
++        public BindableNumber<double> Frequency => usedAdjustments.Frequency;
+ 
+         /// <summary>
+         /// Rate at which the component is played back (does not affect pitch). 1 is 100% playback speed.
+         /// </summary>
+-        public BindableNumber<double> Tempo => Adjustments.Tempo;
++        public BindableNumber<double> Tempo => usedAdjustments.Tempo;
+ 
+         public void AddAdjustment(AdjustableProperty type, IBindable<double> adjustBindable) =>
+-            Adjustments.AddAdjustment(type, adjustBindable);
++            usedAdjustments.AddAdjustment(type, adjustBindable);
+ 
+         public void RemoveAdjustment(AdjustableProperty type, IBindable<double> adjustBindable) =>
+-            Adjustments.RemoveAdjustment(type, adjustBindable);
++            usedAdjustments.RemoveAdjustment(type, adjustBindable);
+ 
+-        public void RemoveAllAdjustments(AdjustableProperty type) => Adjustments.RemoveAllAdjustments(type);
++        public void RemoveAllAdjustments(AdjustableProperty type) => usedAdjustments.RemoveAllAdjustments(type);
+ 
+         private bool invalidationPending;
+ 
+@@ -96,10 +114,14 @@ protected override void UpdateState()
+ 
+         public void BindAdjustments(IAggregateAudioAdjustment component)
+         {
+-            Adjustments.BindAdjustments(component);
++            usedAdjustments.BindAdjustments(component);
+         }
+ 
+-        public void UnbindAdjustments(IAggregateAudioAdjustment component) => adjustments?.UnbindAdjustments(component);
++        public void UnbindAdjustments(IAggregateAudioAdjustment component)
++        {
++            AdjustmentsUsed = true;
++            adjustments?.UnbindAdjustments(component);
++        }
+ 
+         public IBindable<double> AggregateVolume => Adjustments.AggregateVolume;
+ 
+diff --git a/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs b/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
+index 5cfc8d80e..ef8f71e00 100644
+--- a/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
++++ b/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
+@@ -33,7 +33,10 @@ private void addItem(T item)
+         {
+             if (Items.Contains(item)) return;
+ 
+-            if (item is IAdjustableAudioComponent adjustable)
++            // Binding again to the same component does nothing, so items which are added again (such as reused sample channels) stay bound once.
++            if (item is AdjustableAudioComponent component)
++                component.Adjustments.BindAdjustments(this);
++            else if (item is IAdjustableAudioComponent adjustable)
+                 adjustable.BindAdjustments(this);
+ 
+             Items.Add(item);
+@@ -44,7 +47,9 @@ private void removeItem(T item)
+         {
+             if (!Items.Contains(item)) return;
+ 
+-            if (item is IAdjustableAudioComponent adjustable)
++            if (item is AdjustableAudioComponent component)
++                component.Adjustments.UnbindAdjustments(this);
++            else if (item is IAdjustableAudioComponent adjustable)
+                 adjustable.UnbindAdjustments(this);
+ 
+             Items.Remove(item);
+diff --git a/osu-framework/osu.Framework/Audio/Mixing/Bass/BassAudioMixer.cs b/osu-framework/osu.Framework/Audio/Mixing/Bass/BassAudioMixer.cs
+index 8b703b486..e27147ec7 100644
+--- a/osu-framework/osu.Framework/Audio/Mixing/Bass/BassAudioMixer.cs
++++ b/osu-framework/osu.Framework/Audio/Mixing/Bass/BassAudioMixer.cs
+@@ -259,6 +259,18 @@ public bool StreamFree(IBassAudioChannel channel)
+             return ManagedBass.Bass.StreamFree(channel.Handle);
+         }
+ 
++        /// <summary>
++        /// Frees a channel's stream, while the channel stays assigned to this mixer.
++        /// </summary>
++        /// <param name="channel">The <see cref="IBassAudioChannel"/> to free the stream of.</param>
++        internal void FreeStream(IBassAudioChannel channel)
++        {
++            Debug.Assert(CanPerformInline);
++
++            activeChannels.Remove(channel);
++            ManagedBass.Bass.StreamFree(channel.Handle);
++        }
++
+         public void UpdateDevice(int deviceIndex)
+         {
+             // It's important that we re-create the mixer after a device change.
+diff --git a/osu-framework/osu.Framework/Audio/Sample/Sample.cs b/osu-framework/osu.Framework/Audio/Sample/Sample.cs
+index 3c175b0fd..e40edc9a1 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/Sample.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/Sample.cs
+@@ -4,6 +4,8 @@
+ #nullable disable
+ 
+ using System;
++using System.Collections.Generic;
++using osu.Framework.Audio.Mixing;
+ using osu.Framework.Bindables;
+ 
+ namespace osu.Framework.Audio.Sample
+@@ -14,9 +16,23 @@ public abstract class Sample : AudioCollectionManager<SampleChannel>, ISample
+ 
+         public string Name { get; }
+ 
++        /// <summary>
++        /// The most channels which are kept for reuse after they finished playing.
++        /// </summary>
++        private const int max_reused_channels = 8;
++
++        /// <summary>
++        /// Channels which finished playing, to be returned by <see cref="GetChannel"/> again.
++        /// Only accessed under a lock of itself.
++        /// </summary>
++        private readonly Stack<SampleChannel> reusableChannels = new Stack<SampleChannel>(max_reused_channels);
++
++        private readonly Action<SampleChannel> onChannelPlay;
++
+         protected Sample(string name)
+         {
+             Name = name;
++            onChannelPlay = onPlay;
+         }
+ 
+         public abstract double Length { get; }
+@@ -32,12 +48,33 @@ public SampleChannel Play()
+             return channel;
+         }
+ 
++        /// <summary>
++        /// Retrieves a channel for a unique playback of this <see cref="Sample"/>.
++        /// </summary>
++        /// <remarks>
++        /// A channel which is not <see cref="SampleChannel.ManualFree"/> may be returned again by a later call once it stops playing.
++        /// Do not use such a channel after it stops playing.
++        /// </remarks>
+         public SampleChannel GetChannel()
+         {
+             ObjectDisposedException.ThrowIf(IsDisposed, this);
+ 
+-            var channel = CreateChannel();
+-            channel.OnPlay = onPlay;
++            SampleChannel channel;
++
++            lock (reusableChannels)
++                reusableChannels.TryPop(out channel);
++
++            if (channel == null)
++                channel = CreateChannel();
++            else
++            {
++                channel.WaitingForReuse = false;
++
++                if (((IAudioChannel)channel).Mixer?.IsDisposed != false)
++                    OnChannelReused(channel);
++            }
++
++            channel.OnPlay = onChannelPlay;
+             return channel;
+         }
+ 
+@@ -55,18 +92,59 @@ private void onPlay(SampleChannel channel)
+         /// <returns>The <see cref="SampleChannel"/> for the playback.</returns>
+         protected abstract SampleChannel CreateChannel();
+ 
++        /// <summary>
++        /// Prepares a channel which is reused while its mixer is gone.
++        /// </summary>
++        protected virtual void OnChannelReused(SampleChannel channel)
++        {
++        }
++
+         protected override void ItemRemoved(SampleChannel item)
+         {
+             base.ItemRemoved(item);
+ 
+             // SampleChannels are removed when they're no longer playing (see SampleChannel.IsAlive).
+-            // They need to be disposed at this point when automatic cleanup is requested (the default).
++            // They need to be disposed or reused at this point when automatic cleanup is requested (the default).
+ 
+-            if (!item.IsDisposed && !item.ManualFree)
++            if (item.IsDisposed || item.ManualFree)
++                return;
++
++            // The channel is no longer updated as an item, so perform actions which were enqueued after it stopped
++            // (such as a Stop()) before it can play again.
++            item.Update();
++
++            if (!IsDisposed && !item.IsDisposed && !item.IsAlive && item.Reset())
++            {
++                lock (reusableChannels)
++                {
++                    if (reusableChannels.Count < max_reused_channels)
++                    {
++                        item.WaitingForReuse = true;
++                        reusableChannels.Push(item);
++                        return;
++                    }
++                }
++            }
++
++            if (!item.IsDisposed)
+             {
+                 item.Dispose();
+                 item.Update();
+             }
+         }
++
++        protected override void Dispose(bool disposing)
++        {
++            lock (reusableChannels)
++            {
++                while (reusableChannels.TryPop(out var channel))
++                {
++                    channel.Dispose();
++                    channel.Update();
++                }
++            }
++
++            base.Dispose(disposing);
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleBass.cs b/osu-framework/osu.Framework/Audio/Sample/SampleBass.cs
+index 384a95fba..e63154320 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleBass.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleBass.cs
+@@ -31,5 +31,7 @@ protected override SampleChannel CreateChannel()
+             mixer.Add(channel);
+             return channel;
+         }
++
++        protected override void OnChannelReused(SampleChannel channel) => mixer.Add(channel);
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
+index d0b1fbcad..09b5c37af 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
+@@ -21,7 +21,7 @@ protected SampleChannel(string name)
+ 
+         public virtual void Play()
+         {
+-            ObjectDisposedException.ThrowIf(IsDisposed, this);
++            EnsureAvailable();
+ 
+             Played = true;
+             OnPlay?.Invoke(this);
+@@ -41,7 +41,47 @@ protected override void UpdateState()
+ 
+         public abstract bool Playing { get; }
+ 
+-        public virtual bool Looping { get; set; }
++        private bool looping;
++
++        public virtual bool Looping
++        {
++            get => looping;
++            set => looping = value;
++        }
++
++        /// <summary>
++        /// Resets this channel after it stopped playing, so that it can be played again as a new playback.
++        /// Always called on the audio thread.
++        /// </summary>
++        /// <returns>Whether the channel was reset. If <c>false</c>, it cannot be reused and is disposed instead.</returns>
++        internal virtual bool Reset() => false;
++
++        /// <summary>
++        /// Whether this channel was reset and waits for its sample to return it again.
++        /// </summary>
++        internal volatile bool WaitingForReuse;
++
++        /// <summary>
++        /// Throws if this channel is disposed, or stopped and waits for reuse.
++        /// A channel which stopped playing is not restarted.
++        /// </summary>
++        protected void EnsureAvailable() => ObjectDisposedException.ThrowIf(IsDisposed || WaitingForReuse, this);
++
++        /// <summary>
++        /// Resets the state of <see cref="SampleChannel"/> for <see cref="Reset"/>.
++        /// </summary>
++        /// <returns>Whether the state could be reset.</returns>
++        protected bool ResetPlaybackState()
++        {
++            // The adjustment bindables may have been bound or changed by the user of the channel.
++            if (AdjustmentsUsed)
++                return false;
++
++            Played = false;
++            OnPlay = null;
++            looping = false;
++            return true;
++        }
+ 
+         public override bool IsAlive => ManualFree ? base.IsAlive : base.IsAlive && Playing;
+ 
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+index 87291713a..dfabd409e 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+@@ -164,7 +164,7 @@ protected override void UpdateState()
+         public override void Play()
+         {
+             // Check if this channel is disposed first to not set enqueuedPlaybackStart to true, as it makes Playing true.
+-            ObjectDisposedException.ThrowIf(IsDisposed, this);
++            EnsureAvailable();
+ 
+             userRequestedPlay = true;
+ 
+@@ -192,6 +192,30 @@ public override void Stop()
+             EnqueueAction(stopAction);
+         }
+ 
++        internal override bool Reset()
++        {
++            // The amplitude processor reads from the channel handle.
++            if (bassAmplitudeProcessor != null || !ResetPlaybackState())
++                return false;
++
++            // The next playback gets a new handle (see playInternal()).
++            if (hasChannel)
++            {
++                if (Mixer is BassAudioMixer mixer)
++                    mixer.FreeStream(this);
++                else
++                    Bass.StreamFree(channel);
++
++                channel = 0;
++            }
++
++            playing = false;
++            userRequestedPlay = false;
++            enqueuedPlaybackStart = false;
++            ((IBassAudioChannel)this).MixerChannelPaused = true;
++            return true;
++        }
++
+         internal override void OnStateChanged()
+         {
+             base.OnStateChanged();
+diff --git a/osu-framework/osu.Framework/Graphics/Audio/DrawableSample.cs b/osu-framework/osu.Framework/Graphics/Audio/DrawableSample.cs
+index 20c96fb0e..6e52088e1 100644
+--- a/osu-framework/osu.Framework/Graphics/Audio/DrawableSample.cs
++++ b/osu-framework/osu.Framework/Graphics/Audio/DrawableSample.cs
+@@ -1,10 +1,10 @@
+ // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System.Collections.Generic;
+ using osu.Framework.Audio.Mixing;
+ using osu.Framework.Audio.Sample;
+ using osu.Framework.Bindables;
+-using osu.Framework.Lists;
+ 
+ namespace osu.Framework.Graphics.Audio
+ {
+@@ -13,7 +13,14 @@ namespace osu.Framework.Graphics.Audio
+     /// </summary>
+     public partial class DrawableSample : DrawableAudioWrapper, ISample
+     {
+-        private readonly WeakList<SampleChannel> playingChannels = new WeakList<SampleChannel>();
++        /// <summary>
++        /// The channels which this sample returned and which are not disposed.
++        /// </summary>
++        /// <remarks>
++        /// <see cref="Sample"/> reuses its channels, so this stays small.
++        /// It holds strong references, as a weak reference would allocate for each playback.
++        /// </remarks>
++        private readonly List<SampleChannel> channels = new List<SampleChannel>();
+ 
+         private readonly ISample sample;
+ 
+@@ -43,7 +50,12 @@ public SampleChannel GetChannel()
+         {
+             var channel = sample.GetChannel();
+ 
+-            playingChannels.Add(channel);
++            if (!channels.Contains(channel))
++            {
++                channels.RemoveAll(static c => c.IsDisposed);
++                channels.Add(channel);
++            }
++
+             mixer?.Add(channel);
+ 
+             return channel;
+@@ -63,7 +75,7 @@ protected override void OnMixerChanged(ValueChangedEvent<IAudioMixer> mixer)
+ 
+             this.mixer = mixer.NewValue;
+ 
+-            foreach (var channel in playingChannels)
++            foreach (var channel in channels)
+             {
+                 mixer.OldValue?.Remove(channel);
+                 mixer.NewValue?.Add(channel);

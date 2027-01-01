@@ -1,0 +1,465 @@
+From db96c7071c80a8697e9c93ba39d68bfac9740b14 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 25 Dec 2026 03:06:23 +0100
+Subject: [PATCH] Judge key presses with the song time of the current frame
+
+Input was dispatched before the gameplay clock advanced, so a press was
+judged with the song time of the previous update frame: too early by the
+length of a frame. osu!stable sets the song time first.
+
+FrameStabilityContainer now holds button input until the clock has advanced
+and the children were updated to the new time. Objects which can no longer
+be hit are missed before the press, as in the playback of a replay.
+Otherwise a press in the same frame could be judged differently in a replay.
+The children are then updated again, with no time elapsed, to show the
+result in the same frame.
+
+In a slow frame, the press is judged in the first catch-up step, so that it
+is not lost.
+
+Needs a framework with PassThroughInputManager.DeferParentInput.
+
+The idea comes from the lazer fork of @xxrgo.
+
+Estimated latency improvement: 0.00ms. The judged time is more accurate by
+one update frame.
+---
+ .../TestSceneReplayRecording.cs               |  32 ++++
+ .../TestSceneReplayRecording.cs               |  77 +++++++++
+ .../TestSceneReplayMatchesLivePlay.cs         | 153 ++++++++++++++++++
+ osu.Game/Rulesets/UI/DrawableRuleset.cs       |   1 +
+ .../Rulesets/UI/FrameStabilityContainer.cs    |  29 +++-
+ osu.Game/Rulesets/UI/RulesetInputManager.cs   |  10 +-
+ 6 files changed, 293 insertions(+), 9 deletions(-)
+ create mode 100644 osu.Game.Tests/Visual/Gameplay/TestSceneReplayMatchesLivePlay.cs
+
+diff --git a/osu/osu.Game.Rulesets.Mania.Tests/TestSceneReplayRecording.cs b/osu/osu.Game.Rulesets.Mania.Tests/TestSceneReplayRecording.cs
+index bf51584567..235aafb44b 100644
+--- a/osu/osu.Game.Rulesets.Mania.Tests/TestSceneReplayRecording.cs
++++ b/osu/osu.Game.Rulesets.Mania.Tests/TestSceneReplayRecording.cs
+@@ -7,6 +7,7 @@
+ using osu.Framework.Audio;
+ using osu.Framework.Timing;
+ using osu.Game.Beatmaps;
++using osu.Game.Rulesets.Judgements;
+ using osu.Game.Rulesets.Mania.Beatmaps;
+ using osu.Game.Rulesets.Mania.Objects;
+ using osu.Game.Rulesets.Mania.Replays;
+@@ -42,6 +43,13 @@ public partial class TestSceneReplayRecording : PlayerTestScene
+         protected override WorkingBeatmap CreateWorkingBeatmap(IBeatmap beatmap, Storyboard? storyboard = null) =>
+             new ClockBackedTestWorkingBeatmap(beatmap, storyboard, new FramedClock(new ManualClock { Rate = 1 }), audioManager);
+ 
++        [SetUp]
++        public void SetUp() => Schedule(() =>
++        {
++            foreach (var key in InputManager.CurrentState.Keyboard.Keys)
++                InputManager.ReleaseKey(key);
++        });
++
+         [Test]
+         public void TestRecording()
+         {
+@@ -52,6 +60,30 @@ public void TestRecording()
+             AddUntilStep("button press recorded to replay", () => Player.Score.Replay.Frames.OfType<ManiaReplayFrame>().Any(f => f.Actions.SequenceEqual([ManiaAction.Key1])));
+         }
+ 
++        [Test]
++        public void TestPressJudgedWithTimeOfCurrentFrame()
++        {
++            JudgementResult? result = null;
++            double frameTime = 0;
++
++            seekTo(5000);
++            AddStep("store judgement and time of its frame", () => Player.DrawableRuleset.NewResult += r =>
++            {
++                result = r;
++                SchedulerAfterChildren.Add(() => frameTime = Player.DrawableRuleset.FrameStableClock.CurrentTime);
++            });
++            AddStep("advance time and press key", () =>
++            {
++                Player.GameplayClockContainer.Seek(Player.DrawableRuleset.FrameStableClock.CurrentTime + 10);
++                InputManager.PressKey(Key.Space);
++            });
++            AddUntilStep("object hit", () => result?.IsHit, () => Is.True);
++            AddAssert("judged with time of current frame", () => result!.TimeAbsolute, () => Is.EqualTo(frameTime));
++            AddAssert("press recorded at time of judgement",
++                () => Player.Score.Replay.Frames.OfType<ManiaReplayFrame>().First(f => f.Actions.SequenceEqual([ManiaAction.Key1])).Time,
++                () => Is.EqualTo(result!.TimeAbsolute));
++        }
++
+         private void seekTo(double time)
+         {
+             AddStep($"seek to {time}ms", () => Player.GameplayClockContainer.Seek(time));
+diff --git a/osu/osu.Game.Rulesets.Osu.Tests/TestSceneReplayRecording.cs b/osu/osu.Game.Rulesets.Osu.Tests/TestSceneReplayRecording.cs
+index 8608ea1dfc..7dc23434a7 100644
+--- a/osu/osu.Game.Rulesets.Osu.Tests/TestSceneReplayRecording.cs
++++ b/osu/osu.Game.Rulesets.Osu.Tests/TestSceneReplayRecording.cs
+@@ -7,6 +7,7 @@
+ using osu.Framework.Audio;
+ using osu.Framework.Timing;
+ using osu.Game.Beatmaps;
++using osu.Game.Rulesets.Judgements;
+ using osu.Game.Rulesets.Osu.Objects;
+ using osu.Game.Rulesets.Osu.Replays;
+ using osu.Game.Rulesets.Osu.UI;
+@@ -20,6 +21,8 @@ public partial class TestSceneReplayRecording : PlayerTestScene
+     {
+         protected override Ruleset CreatePlayerRuleset() => new OsuRuleset();
+ 
++        protected override TestPlayer CreatePlayer(Ruleset ruleset) => new TestPlayer(showResults: false);
++
+         [Resolved]
+         private AudioManager audioManager { get; set; } = null!;
+ 
+@@ -53,6 +56,13 @@ public partial class TestSceneReplayRecording : PlayerTestScene
+         protected override WorkingBeatmap CreateWorkingBeatmap(IBeatmap beatmap, Storyboard? storyboard = null) =>
+             new ClockBackedTestWorkingBeatmap(beatmap, storyboard, new FramedClock(new ManualClock { Rate = 1 }), audioManager);
+ 
++        [SetUp]
++        public void SetUp() => Schedule(() =>
++        {
++            foreach (var key in InputManager.CurrentState.Keyboard.Keys)
++                InputManager.ReleaseKey(key);
++        });
++
+         [Test]
+         public void TestRecording()
+         {
+@@ -88,6 +98,73 @@ public void TestPressAndReleaseOnSameFrame()
+             AddAssert("right button press recorded to replay", () => Player.Score.Replay.Frames.OfType<OsuReplayFrame>().Any(f => f.Actions.SequenceEqual([OsuAction.RightButton])));
+         }
+ 
++        [Test]
++        public void TestPressJudgedWithTimeOfCurrentFrame()
++        {
++            JudgementResult? result = null;
++            double frameTime = 0;
++
++            seekTo(5000);
++            AddStep("move cursor to circle", () => InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.Single()));
++            AddStep("store judgement and time of its frame", () => Player.DrawableRuleset.NewResult += r =>
++            {
++                result = r;
++                SchedulerAfterChildren.Add(() => frameTime = Player.DrawableRuleset.FrameStableClock.CurrentTime);
++            });
++            AddStep("advance time and press key", () =>
++            {
++                Player.GameplayClockContainer.Seek(Player.DrawableRuleset.FrameStableClock.CurrentTime + 10);
++                InputManager.PressKey(Key.X);
++            });
++            AddUntilStep("object hit", () => result?.IsHit, () => Is.True);
++            AddAssert("judged with time of current frame", () => result!.TimeAbsolute, () => Is.EqualTo(frameTime));
++            AddAssert("press recorded at time of judgement",
++                () => Player.Score.Replay.Frames.OfType<OsuReplayFrame>().First(f => f.Actions.SequenceEqual([OsuAction.RightButton])).Time,
++                () => Is.EqualTo(result!.TimeAbsolute));
++        }
++
++        [Test]
++        public void TestPressDuringSlowFrameNotMissed()
++        {
++            JudgementResult? result = null;
++
++            seekTo(5000);
++            AddStep("move cursor to circle", () => InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.Single()));
++            AddStep("store judgement", () => Player.DrawableRuleset.NewResult += r => result = r);
++            AddStep("advance time past hit window and press key", () =>
++            {
++                Player.GameplayClockContainer.Seek(Player.DrawableRuleset.FrameStableClock.CurrentTime + 500);
++                InputManager.PressKey(Key.X);
++            });
++            AddUntilStep("circle hit", () => result?.IsHit, () => Is.True);
++        }
++
++        [Test]
++        public void TestPressBeforePauseInSameFrame()
++        {
++            JudgementResult? result = null;
++
++            seekTo(5000);
++            AddStep("move cursor to circle", () => InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.HitObjectContainer.AliveObjects.Single()));
++            AddStep("store judgement", () => Player.DrawableRuleset.NewResult += r => result = r);
++            AddStep("press key and pause", () =>
++            {
++                bool pauseRequested = false;
++
++                InputManager.PressKey(Key.X);
++
++                // runs after the input manager has handled the key, but before gameplay is updated.
++                Player.OnUpdate += _ =>
++                {
++                    if (!pauseRequested)
++                        Player.Pause();
++                    pauseRequested = true;
++                };
++            });
++            AddUntilStep("paused", () => Player.GameplayClockContainer.IsPaused.Value);
++            AddAssert("circle hit", () => result?.IsHit, () => Is.True);
++        }
++
+         private void seekTo(double time)
+         {
+             AddStep($"seek to {time}ms", () => Player.GameplayClockContainer.Seek(time));
+diff --git a/osu/osu.Game.Tests/Visual/Gameplay/TestSceneReplayMatchesLivePlay.cs b/osu/osu.Game.Tests/Visual/Gameplay/TestSceneReplayMatchesLivePlay.cs
+new file mode 100644
+index 0000000000..3e900246d8
+--- /dev/null
++++ b/osu/osu.Game.Tests/Visual/Gameplay/TestSceneReplayMatchesLivePlay.cs
+@@ -0,0 +1,153 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using NUnit.Framework;
++using osu.Framework.Screens;
++using osu.Game.Beatmaps;
++using osu.Game.Rulesets;
++using osu.Game.Rulesets.Objects;
++using osu.Game.Rulesets.Osu;
++using osu.Game.Rulesets.Osu.Objects;
++using osu.Game.Rulesets.Scoring;
++using osu.Game.Rulesets.Taiko;
++using osu.Game.Rulesets.Taiko.Objects;
++using osu.Game.Scoring;
++using osu.Game.Scoring.Legacy;
++using osu.Game.Screens.Play;
++using osuTK;
++using osuTK.Input;
++
++namespace osu.Game.Tests.Visual.Gameplay
++{
++    /// <summary>
++    /// Plays a map with early, late and missing presses, then checks that the saved replay gives the same judgements.
++    /// </summary>
++    [TestFixture(0)]
++    [TestFixture(1)]
++    public partial class TestSceneReplayMatchesLivePlay : PlayerTestScene
++    {
++        private const int object_count = 100;
++
++        private readonly Ruleset ruleset;
++        private readonly Queue<(double time, Key key, bool pressed)> input = new Queue<(double, Key, bool)>();
++
++        protected override bool HasCustomSteps => true;
++
++        public TestSceneReplayMatchesLivePlay(int rulesetId)
++        {
++            ruleset = rulesetId == 0 ? new OsuRuleset() : new TaikoRuleset();
++        }
++
++        protected override Ruleset CreatePlayerRuleset() => ruleset;
++
++        protected override TestPlayer CreatePlayer(Ruleset ruleset) => new TestPlayer(false, false);
++
++        protected override IBeatmap CreateBeatmap(RulesetInfo ruleset) => new Beatmap
++        {
++            BeatmapInfo = { Ruleset = ruleset, Difficulty = new BeatmapDifficulty { OverallDifficulty = 6 } },
++            StackLeniency = 0,
++            HitObjects = Enumerable.Range(0, object_count).Select(i => createObject(2000 + i * 100)).ToList()
++        };
++
++        private HitObject createObject(double time) => ruleset is OsuRuleset
++            ? new HitCircle { StartTime = time, Position = new Vector2(256, 192) }
++            : new Hit { StartTime = time, Type = HitType.Centre };
++
++        protected override void Update()
++        {
++            base.Update();
++
++            while (input.TryPeek(out var next) && next.time <= Player.DrawableRuleset.FrameStableClock.CurrentTime)
++            {
++                input.Dequeue();
++
++                if (next.pressed)
++                    InputManager.PressKey(next.key);
++                else
++                    InputManager.ReleaseKey(next.key);
++            }
++        }
++
++        [Test]
++        public void TestReplayMatchesLivePlay()
++        {
++            Dictionary<double, HitResult> live = null!;
++            Dictionary<double, HitResult> replayed = new Dictionary<double, HitResult>();
++            Score score = null!;
++            ReplayPlayer replayPlayer = null!;
++
++            CreateTest();
++            AddStep("play", () =>
++            {
++                InputManager.MoveMouseTo(Player.DrawableRuleset.Playfield.HitObjectContainer.ToScreenSpace(new Vector2(256, 192)));
++                queueInput();
++            });
++            AddUntilStep("map completed", () => Player.GameplayState.HasCompleted);
++            AddStep("save replay", () =>
++            {
++                live = Player.Results.ToDictionary(r => r.HitObject.StartTime, r => r.Type);
++
++                using (var stream = new MemoryStream())
++                {
++                    new LegacyScoreEncoder(Player.Score, Player.GameplayState.Beatmap).Encode(stream, leaveOpen: true);
++                    stream.Position = 0;
++                    score = new TestScoreDecoder(Beatmap.Value).Parse(stream);
++                }
++            });
++            AddAssert("has hits and misses", () => live.Values.Distinct().Count(), () => Is.GreaterThan(2));
++
++            AddStep("exit player", () => Stack.Exit());
++            AddUntilStep("player exited", () => Stack.CurrentScreen != Player);
++            AddStep("play replay", () =>
++            {
++                // the hit objects of the previous one can still be in use by the exited player.
++                Beatmap.Value = CreateWorkingBeatmap(ruleset.RulesetInfo);
++
++                replayPlayer = new ReplayPlayer(score);
++                replayPlayer.OnLoadComplete += _ => replayPlayer.GameplayState.ScoreProcessor.NewJudgement += r => replayed[r.HitObject.StartTime] = r.Type;
++                LoadScreen(replayPlayer);
++            });
++            AddUntilStep("replay completed", () => replayPlayer.IsLoaded && replayPlayer.GameplayState.HasCompleted);
++            AddAssert("same judgements", () => replayed, () => Is.EquivalentTo(live));
++        }
++
++        private void queueInput()
++        {
++            var random = new Random(1337);
++            var events = new List<(double time, Key key, bool pressed)>();
++            Key[] keys = ruleset is OsuRuleset ? new[] { Key.Z, Key.X } : new[] { Key.F, Key.J };
++
++            for (int i = 0; i < object_count; i++)
++            {
++                if (random.NextDouble() < 0.1)
++                    continue;
++
++                double range = random.NextDouble() < 0.4 ? 160 : 30;
++                double time = 2000 + i * 100 + (random.NextDouble() * 2 - 1) * range;
++
++                events.Add((time, keys[i % 2], true));
++                events.Add((time + 40, keys[i % 2], false));
++            }
++
++            foreach (var e in events.OrderBy(e => e.time))
++                input.Enqueue(e);
++        }
++
++        private class TestScoreDecoder : LegacyScoreDecoder
++        {
++            private readonly WorkingBeatmap beatmap;
++
++            public TestScoreDecoder(WorkingBeatmap beatmap)
++            {
++                this.beatmap = beatmap;
++            }
++
++            protected override Ruleset GetRuleset(int rulesetId) => beatmap.BeatmapInfo.Ruleset.CreateInstance();
++            protected override WorkingBeatmap GetBeatmap(string md5Hash) => beatmap;
++        }
++    }
++}
+diff --git a/osu/osu.Game/Rulesets/UI/DrawableRuleset.cs b/osu/osu.Game/Rulesets/UI/DrawableRuleset.cs
+index f8b21075f5..c8a4f05a69 100644
+--- a/osu/osu.Game/Rulesets/UI/DrawableRuleset.cs
++++ b/osu/osu.Game/Rulesets/UI/DrawableRuleset.cs
+@@ -179,6 +179,7 @@ private void load(CancellationToken? cancellationToken)
+             InternalChild = frameStabilityContainer = new FrameStabilityContainer(GameplayStartTime)
+             {
+                 FrameStablePlayback = FrameStablePlayback,
++                InputManager = KeyBindingInputManager,
+                 Children = new Drawable[]
+                 {
+                     FrameStableComponents,
+diff --git a/osu/osu.Game/Rulesets/UI/FrameStabilityContainer.cs b/osu/osu.Game/Rulesets/UI/FrameStabilityContainer.cs
+index 990c1c839b..df1d0f395e 100644
+--- a/osu/osu.Game/Rulesets/UI/FrameStabilityContainer.cs
++++ b/osu/osu.Game/Rulesets/UI/FrameStabilityContainer.cs
+@@ -9,6 +9,7 @@
+ using osu.Framework.Development;
+ using osu.Framework.Graphics;
+ using osu.Framework.Graphics.Containers;
++using osu.Framework.Input;
+ using osu.Framework.Logging;
+ using osu.Framework.Timing;
+ using osu.Game.Input.Handlers;
+@@ -26,6 +27,11 @@ public sealed partial class FrameStabilityContainer : Container, IHasReplayHandl
+     {
+         public ReplayInputHandler? ReplayInputHandler { get; set; }
+ 
++        /// <summary>
++        /// The input manager of gameplay. User input is handled by it after the clock has advanced, so that it is judged with the time of the current frame.
++        /// </summary>
++        public PassThroughInputManager? InputManager { get; init; }
++
+         private int invalidBassTimeLogCount;
+ 
+         /// <summary>
+@@ -117,13 +123,32 @@ public override bool UpdateSubTree()
+                 if (state == PlaybackState.NotValid)
+                     break;
+ 
+-                base.UpdateSubTree();
+-                UpdateSubTreeMasking();
++                updateChildren();
++
++                if (InputManager?.HasDeferredInput == true)
++                {
++                    // Input is handled after everything else which happens up to the current time (most importantly misses of objects which can no longer be hit).
++                    // This matches the order in which a replay of it is played back.
++                    InputManager.ApplyDeferredInput();
++
++                    // Show the outcome in this frame. No more time elapses for children.
++                    framedClock.ProcessFrame();
++                    updateChildren();
++                }
+             } while (state == PlaybackState.RequiresCatchUp && stopwatch.ElapsedMilliseconds < max_catchup_milliseconds);
+ 
++            // While children are not updated (ie. when paused), there is no later point at which held input would be handled.
++            InputManager?.DeferParentInput = state != PlaybackState.NotValid;
++
+             return true;
+         }
+ 
++        private void updateChildren()
++        {
++            base.UpdateSubTree();
++            UpdateSubTreeMasking();
++        }
++
+         private void updateClock()
+         {
+             if (waitingOnFrames.Value)
+diff --git a/osu/osu.Game/Rulesets/UI/RulesetInputManager.cs b/osu/osu.Game/Rulesets/UI/RulesetInputManager.cs
+index 6bc426dcbf..cae09ca12f 100644
+--- a/osu/osu.Game/Rulesets/UI/RulesetInputManager.cs
++++ b/osu/osu.Game/Rulesets/UI/RulesetInputManager.cs
+@@ -118,13 +118,15 @@ public ReplayInputHandler? ReplayInputHandler
+                 if (replayInputHandler != null)
+                     RemoveHandler(replayInputHandler);
+ 
++                // set first, as input held due to `DeferParentInput` is applied by this and should be reset below.
++                UseParentInput = value == null;
++
+                 // ensures that all replay keys are released, that the last replay state is correctly cleared,
+                 // and that all user-pressed keys are released, so that the replay handler may trigger them itself
+                 // setting `UseParentInput` will only sync releases (https://github.com/ppy/osu-framework/blob/17d65f476d51cc5f2aaea818534f8fbac47e5fe6/osu.Framework/Input/PassThroughInputManager.cs#L179-L182)
+                 new ReplayStateReset().Apply(CurrentState, this);
+ 
+                 replayInputHandler = value;
+-                UseParentInput = replayInputHandler == null;
+ 
+                 if (replayInputHandler != null)
+                     AddHandler(replayInputHandler);
+@@ -147,12 +149,6 @@ protected override bool Handle(UIEvent e)
+                         return true; // importantly, block upwards propagation so global bindings also don't fire.
+ 
+                     break;
+-
+-                case MouseUpEvent mouseUp:
+-                    if (!CurrentState.Mouse.IsPressed(mouseUp.Button))
+-                        return false;
+-
+-                    break;
+             }
+ 
+             return base.Handle(e);

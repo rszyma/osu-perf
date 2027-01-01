@@ -1,0 +1,121 @@
+From 77685c097d6f1736a8a76ce9005ec9b3fd1020c0 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 12:56:30 +0100
+Subject: [PATCH] Do not start frames earlier for late ones which tear
+
+A late frame which the compositor tears to show costs little, but it raised the
+lead and the draw margin like a repeated refresh, so all frames got older for it.
+
+The lead still learns from it without a reported deadline, or when that one is
+too short, as nothing else tells then that every frame is late.
+---
+ osu.Framework.Tests/Timing/FramePacerTest.cs | 41 ++++++++++++++++++++
+ osu.Framework/Timing/FramePacer.cs           | 15 ++++++-
+ 2 files changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+index a807d6081..ecf008802 100644
+--- a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
++++ b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+@@ -958,6 +958,47 @@ public void TestKeepsPacingWhenOnlyLateFramesTear()
+             }
+         }
+ 
++        [TestCase(true)]
++        [TestCase(false)]
++        public void TestLateFramesWhichTearDoNotStartFramesEarlier(bool tears)
++        {
++            const long refresh = 10 * ms;
++            const long deadline = 1500_000;
++            var pacer = new FramePacer();
++            ulong frame = pacer.BeforeSwap();
++            pacer.AfterSwap(frame, 1 * ms);
++            pacer.FrameReady(frame, 1 * ms);
++            pacer.Presented(frame, refresh, refresh, true);
++
++            for (int i = 2; i < 1000; i++)
++            {
++                long vblank = i * refresh;
++                pacer.DeadlineReported(deadline, vblank - refresh);
++                long start = pacer.NextFrameStart(vblank - refresh + 1 * ms);
++                pacer.BeginFrame(start);
++                frame = pacer.BeforeSwap();
++
++                bool late = i > 200 && i % 20 == 0;
++                long ready = late ? pacer.NextPlan.Vblank - deadline + 300_000 : start + 2 * ms;
++                pacer.AfterSwap(frame, ready);
++                pacer.FrameReady(frame, ready);
++
++                if (!late)
++                    pacer.Presented(frame, vblank, refresh, true);
++                else if (tears)
++                    pacer.Presented(frame, vblank + 100_000, 0, false);
++                else
++                {
++                    pacer.Presented(frame, vblank + refresh, refresh, true);
++                    i++;
++                }
++            }
++
++            Assert.That(pacer.Statistics.Missed, Is.GreaterThan(20));
++            Assert.That(pacer.Lead, Is.EqualTo(deadline));
++            Assert.That(pacer.DrawMargin, tears ? Is.Zero : Is.GreaterThan(0));
++        }
++
+         [Test]
+         [Explicit]
+         public void Trace()
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index d2cc4f085..04a3f3129 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -694,7 +694,8 @@ private void updateBehind(long presentationTime, long plannedVblank)
+ 
+         /// <summary>
+         /// The compositor tore to show <paramref name="frame"/>, as it was late for its vblank.
+-        /// Without tearing it would have been shown a refresh later, which is a miss as well.
++        /// Without tearing it would have been shown a refresh later, which is a miss as well, but one which costs little:
++        /// it does not raise the margin, and the lead only without a reported deadline to trust.
+         /// </summary>
+         private void onLateTear(ulong frame, long presentationTime)
+         {
+@@ -710,6 +711,7 @@ private void onLateTear(ulong frame, long presentationTime)
+             {
+                 paced.Outcome = paced.Vblank <= presentationTime + refreshInterval / 2 ? FrameOutcome.Missed : FrameOutcome.NoInformation;
+                 paced.NothingShown = true;
++                paced.Torn = true;
+             }
+ 
+             tryFinish(frame, paced);
+@@ -817,7 +819,7 @@ private void onMissed(PacedFrame paced)
+                 // Ready after its vblank, or later than planned: the frame's own fault.
+                 Statistics.LateFrames++;
+ 
+-                if (paced.NothingShown)
++                if (paced.NothingShown && !paced.Torn)
+                     onLate(paced);
+ 
+                 return;
+@@ -837,6 +839,10 @@ private void onMissed(PacedFrame paced)
+                 return;
+             }
+ 
++            // Shown right away, so starting all frames earlier would cost more. Without a deadline to trust, only misses tell the lead.
++            if (paced.Torn && deadline > 0 && !deadlineTooShort)
++                return;
++
+             if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare)))
+             {
+                 Statistics.Slips++;
+@@ -1169,6 +1175,11 @@ private sealed class PacedFrame
+             /// </summary>
+             public bool NothingShown;
+ 
++            /// <summary>
++            /// Whether the compositor tore to show it late, instead of a refresh later.
++            /// </summary>
++            public bool Torn;
++
+             /// <summary>
+             /// Whether the vblank the frame was drawn for showed an older frame which was itself shown later than planned.
+             /// </summary>

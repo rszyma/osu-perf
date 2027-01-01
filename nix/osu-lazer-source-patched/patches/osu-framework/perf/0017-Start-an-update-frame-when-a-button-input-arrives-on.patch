@@ -1,0 +1,504 @@
+From a079b1fd0751ea2fb6a619e6461a5fca250431bf Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 08:08:43 +0000
+Subject: [PATCH] Start an update frame when a button input arrives on Linux
+
+A key or mouse button press waited in the input handler until the next
+frame of the update thread's limiter, half a frame on average (0.5ms at
+1000 Hz). Hits are judged at the time of the frame which handles the
+press, so this delay also shifted their judged time.
+
+On Linux the update thread now sleeps on an eventfd, and input handlers
+end the sleep when they receive a button input. Mouse movement does not
+end it, as a high polling rate mouse would make the update thread run
+at the polling rate.
+
+The limiter does not make up for a sleep which was woken on purpose.
+Otherwise the next frame would sleep for the rest of the woken sleep,
+and the frame after a press would come late. Oversleeping is still made
+up for in the next frames.
+
+Estimated latency improvement: 0.50ms on average for key and mouse
+button presses (1000 Hz update), for the judgement, the hit sound and
+the hit visuals.
+---
+ .../Clocks/ThrottledFrameClockTest.cs         |  94 ++++++++++++
+ .../Platform/WakeableNativeSleepTest.cs       |  72 +++++++++
+ osu.Framework/Input/Handlers/InputHandler.cs  |   8 +
+ .../Input/Handlers/PendingInputQueue.cs       |  15 +-
+ osu.Framework/Platform/GameHost.cs            |  12 ++
+ osu.Framework/Platform/IWakeableSleep.cs      |  21 +++
+ .../Linux/Native/WakeableNativeSleep.cs       | 137 ++++++++++++++++++
+ osu.Framework/Timing/ThrottledFrameClock.cs   |  14 ++
+ 8 files changed, 371 insertions(+), 2 deletions(-)
+ create mode 100644 osu.Framework.Tests/Clocks/ThrottledFrameClockTest.cs
+ create mode 100644 osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
+ create mode 100644 osu.Framework/Platform/IWakeableSleep.cs
+ create mode 100644 osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Clocks/ThrottledFrameClockTest.cs b/osu-framework/osu.Framework.Tests/Clocks/ThrottledFrameClockTest.cs
+new file mode 100644
+index 000000000..a6e56bcdd
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Clocks/ThrottledFrameClockTest.cs
+@@ -0,0 +1,94 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Generic;
++using System.Threading;
++using NUnit.Framework;
++using osu.Framework.Platform;
++using osu.Framework.Timing;
++
++namespace osu.Framework.Tests.Clocks
++{
++    [TestFixture]
++    public class ThrottledFrameClockTest
++    {
++        [Test]
++        public void TestFrameAfterWakeKeepsNormalInterval()
++        {
++            var sleep = new TestWakeableSleep();
++
++            var clock = new ThrottledFrameClock
++            {
++                MaximumUpdateHz = 50,
++                CustomSleep = sleep,
++            };
++
++            for (int i = 0; i < 3; i++)
++                clock.ProcessFrame();
++
++            clock.Wake();
++            clock.ProcessFrame();
++
++            Assert.That(sleep.Requested[^1], Is.GreaterThan(10), "the woken sleep should have been requested at about the normal interval");
++
++            clock.ProcessFrame();
++
++            // With the woken sleep counted as an error to make up for, this sleep would be about 40 ms.
++            Assert.That(sleep.Requested[^1], Is.LessThan(25));
++        }
++
++        [Test]
++        public void TestOversleepIsStillMadeUp()
++        {
++            var sleep = new TestWakeableSleep();
++
++            var clock = new ThrottledFrameClock
++            {
++                MaximumUpdateHz = 50,
++                CustomSleep = sleep,
++            };
++
++            clock.ProcessFrame();
++
++            sleep.ExtraMilliseconds = 10;
++            clock.ProcessFrame();
++            sleep.ExtraMilliseconds = 0;
++
++            clock.ProcessFrame();
++
++            // The frame which slept 10 ms too long is made up for in the next one.
++            Assert.That(sleep.Requested[^1], Is.LessThan(15));
++        }
++
++        private class TestWakeableSleep : IWakeableSleep
++        {
++            public readonly List<double> Requested = new List<double>();
++
++            public double ExtraMilliseconds;
++
++            private bool wakeRequested;
++
++            public bool LastSleepWoken { get; private set; }
++
++            public bool Sleep(TimeSpan duration)
++            {
++                Requested.Add(duration.TotalMilliseconds);
++
++                LastSleepWoken = wakeRequested;
++                wakeRequested = false;
++
++                if (!LastSleepWoken)
++                    Thread.Sleep(duration + TimeSpan.FromMilliseconds(ExtraMilliseconds));
++
++                return true;
++            }
++
++            public void Wake() => wakeRequested = true;
++
++            public void Dispose()
++            {
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs b/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
+new file mode 100644
+index 000000000..d9fb6fea6
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
+@@ -0,0 +1,72 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Diagnostics;
++using System.Threading.Tasks;
++using NUnit.Framework;
++using osu.Framework.Extensions;
++using osu.Framework.Platform.Linux.Native;
++
++namespace osu.Framework.Tests.Platform
++{
++    [TestFixture]
++    [Platform("Linux")]
++    public class WakeableNativeSleepTest
++    {
++        [Test]
++        public void TestSleepWithoutWakeTakesFullDuration()
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            var stopwatch = Stopwatch.StartNew();
++            Assert.That(sleep!.Sleep(TimeSpan.FromMilliseconds(20)), Is.True);
++
++            Assert.That(stopwatch.Elapsed.TotalMilliseconds, Is.GreaterThanOrEqualTo(20));
++        }
++
++        [Test]
++        public void TestWakeEndsSleepEarly()
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            var stopwatch = Stopwatch.StartNew();
++            var wake = Task.Delay(50).ContinueWith(_ => sleep!.Wake());
++
++            Assert.That(sleep!.Sleep(TimeSpan.FromSeconds(10)), Is.True);
++            Assert.That(stopwatch.Elapsed.TotalSeconds, Is.LessThan(5));
++
++            wake.WaitSafely();
++        }
++
++        [Test]
++        public void TestWakeBeforeSleepEndsNextSleepOnly()
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            sleep!.Wake();
++            sleep.Wake();
++
++            var stopwatch = Stopwatch.StartNew();
++            sleep.Sleep(TimeSpan.FromSeconds(10));
++            Assert.That(stopwatch.Elapsed.TotalSeconds, Is.LessThan(5));
++
++            stopwatch.Restart();
++            sleep.Sleep(TimeSpan.FromMilliseconds(20));
++            Assert.That(stopwatch.Elapsed.TotalMilliseconds, Is.GreaterThanOrEqualTo(20));
++        }
++
++        [Test]
++        public void TestWakeAfterDisposeDoesNothing()
++        {
++            var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            sleep!.Dispose();
++            Assert.DoesNotThrow(() => sleep.Wake());
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+index 841086ee3..38c832427 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+@@ -58,6 +58,14 @@ public virtual void Reset()
+ 
+         protected PendingInputQueue PendingInputs = new PendingInputQueue();
+ 
++        /// <summary>
++        /// Invoked after this handler received a button input (such as a key or a mouse button), on the thread which received it.
++        /// </summary>
++        internal Action ButtonInputReceived
++        {
++            set => PendingInputs.ButtonInputEnqueued = value;
++        }
++
+         /// <summary>
+         /// Invoked when <see cref="CollectPendingInputs"/> collects a button press, on the thread which collects it.
+         /// Receives the <see cref="System.Diagnostics.Stopwatch"/> timestamp at which this handler received the press.
+diff --git a/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+index 6730329ff..6ed989901 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+@@ -1,4 +1,4 @@
+-// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
+@@ -16,6 +16,11 @@ public class PendingInputQueue
+     {
+         private readonly ConcurrentQueue<(IInput input, long time)> queue = new ConcurrentQueue<(IInput input, long time)>();
+ 
++        /// <summary>
++        /// Invoked after a button input (such as a key or a mouse button) is enqueued, on the thread which enqueued it.
++        /// </summary>
++        internal Action? ButtonInputEnqueued;
++
+         /// <summary>
+         /// Invoked after a button press is dequeued, on the thread which dequeued it.
+         /// Receives the <see cref="Stopwatch"/> timestamp at which it was enqueued.
+@@ -26,7 +31,13 @@ public class PendingInputQueue
+ 
+         public bool IsEmpty => queue.IsEmpty;
+ 
+-        public void Enqueue(IInput input) => queue.Enqueue((input, Stopwatch.GetTimestamp()));
++        public void Enqueue(IInput input)
++        {
++            queue.Enqueue((input, Stopwatch.GetTimestamp()));
++
++            if (input is IButtonInput)
++                ButtonInputEnqueued?.Invoke();
++        }
+ 
+         public bool TryDequeue([MaybeNullWhen(false)] out IInput input)
+         {
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index bfffc063d..6941a8a00 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -39,6 +39,7 @@
+ using osu.Framework.IO.Stores;
+ using osu.Framework.Localisation;
+ using osu.Framework.Logging;
++using osu.Framework.Platform.Linux.Native;
+ using osu.Framework.Platform.Linux.Wayland;
+ using osu.Framework.Platform.SDL3;
+ using osu.Framework.Statistics;
+@@ -823,6 +824,17 @@ public void Run(Game game)
+ 
+                 if (Window is SDL3Window sdlWindow)
+                     InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
++
++                // Start an update frame as soon as a button input arrives, instead of at the next frame of the limiter.
++                // Hits are judged at the time of the frame which handles them, so this also makes their timing more accurate.
++                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep updateSleep)
++                {
++                    UpdateThread.Clock.CustomSleep = updateSleep;
++
++                    foreach (var handler in AvailableInputHandlers)
++                        handler.ButtonInputReceived = updateSleep.Wake;
++                }
++
+                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
+                 {
+                     frameLog = log;
+diff --git a/osu-framework/osu.Framework/Platform/IWakeableSleep.cs b/osu-framework/osu.Framework/Platform/IWakeableSleep.cs
+new file mode 100644
+index 000000000..83c05fe03
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/IWakeableSleep.cs
+@@ -0,0 +1,21 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++namespace osu.Framework.Platform
++{
++    /// <summary>
++    /// An <see cref="INativeSleep"/> which another thread can end early.
++    /// </summary>
++    internal interface IWakeableSleep : INativeSleep
++    {
++        /// <summary>
++        /// Ends the current sleep, or the next one if no sleep is in progress.
++        /// </summary>
++        void Wake();
++
++        /// <summary>
++        /// Whether <see cref="Wake"/> ended the last sleep.
++        /// </summary>
++        bool LastSleepWoken { get; }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs b/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
+new file mode 100644
+index 000000000..2a00c40c0
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
+@@ -0,0 +1,137 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Diagnostics;
++using System.Runtime.InteropServices;
++
++namespace osu.Framework.Platform.Linux.Native
++{
++    /// <summary>
++    /// Sleeps by waiting on an eventfd with a nanosecond timeout, so that <see cref="Wake"/> can end the sleep early.
++    /// </summary>
++    internal sealed unsafe class WakeableNativeSleep : IWakeableSleep
++    {
++        [StructLayout(LayoutKind.Sequential)]
++        private struct PollFd
++        {
++            public int Fd;
++            public short Events;
++            public short REvents;
++        }
++
++        private const int efd_nonblock = 0x800;
++        private const int efd_cloexec = 0x80000;
++        private const short pollin = 1;
++        private const int eintr = 4;
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int eventfd(uint initval, int flags);
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int ppoll(PollFd* fds, nuint nfds, UnixNativeSleep.TimeSpec* timeout, void* sigmask);
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern nint read(int fd, void* buf, nuint count);
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern nint write(int fd, void* buf, nuint count);
++
++        [DllImport("libc")]
++        private static extern int close(int fd);
++
++        private readonly int fd;
++
++        // Wake can come from another thread while this is disposed, and the closed fd number may be reused.
++        private readonly object fdLock = new object();
++        private bool disposed;
++
++        private WakeableNativeSleep(int fd)
++        {
++            this.fd = fd;
++        }
++
++        /// <summary>
++        /// Creates a <see cref="WakeableNativeSleep"/>, or returns <c>null</c> if eventfd is not available.
++        /// </summary>
++        public static WakeableNativeSleep? Create()
++        {
++            try
++            {
++                int fd = eventfd(0, efd_nonblock | efd_cloexec);
++                return fd >= 0 ? new WakeableNativeSleep(fd) : null;
++            }
++            catch
++            {
++                return null;
++            }
++        }
++
++        public bool LastSleepWoken { get; private set; }
++
++        public bool Sleep(TimeSpan duration)
++        {
++            LastSleepWoken = false;
++
++            const long ns_per_second = 1000 * 1000 * 1000;
++
++            long end = Stopwatch.GetTimestamp() + (long)(duration.TotalSeconds * Stopwatch.Frequency);
++            var pollFd = new PollFd { Fd = fd, Events = pollin };
++
++            while (true)
++            {
++                long remaining = (long)((end - Stopwatch.GetTimestamp()) * (ns_per_second / (double)Stopwatch.Frequency));
++
++                if (remaining <= 0)
++                    return true;
++
++                var timeout = new UnixNativeSleep.TimeSpec
++                {
++                    Seconds = (nint)(remaining / ns_per_second),
++                    NanoSeconds = (nint)(remaining % ns_per_second),
++                };
++
++                int ret = ppoll(&pollFd, 1, &timeout, null);
++
++                if (ret > 0)
++                {
++                    // Reset the counter, so that the next sleep waits again.
++                    ulong value;
++                    read(fd, &value, sizeof(ulong));
++                    LastSleepWoken = true;
++                    return true;
++                }
++
++                if (ret == 0)
++                    return true;
++
++                if (Marshal.GetLastPInvokeError() != eintr)
++                    return false;
++            }
++        }
++
++        public void Wake()
++        {
++            lock (fdLock)
++            {
++                if (disposed)
++                    return;
++
++                ulong value = 1;
++                write(fd, &value, sizeof(ulong));
++            }
++        }
++
++        public void Dispose()
++        {
++            lock (fdLock)
++            {
++                if (disposed)
++                    return;
++
++                disposed = true;
++                close(fd);
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs b/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
+index f2cb70e51..f3e736f17 100644
+--- a/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
++++ b/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
+@@ -40,6 +40,15 @@ public class ThrottledFrameClock : FramedClock, IDisposable
+         /// </summary>
+         internal INativeSleep? CustomSleep { get; set; }
+ 
++        /// <summary>
++        /// Ends the current sleep of the frame limiter early, so that the next frame starts at once.
++        /// </summary>
++        /// <remarks>
++        /// This only has an effect with a <see cref="CustomSleep"/> which supports it.
++        /// The following frames keep the normal interval from the woken frame.
++        /// </remarks>
++        internal void Wake() => (CustomSleep as IWakeableSleep)?.Wake();
++
+         internal ThrottledFrameClock()
+         {
+             if (RuntimeInfo.OS == RuntimeInfo.Platform.Windows)
+@@ -72,6 +81,11 @@ private void throttle()
+ 
+             accumulatedSleepError += excessFrameTime - TimeSlept;
+ 
++            // A sleep which was woken on purpose is not an error to make up for. Otherwise the next frame would sleep for
++            // the rest of the woken sleep too, and the frame after a button press would come late.
++            if (accumulatedSleepError > 0 && TimeSlept > 0 && CustomSleep is IWakeableSleep { LastSleepWoken: true })
++                accumulatedSleepError = 0;
++
+             // Never allow the sleep error to become too negative and induce too many catch-up frames
+             accumulatedSleepError = Math.Max(-1000 / 30.0, accumulatedSleepError);
+         }

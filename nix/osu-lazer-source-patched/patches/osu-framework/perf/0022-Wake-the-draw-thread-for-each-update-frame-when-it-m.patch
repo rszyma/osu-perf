@@ -1,0 +1,108 @@
+From 40ac3d9028d020c85007dc78d7f4c0434addc588 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 09:12:10 +0000
+Subject: [PATCH] Wake the draw thread for each update frame when it may draw
+ them all
+
+After drawing, the draw thread sleeps until the next slot of its own
+frame limiter, and then draws the newest update frame. An update frame
+which was finished during that sleep waited for it, up to one draw frame
+(1ms at 1000 Hz).
+
+When the draw limit is at least the update limit (an unlimited frame
+limiter, or 8x on displays of 125 Hz and above), drawing each update
+frame at once stays within the draw limit. On Linux, each finished update
+frame now ends the sleep of the draw thread in that case. Lower draw
+limits, such as for VRR, keep their pacing.
+
+Estimated latency improvement: 0.50ms on average with an unlimited frame
+limiter or 8x (1000 Hz update and draw), from update frame to draw.
+---
+ osu.Framework/Platform/GameHost.cs | 39 +++++++++++++++++++++++++++++-
+ 1 file changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index f20c428fe..e4b4351a8 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -280,7 +280,11 @@ public void UnregisterThread(GameThread thread)
+         public double MaximumUpdateHz
+         {
+             get => maximumUpdateHz;
+-            set => threadRunner.MaximumUpdateHz = UpdateThread.ActiveHz = maximumUpdateHz = value;
++            set
++            {
++                threadRunner.MaximumUpdateHz = UpdateThread.ActiveHz = maximumUpdateHz = value;
++                updateDrawThreadPacing();
++            }
+         }
+ 
+         private double maximumDrawHz = GameThread.DEFAULT_ACTIVE_HZ;
+@@ -298,6 +302,7 @@ public double MaximumDrawHz
+             {
+                 maximumDrawHz = value;
+                 DrawThread?.ActiveHz = maximumDrawHz;
++                updateDrawThreadPacing();
+             }
+         }
+ 
+@@ -495,6 +500,9 @@ protected virtual void UpdateFrame()
+                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
+                 timing?.UpdateFrameFinished(buffer.Index, frameStarted);
+             }
++
++            if (wakeDrawThreadForUpdateFrames)
++                DrawThread?.Clock.Wake();
+         }
+ 
+         private WaylandFrameLog frameLog;
+@@ -858,6 +866,11 @@ public void Run(Game game)
+                     InactiveHz = MaximumInactiveHz,
+                 });
+ 
++                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux)
++                    DrawThread.Clock.CustomSleep = WakeableNativeSleep.Create();
++
++                updateDrawThreadPacing();
++
+                 Dependencies.CacheAs(readableKeyCombinationProvider = CreateReadableKeyCombinationProvider());
+                 Dependencies.CacheAs(CreateTextInput());
+                 Dependencies.CacheAs(CreateClipboard());
+@@ -1343,6 +1356,7 @@ protected virtual void SetupConfig(IDictionary<FrameworkSetting, object> default
+             {
+                 threadRunner.ExecutionMode = e.NewValue;
+                 updateFrameSyncMode();
++                updateDrawThreadPacing();
+             }, true);
+ 
+             frameSyncMode = Config.GetBindable<FrameSync>(FrameworkSetting.FrameSync);
+@@ -1486,6 +1500,29 @@ private void updateFrameSyncMode()
+             MaximumUpdateHz = executionMode.Value == ExecutionMode.SingleThread ? drawLimiter : updateLimiter;
+         }
+ 
++        /// <summary>
++        /// Whether each new update frame ends the sleep of the draw thread's frame limiter.
++        /// </summary>
++        private volatile bool wakeDrawThreadForUpdateFrames;
++
++        /// <summary>
++        /// Lets the update thread pace the draw thread when the draw limit is at least the update limit.
++        /// </summary>
++        /// <remarks>
++        /// In multi-threaded execution, the draw thread draws the newest update frame after the sleep of its own limiter.
++        /// A frame which the update thread finishes during that sleep waited for the next slot of the limiter, up to one draw frame.
++        /// When the draw limit is at least the update limit, drawing each update frame at once stays within the draw limit,
++        /// so each finished update frame ends the sleep. Lower draw limits (such as for VRR) keep their pacing.
++        /// </remarks>
++        private void updateDrawThreadPacing()
++        {
++            bool drawUnlimited = maximumDrawHz == 0 || maximumDrawHz >= double.MaxValue;
++            bool updateUnlimited = maximumUpdateHz == 0 || maximumUpdateHz >= double.MaxValue;
++
++            wakeDrawThreadForUpdateFrames = executionMode?.Value == ExecutionMode.MultiThreaded
++                                            && (drawUnlimited || (!updateUnlimited && maximumDrawHz >= maximumUpdateHz));
++        }
++
+         private void setVSyncMode()
+         {
+             if (Window == null) return;

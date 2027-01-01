@@ -1,0 +1,425 @@
+//! Prints a recording of a made-up session, to try the panel without a game:
+//! `cargo run --example simulate -- mixed | cargo run`
+
+use std::fmt::Write;
+
+/// What happens in a second.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Second {
+    Good,
+    /// Another window has the focus.
+    Away,
+    /// Another window has the focus, but the game is still on the screen, in a map with autoplay. It
+    /// draws fewer frames and does not log them.
+    Unfocused,
+    SlowGpu,
+    SlowCpu,
+    Freeze,
+    /// The display shows one frame a refresh late.
+    Display,
+    /// One frame misses its refresh by a bit, so a newer one replaces it.
+    Missed,
+    /// niri renders too long once.
+    Niri,
+    /// Not in a map, with a freeze.
+    Menu,
+    /// The GPU takes longer than a refresh for each frame.
+    Overloaded,
+    /// Some updates take long, because the thread waits for a CPU, a garbage collection or a lock.
+    Waited,
+    Collected,
+    Blocked,
+    /// One frame misses its refresh by a bit, because the draw thread waited for a CPU before it.
+    LateStart,
+    /// niri got a finished frame late.
+    Handover,
+    /// At the worst moment, so many of the 192 samples were left in the sound buffer. The card reads 32
+    /// ahead, so below that lazer was too late, and with 0 the sound cut out.
+    Sound(u16),
+    /// The same because BASS mixed for long, and not because it woke up late.
+    SlowMix(u16),
+}
+
+pub struct Simulation {
+    pub refresh_us: u64,
+    /// Whether osu! writes its log.
+    pub log: bool,
+    pub app: &'static str,
+    /// Whether the app draws only each second refresh.
+    pub half_rate: bool,
+}
+
+impl Default for Simulation {
+    fn default() -> Self {
+        Self {
+            refresh_us: 5556,
+            log: true,
+            app: "osu!",
+            half_rate: false,
+        }
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    /// A number from 0 to `max`.
+    fn up_to(&mut self, max: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % (max + 1)
+    }
+}
+
+impl Simulation {
+    /// The lines of the recording.
+    pub fn run(&self, seconds: &[Second]) -> String {
+        const START: u64 = 1_000_000_000;
+        const BUDGET: u64 = 1120;
+        let refresh = self.refresh_us;
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let mut out = String::new();
+        if self.log {
+            out.push_str("{\"version\":1,\"pid\":7,\"unit\":\"ns\",\"monotonic\":1,\"unix\":1}\n");
+        }
+
+        let mut number = 0;
+        let mut commits = 0;
+        let mut vblank = START;
+        // The time until which the GPU and the update thread are busy.
+        let mut busy = 0;
+        for (i, second) in seconds.iter().enumerate() {
+            let end = START + (i as u64 + 1) * 1_000_000;
+            let mut niri = String::new();
+            let mut osu = String::new();
+            let mut presses = String::new();
+            let mut sent = String::new();
+            let mut played = String::new();
+            let mut late = String::new();
+            let mut in_second = 0;
+            while vblank + refresh < end {
+                vblank += refresh;
+                in_second += 1;
+                let start = vblank - BUDGET;
+                let queued = start + 100 + random.up_to(20);
+                if *second == Second::Away {
+                    if in_second % 30 == 0 {
+                        frame(
+                            &mut niri,
+                            &mut number,
+                            2,
+                            Some(start - 500),
+                            start,
+                            queued,
+                            vblank,
+                        );
+                    }
+                    continue;
+                }
+                let unfocused = *second == Second::Unfocused;
+                if (self.half_rate || unfocused) && in_second % 2 == 0 {
+                    continue;
+                }
+                let freezes = matches!(second, Second::Freeze | Second::Menu);
+                if freezes && (60..83).contains(&in_second) {
+                    continue;
+                }
+                if *second == Second::LateStart && in_second == 90 {
+                    // The draw thread started 1 ms late.
+                    let (target, planned) = (start - 700, start - 700 - 1950);
+                    let _ = write!(
+                        late,
+                        "{{\"update\":{0},\"update_end\":{1},\"draw\":{2},\"swap\":{3},\"gpu\":{4},\"planned\":{0},\"target\":{5},\"vblank\":{6},\"update_cpu\":110000,\"update_wait\":0,\"update_gc\":0,\"draw_cpu\":150000,\"draw_wait\":0,\"draw_gc\":0,\"start_wait\":990000}}",
+                        planned * 1000,
+                        (planned + 110) * 1000,
+                        (planned + 1000) * 1000,
+                        (planned + 1150) * 1000,
+                        (planned + 2750) * 1000,
+                        target * 1000,
+                        vblank * 1000,
+                    );
+                    continue;
+                }
+                if *second == Second::Missed && in_second == 90 {
+                    // The GPU took 1 ms longer.
+                    let (target, swap) = (start - 700, start - 2300);
+                    let _ = write!(
+                        late,
+                        "{{\"update\":{0},\"update_end\":{1},\"draw\":{0},\"swap\":{2},\"gpu\":{3},\"planned\":{0},\"target\":{4},\"vblank\":{5}}}",
+                        (target - 1950) * 1000,
+                        (target - 1840) * 1000,
+                        swap * 1000,
+                        (swap + 2600) * 1000,
+                        target * 1000,
+                        vblank * 1000,
+                    );
+                    continue;
+                }
+
+                let (mut update, mut draw, mut gpu) = (
+                    100 + random.up_to(30),
+                    130 + random.up_to(40),
+                    1500 + random.up_to(200),
+                );
+                match second {
+                    Second::SlowGpu if in_second % 12 == 0 => gpu = 6000 + random.up_to(500),
+                    Second::SlowCpu | Second::Waited | Second::Collected | Second::Blocked
+                        if in_second % 40 == 0 =>
+                    {
+                        update = 4200;
+                    }
+                    Second::Overloaded => gpu = 6900 + random.up_to(900),
+                    _ => {}
+                }
+                draw += update / 50;
+                // The pacer starts the frame so that it is normally ready a bit before niri.
+                let planned = start - 700 - 1950;
+                let started = planned.max(busy);
+                let swap = started + update + 20 + draw;
+                let ready = swap + gpu;
+                busy = if *second == Second::Overloaded {
+                    ready - 300
+                } else {
+                    0
+                };
+                commits += 1;
+                let (mut start, mut queued, mut shown) = (start, queued, vblank);
+                // When niri had it.
+                let had = match second {
+                    Second::Handover if in_second == 90 => ready + 1600,
+                    _ => ready,
+                };
+                while had > start {
+                    start += refresh;
+                    queued += refresh;
+                    shown += refresh;
+                }
+                match second {
+                    Second::Niri if in_second == 90 => {
+                        // Rendered too long, so it shows at the next VBlank.
+                        queued = start + 3400;
+                        shown += refresh;
+                    }
+                    Second::Display if in_second == 90 => shown += refresh,
+                    _ => {}
+                }
+                if shown > vblank {
+                    // The old frame stays, so the next refresh is this frame's.
+                    in_second += (shown - vblank) / refresh;
+                    vblank = shown;
+                }
+                frame(&mut niri, &mut number, 1, Some(had), start, queued, shown);
+                if unfocused {
+                    continue;
+                }
+                // A slow update works for as long as the others, except in `SlowCpu`.
+                let lost = update.saturating_sub(120) * 1000;
+                let (cpu, waited, collected) = match second {
+                    Second::Waited => (update * 1000 - lost, lost, 0),
+                    Second::Collected => (update * 1000 - lost, 0, lost),
+                    Second::Blocked => (update * 1000 - lost, 0, 0),
+                    _ => (update * 1000, 0, 0),
+                };
+                let _ = write!(
+                    osu,
+                    "{{\"update\":{},\"update_end\":{},\"draw\":{},\"swap\":{},\"gpu\":{},\"shown\":{},\"primary\":true,\"update_cpu\":{cpu},\"update_wait\":{waited},\"update_gc\":{collected},\"draw_cpu\":{},\"draw_wait\":0,\"draw_gc\":0}},",
+                    started * 1000,
+                    (started + update) * 1000,
+                    (started + 10) * 1000,
+                    swap * 1000,
+                    ready * 1000,
+                    shown * 1000,
+                    draw * 1000,
+                );
+                if in_second % 45 == 0 {
+                    let arrived = started - 1000 - random.up_to(250);
+                    let _ = write!(
+                        presses,
+                        "{{\"arrived\":{},\"update\":{}}},",
+                        arrived * 1000,
+                        started * 1000
+                    );
+                    // The kernel got it 60 µs before niri sent it.
+                    let _ = write!(
+                        sent,
+                        "{{\"window_id\":1,\"pressed_us\":{},\"sent_us\":{}}},",
+                        arrived - 100,
+                        arrived - 40
+                    );
+                    // The hit sound and its addition.
+                    let after = 80 + random.up_to(120);
+                    for sound in [after, after + 5] {
+                        let _ = write!(
+                            played,
+                            "{{\"update\":{},\"called\":{},\"started\":{}}},",
+                            started * 1000,
+                            (started + sound - 60) * 1000,
+                            (started + sound) * 1000
+                        );
+                    }
+                }
+            }
+
+            let away = *second == Second::Away;
+            let focused = !away && *second != Second::Unfocused;
+            let (window, app) = if focused { (1, self.app) } else { (2, "foot") };
+            let _ = writeln!(
+                out,
+                "{{\"HDMI-A-2\":{{\"adaptive\":true,\"refresh_interval_us\":{refresh},\"vrr\":false,\"vrr_fixed\":false,\"budget_us\":{BUDGET},\"headroom_us\":800,\"blank_us\":100,\"recent_frames\":[{}],\"content_commits\":{commits},\"focused_window\":{{\"id\":{window},\"app_id\":\"{app}\"}},\"recent_presses\":[{}],\"monotonic_us\":{end},\"unix_us\":{}}}}}",
+                niri.trim_end_matches(','),
+                sent.trim_end_matches(','),
+                1_798_000_000_000_000 + end,
+            );
+            if !away {
+                let gpu = if *second == Second::SlowGpu {
+                    800
+                } else {
+                    2700
+                };
+                let temperature = if *second == Second::SlowCpu { 94 } else { 72 };
+                let sound = match second {
+                    Second::Sound(left) | Second::SlowMix(left) => {
+                        // One period is always used.
+                        let more = 128_u16.saturating_sub(*left) as f32 / 48.;
+                        let (late, mixed) = match second {
+                            Second::Sound(_) => ((more - 0.1).max(0.), 0.1),
+                            _ => (0.0, more),
+                        };
+                        format!(
+                            "{{\"card\":1,\"device\":0,\"shared\":false,\"rate\":48000,\"period\":64,\"buffer\":192,\"reads_ahead\":32,\"left\":{left},\"average\":{}.5,\"cuts\":{},\"restarted\":false,\"bass\":{{\"usual\":0.1,\"late\":{late:.2},\"mixed\":{mixed:.2},\"on_cpu\":{:.2}}}}}",
+                            left / 2 + 80,
+                            u32::from(*left == 0),
+                            mixed.min(0.2)
+                        )
+                    }
+                    _ => "{\"card\":1,\"device\":0,\"shared\":false,\"rate\":48000,\"period\":64,\"buffer\":128,\"left\":41,\"average\":88.5,\"restarted\":false}".to_owned(),
+                };
+                let _ = writeln!(
+                    out,
+                    "{{\"clocks\":{{\"monotonic_us\":{},\"cpu_mhz\":5200,\"cpu_driver\":\"amd-pstate-epp\",\"governor\":\"powersave\",\"energy_preference\":\"balance_power\",\"gpu_mhz\":{gpu},\"gpu_memory_mhz\":2400,\"cpu_temperature\":{temperature},\"gpu_temperature\":61,\"gpu_level\":\"auto\",\"click_delay_ms\":1.0,\"sound\":{sound}}}}}",
+                    end - 400_000
+                );
+            }
+            if self.log && !away {
+                let missed = *second == Second::Missed;
+                let state = if *second == Second::Menu {
+                    "menu"
+                } else {
+                    "playing"
+                };
+                let made = in_second * if missed { 1 } else { 2 };
+                let discarded = u32::from(missed);
+                // In nanoseconds, like the times.
+                let sounds = if i == 0 {
+                    "{\"name\":\"Gameplay/soft-hitnormal\",\"silence\":0,\"start\":180000},{\"name\":\"Gameplay/soft-hitwhistle\",\"silence\":900000,\"start\":9500000}"
+                } else {
+                    ""
+                };
+                let _ = writeln!(
+                    out,
+                    "{{\"time\":{},\"made\":{made},\"discarded\":{discarded},\"dropped\":0,\"frames\":[{}],\"late\":[{late}],\"presses\":[{}],\"states\":[{{\"since\":{},\"state\":\"{state}\"}}],\"sounds\":[{sounds}],\"played\":[{}]}}",
+                    (end + 300_000) * 1000,
+                    osu.trim_end_matches(','),
+                    presses.trim_end_matches(','),
+                    (end - 1_000_000) * 1000,
+                    played.trim_end_matches(','),
+                );
+            }
+        }
+        out.push_str("[{\"section\":\"System\",\"status\":\"warn\",\"name\":\"CPU clocks\",\"detail\":\"\",\"hint\":\"while osu runs: echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor\"},{\"section\":\"System\",\"status\":\"info\",\"name\":\"GPU clocks\",\"detail\":\"\",\"hint\":\"while osu runs: echo high | sudo tee /sys/class/drm/card1/device/power_dpm_force_performance_level\"},{\"section\":\"Not checked here\",\"status\":\"tip\",\"name\":\"Compositor\",\"detail\":\"\",\"hint\":\"\"},{\"section\":\"Not checked here\",\"status\":\"tip\",\"name\":\"Hit sounds\",\"detail\":\"\",\"hint\":\"\"},{\"section\":\"Not checked here\",\"status\":\"tip\",\"name\":\"Display\",\"detail\":\"\",\"hint\":\"\"}]\n");
+        out
+    }
+}
+
+fn frame(
+    out: &mut String,
+    number: &mut u64,
+    window: u64,
+    ready: Option<u64>,
+    started: u64,
+    queued: u64,
+    shown: u64,
+) {
+    *number += 1;
+    // A long render draws the screen, instead of only passing on the buffer.
+    let direct = queued < started + 1000;
+    let ready = ready.map_or("null".to_owned(), |ready| ready.to_string());
+    let _ = write!(
+        out,
+        "{{\"number\":{number},\"window_id\":{window},\"ready_us\":{ready},\"started_us\":{started},\"queued_us\":{queued},\"shown_us\":{shown},\"delayed\":true,\"direct_scanout\":{direct}}},"
+    );
+}
+
+/// A session with this story.
+pub fn story(name: &str) -> Vec<Second> {
+    use Second::*;
+    let good = |n: usize| vec![Good; n];
+    match name {
+        "smooth" => good(60),
+        "overloaded" => vec![Overloaded; 60],
+        // More than two hours, longer than the panel keeps each frame.
+        "long" => story("mixed").repeat(60),
+        "menus" => [
+            vec![Menu; 5],
+            good(20),
+            vec![Missed; 2],
+            good(5),
+            vec![Menu; 3],
+        ]
+        .concat(),
+        "autoplay" => [good(20), vec![Unfocused; 10], good(20)].concat(),
+        "held" => [
+            good(20),
+            vec![Waited; 2],
+            good(5),
+            vec![Collected],
+            good(5),
+            vec![Blocked],
+            good(5),
+            vec![LateStart],
+            good(10),
+        ]
+        .concat(),
+        // It gets tighter until BASS wakes up too late, then again, as it mixes too long, until the buffer
+        // runs empty.
+        "xruns" => {
+            let calm = || vec![Sound(125); 8];
+            let tighter = |to: u16| (0..).map(move |i| 125 - i * 5).take_while(move |l| *l > to);
+            [
+                calm(),
+                tighter(32).map(Sound).collect(),
+                [32, 24, 12, 3].map(Sound).to_vec(),
+                calm(),
+                tighter(0).map(SlowMix).collect(),
+                vec![SlowMix(0); 3],
+                calm(),
+            ]
+            .concat()
+        }
+        "freeze" => [good(20), vec![Freeze], good(20)].concat(),
+        _ => [
+            good(40),
+            vec![Away; 12],
+            good(15),
+            vec![SlowGpu; 6],
+            good(10),
+            vec![Niri],
+            good(12),
+            vec![SlowCpu; 2],
+            good(8),
+            vec![Freeze],
+            good(9),
+            vec![Display],
+            good(14),
+            vec![Away; 3],
+        ]
+        .concat(),
+    }
+}
+
+#[allow(dead_code)]
+fn main() {
+    let name = std::env::args().nth(1).unwrap_or_default();
+    print!("{}", Simulation::default().run(&story(&name)));
+}

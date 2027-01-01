@@ -1,0 +1,578 @@
+From 5a0810f619f29962295ca4971e442e59d1dd8c31 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 07:02:50 +0000
+Subject: [PATCH] Enqueue audio thread actions without allocating
+
+Each action for the audio thread was wrapped in a new Task, and most were
+lambdas which captured their arguments. Playing a sample enqueued several
+of these (adding the channel to its mixer and sample, setting the loop
+flag, starting playback), so each hit sound made garbage.
+
+The queue now holds structs. Actions which need a state take it as an
+argument, so components cache their delegates. Only callers which need a
+task (seeking and starting tracks) still get one, through
+EnqueueActionAsync.
+
+Garbage in an osu! autoplay test at 1000 Hz: 267 -> 258 KB/s.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ osu.Framework/Audio/AudioCollectionManager.cs | 45 ++++++----
+ osu.Framework/Audio/AudioComponent.cs         | 87 ++++++++++++++++---
+ osu.Framework/Audio/Mixing/AudioMixer.cs      | 51 ++++++-----
+ osu.Framework/Audio/Mixing/IAudioChannel.cs   |  6 +-
+ osu.Framework/Audio/Sample/Sample.cs          |  2 +-
+ osu.Framework/Audio/Sample/SampleChannel.cs   |  3 +-
+ .../Audio/Sample/SampleChannelBass.cs         | 82 +++++++++++------
+ osu.Framework/Audio/Track/Track.cs            |  4 +-
+ osu.Framework/Audio/Track/TrackBass.cs        |  6 +-
+ 9 files changed, 197 insertions(+), 89 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs b/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
+index 2cf8c7460..5cfc8d80e 100644
+--- a/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
++++ b/osu-framework/osu.Framework/Audio/AudioCollectionManager.cs
+@@ -1,6 +1,7 @@
+ ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using System.Collections.Generic;
+ using System.Linq;
+ 
+@@ -14,32 +15,40 @@ public class AudioCollectionManager<T> : AdjustableAudioComponent, IBassAudio
+     {
+         internal List<T> Items = new List<T>();
+ 
+-        public void AddItem(T item)
++        // Cached, so that adding and removing items does not allocate.
++        private readonly Action<object> addItemAction;
++        private readonly Action<object> removeItemAction;
++
++        public AudioCollectionManager()
+         {
+-            EnqueueAction(delegate
+-            {
+-                if (Items.Contains(item)) return;
++            addItemAction = i => addItem((T)i);
++            removeItemAction = i => removeItem((T)i);
++        }
++
++        public void AddItem(T item) => EnqueueAction(addItemAction, item);
+ 
+-                if (item is IAdjustableAudioComponent adjustable)
+-                    adjustable.BindAdjustments(this);
++        public void RemoveItem(T item) => EnqueueAction(removeItemAction, item);
+ 
+-                Items.Add(item);
+-                ItemAdded(item);
+-            });
++        private void addItem(T item)
++        {
++            if (Items.Contains(item)) return;
++
++            if (item is IAdjustableAudioComponent adjustable)
++                adjustable.BindAdjustments(this);
++
++            Items.Add(item);
++            ItemAdded(item);
+         }
+ 
+-        public void RemoveItem(T item)
++        private void removeItem(T item)
+         {
+-            EnqueueAction(() =>
+-            {
+-                if (!Items.Contains(item)) return;
++            if (!Items.Contains(item)) return;
+ 
+-                if (item is IAdjustableAudioComponent adjustable)
+-                    adjustable.UnbindAdjustments(this);
++            if (item is IAdjustableAudioComponent adjustable)
++                adjustable.UnbindAdjustments(this);
+ 
+-                Items.Remove(item);
+-                ItemRemoved(item);
+-            });
++            Items.Remove(item);
++            ItemRemoved(item);
+         }
+ 
+         void IBassAudio.UpdateDevice(int deviceIndex) => UpdateDevice(deviceIndex);
+diff --git a/osu-framework/osu.Framework/Audio/AudioComponent.cs b/osu-framework/osu.Framework/Audio/AudioComponent.cs
+index c4f1cf280..8d69a5fb3 100644
+--- a/osu-framework/osu.Framework/Audio/AudioComponent.cs
++++ b/osu-framework/osu.Framework/Audio/AudioComponent.cs
+@@ -21,7 +21,15 @@ public abstract class AudioComponent : IDisposable, IUpdateable
+         /// <summary>
+         /// Audio operations will be run on a separate dedicated thread, so we need to schedule any audio API calls using this queue.
+         /// </summary>
+-        protected ConcurrentQueue<Task> PendingActions = new ConcurrentQueue<Task>();
++        /// <remarks>
++        /// The entries are structs, so that enqueueing an action does not allocate.
++        /// </remarks>
++        private readonly ConcurrentQueue<PendingAction> pendingActions = new ConcurrentQueue<PendingAction>();
++
++        /// <summary>
++        /// Whether actions are waiting to be performed on the audio thread.
++        /// </summary>
++        protected bool HasPendingActions => !pendingActions.IsEmpty;
+ 
+         private bool acceptingActions = true;
+ 
+@@ -34,9 +42,48 @@ public abstract class AudioComponent : IDisposable, IUpdateable
+         /// <summary>
+         /// Enqueues an action to be performed on the audio thread.
+         /// </summary>
++        /// <remarks>
++        /// This does not allocate if <paramref name="action"/> is cached.
++        /// </remarks>
++        /// <param name="action">The action to perform.</param>
++        protected void EnqueueAction(Action action)
++        {
++            if (CanPerformInline)
++            {
++                action();
++                return;
++            }
++
++            if (acceptingActions)
++                pendingActions.Enqueue(new PendingAction(action, null, null, null));
++        }
++
++        /// <summary>
++        /// Enqueues an action with a state object to be performed on the audio thread.
++        /// </summary>
++        /// <remarks>
++        /// Unlike a lambda which captures the state, this does not allocate if <paramref name="action"/> is cached.
++        /// </remarks>
++        /// <param name="action">The action to perform.</param>
++        /// <param name="state">The object to pass to <paramref name="action"/>.</param>
++        protected void EnqueueAction(Action<object> action, object state)
++        {
++            if (CanPerformInline)
++            {
++                action(state);
++                return;
++            }
++
++            if (acceptingActions)
++                pendingActions.Enqueue(new PendingAction(null, action, state, null));
++        }
++
++        /// <summary>
++        /// Enqueues an action to be performed on the audio thread, and returns a task for it.
++        /// </summary>
+         /// <param name="action">The action to perform.</param>
+         /// <returns>A task which can be used for continuation logic. May return a <see cref="Task.CompletedTask"/> if called while already on the audio thread.</returns>
+-        protected Task EnqueueAction(Action action)
++        protected Task EnqueueActionAsync(Action action)
+         {
+             if (CanPerformInline)
+             {
+@@ -49,7 +96,7 @@ protected Task EnqueueAction(Action action)
+                 return Task.CompletedTask;
+ 
+             var task = new Task(action);
+-            PendingActions.Enqueue(task);
++            pendingActions.Enqueue(new PendingAction(null, null, null, task));
+             return task;
+         }
+ 
+@@ -76,16 +123,11 @@ public void Update()
+ 
+             ObjectDisposedException.ThrowIf(IsDisposed, this);
+ 
+-            FrameStatistics.Add(StatisticsCounterType.TasksRun, PendingActions.Count);
++            FrameStatistics.Add(StatisticsCounterType.TasksRun, pendingActions.Count);
+             FrameStatistics.Increment(StatisticsCounterType.Components);
+ 
+-            while (!IsDisposed && PendingActions.TryDequeue(out Task task))
+-            {
+-                task.RunSynchronously();
+-
+-                if (task.Exception != null)
+-                    ExceptionDispatchInfo.Throw(task.Exception);
+-            }
++            while (!IsDisposed && pendingActions.TryDequeue(out PendingAction pending))
++                pending.Run();
+ 
+             if (!IsDisposed)
+                 UpdateState();
+@@ -117,7 +159,7 @@ public void Update()
+         public void Dispose()
+         {
+             acceptingActions = false;
+-            PendingActions.Enqueue(new Task(() => Dispose(true)));
++            pendingActions.Enqueue(new PendingAction(null, static c => ((AudioComponent)c).Dispose(true), this, null));
+ 
+             GC.SuppressFinalize(this);
+         }
+@@ -128,5 +170,26 @@ protected virtual void Dispose(bool disposing)
+         }
+ 
+         #endregion
++
++        private readonly record struct PendingAction(Action Action, Action<object> StateAction, object State, Task Task)
++        {
++            public void Run()
++            {
++                if (Task != null)
++                {
++                    Task.RunSynchronously();
++
++                    if (Task.Exception != null)
++                        ExceptionDispatchInfo.Throw(Task.Exception);
++
++                    return;
++                }
++
++                if (StateAction != null)
++                    StateAction(State);
++                else
++                    Action();
++            }
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Audio/Mixing/AudioMixer.cs b/osu-framework/osu.Framework/Audio/Mixing/AudioMixer.cs
+index 4cb612e0d..c2c7bed5f 100644
+--- a/osu-framework/osu.Framework/Audio/Mixing/AudioMixer.cs
++++ b/osu-framework/osu.Framework/Audio/Mixing/AudioMixer.cs
+@@ -1,6 +1,7 @@
+ // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using ManagedBass;
+ using osu.Framework.Extensions.ObjectExtensions;
+ 
+@@ -25,22 +26,30 @@ protected AudioMixer(AudioMixer? fallbackMixer, string identifier)
+         {
+             this.fallbackMixer = fallbackMixer;
+             Identifier = identifier;
++
++            addAction = c => add((IAudioChannel)c);
++            removeAction = c => remove((IAudioChannel)c, false);
++            removeAndReturnAction = c => remove((IAudioChannel)c, true);
+         }
+ 
+-        public void Add(IAudioChannel channel)
++        // Cached, so that moving a channel between mixers does not allocate.
++        private readonly Action<object> addAction;
++        private readonly Action<object> removeAction;
++        private readonly Action<object> removeAndReturnAction;
++
++        public void Add(IAudioChannel channel) => channel.EnqueueAction(addAction, channel);
++
++        private void add(IAudioChannel channel)
+         {
+-            channel.EnqueueAction(() =>
+-            {
+-                if (channel.Mixer == this)
+-                    return;
++            if (channel.Mixer == this)
++                return;
+ 
+-                // Ensure the channel is removed from its current mixer.
+-                channel.Mixer?.Remove(channel, false);
++            // Ensure the channel is removed from its current mixer.
++            channel.Mixer?.Remove(channel, false);
+ 
+-                AddInternal(channel);
++            AddInternal(channel);
+ 
+-                channel.Mixer = this;
+-            });
++            channel.Mixer = this;
+         }
+ 
+         public void Remove(IAudioChannel channel) => Remove(channel, true);
+@@ -62,18 +71,20 @@ protected void Remove(IAudioChannel channel, bool returnToDefault)
+             if (returnToDefault && fallbackMixer == null)
+                 return;
+ 
+-            channel.EnqueueAction(() =>
+-            {
+-                if (channel.Mixer != this)
+-                    return;
++            channel.EnqueueAction(returnToDefault ? removeAndReturnAction : removeAction, channel);
++        }
++
++        private void remove(IAudioChannel channel, bool returnToDefault)
++        {
++            if (channel.Mixer != this)
++                return;
+ 
+-                RemoveInternal(channel);
+-                channel.Mixer = null;
++            RemoveInternal(channel);
++            channel.Mixer = null;
+ 
+-                // Add the channel back to the default mixer so audio can always be played.
+-                if (returnToDefault)
+-                    fallbackMixer.AsNonNull().Add(channel);
+-            });
++            // Add the channel back to the default mixer so audio can always be played.
++            if (returnToDefault)
++                fallbackMixer.AsNonNull().Add(channel);
+         }
+ 
+         /// <summary>
+diff --git a/osu-framework/osu.Framework/Audio/Mixing/IAudioChannel.cs b/osu-framework/osu.Framework/Audio/Mixing/IAudioChannel.cs
+index 27e7384b4..421ab80eb 100644
+--- a/osu-framework/osu.Framework/Audio/Mixing/IAudioChannel.cs
++++ b/osu-framework/osu.Framework/Audio/Mixing/IAudioChannel.cs
+@@ -22,10 +22,10 @@ public interface IAudioChannel
+         internal AudioMixer? Mixer { get; set; }
+ 
+         /// <summary>
+-        /// Enqueues an action to be performed on the audio thread as part of this channel.
++        /// Enqueues an action with a state object to be performed on the audio thread as part of this channel.
+         /// </summary>
+         /// <param name="action">The action to perform.</param>
+-        /// <returns>A task which can be used for continuation logic. May return a <see cref="Task.CompletedTask"/> if called while already on the audio thread.</returns>
+-        internal Task EnqueueAction(Action action);
++        /// <param name="state">The object to pass to <paramref name="action"/>.</param>
++        internal void EnqueueAction(Action<object> action, object state);
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Audio/Sample/Sample.cs b/osu-framework/osu.Framework/Audio/Sample/Sample.cs
+index 06c4061a6..3c175b0fd 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/Sample.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/Sample.cs
+@@ -47,7 +47,7 @@ private void onPlay(SampleChannel channel)
+             OnPlay?.Invoke(this);
+         }
+ 
+-        public override bool IsAlive => base.IsAlive && (!PendingActions.IsEmpty || Items.Count > 0);
++        public override bool IsAlive => base.IsAlive && (HasPendingActions || Items.Count > 0);
+ 
+         /// <summary>
+         /// Creates a unique playback of this <see cref="Sample"/>.
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
+index 410c490f7..d0b1fbcad 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannel.cs
+@@ -2,7 +2,6 @@
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
+-using System.Threading.Tasks;
+ using osu.Framework.Audio.Mixing;
+ using osu.Framework.Statistics;
+ using osu.Framework.Audio.Track;
+@@ -58,7 +57,7 @@ protected override void UpdateState()
+             set => Mixer = value;
+         }
+ 
+-        Task IAudioChannel.EnqueueAction(Action action) => EnqueueAction(action);
++        void IAudioChannel.EnqueueAction(Action<object> action, object state) => EnqueueAction(action, state);
+ 
+         #endregion
+ 
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+index 9e1965de5..87291713a 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+@@ -3,6 +3,7 @@
+ 
+ using System;
+ using System.Diagnostics;
++using System.Threading;
+ using ManagedBass;
+ using osu.Framework.Audio.Mixing.Bass;
+ using osu.Framework.Audio.Track;
+@@ -48,13 +49,20 @@ public override bool Playing
+         /// </summary>
+         private volatile bool enqueuedPlaybackStart;
+ 
++        /// <summary>
++        /// The update frame which played this channel last, for <see cref="AudioThread.SampleStartLog"/>. 0 when unknown.
++        /// </summary>
++        private long playedInUpdateFrame;
++
++        private long playedAt;
++
+         public override bool Looping
+         {
+             get => base.Looping;
+             set
+             {
+                 base.Looping = value;
+-                setLoopFlag(Looping);
++                EnqueueAction(applyLoopFlag);
+             }
+         }
+ 
+@@ -65,6 +73,12 @@ public override bool Looping
+         private readonly BassRelativeFrequencyHandler relativeFrequencyHandler;
+         private BassAmplitudeProcessor? bassAmplitudeProcessor;
+ 
++        // Cached, so that playing a reused channel does not allocate.
++        private readonly Action playAction;
++        private readonly Action stopAction;
++        private readonly Action applyLoopFlag;
++        private readonly Action ensureChannelAction;
++
+         /// <summary>
+         /// Creates a new <see cref="SampleChannelBass"/>.
+         /// </summary>
+@@ -74,6 +88,35 @@ public SampleChannelBass(SampleBass sample)
+         {
+             this.sample = sample;
+ 
++            playAction = () =>
++            {
++                long updateFrame = Interlocked.Exchange(ref playedInUpdateFrame, 0);
++
++                if (playInternal())
++                {
++                    playing = true;
++
++                    if (updateFrame > 0)
++                        AudioThread.SampleStartLog?.SampleStarted(updateFrame, Volatile.Read(ref playedAt));
++                }
++
++                enqueuedPlaybackStart = false;
++            };
++
++            stopAction = () =>
++            {
++                stopInternal();
++                playing = false;
++            };
++
++            applyLoopFlag = () =>
++            {
++                if (hasChannel)
++                    Bass.ChannelFlags(channel, Looping ? BassFlags.Loop : BassFlags.Default, BassFlags.Loop);
++            };
++
++            ensureChannelAction = createChannel;
++
+             relativeFrequencyHandler = new BassRelativeFrequencyHandler
+             {
+                 FrequencyChangedToZero = stopInternal,
+@@ -131,22 +174,13 @@ public override void Play()
+             // Bring this channel alive, allowing it to receive updates.
+             base.Play();
+ 
+-            var log = AudioThread.SampleStartLog;
+-            long updateFrame = log?.CurrentUpdateFrame ?? 0;
+-            long played = log != null ? Stopwatch.GetTimestamp() : 0;
+-
+-            EnqueueAction(() =>
++            if (AudioThread.SampleStartLog is ISampleStartLog log)
+             {
+-                if (playInternal())
+-                {
+-                    playing = true;
+-
+-                    if (updateFrame > 0)
+-                        log?.SampleStarted(updateFrame, played);
+-                }
++                Volatile.Write(ref playedAt, Stopwatch.GetTimestamp());
++                Volatile.Write(ref playedInUpdateFrame, log.CurrentUpdateFrame);
++            }
+ 
+-                enqueuedPlaybackStart = false;
+-            });
++            EnqueueAction(playAction);
+         }
+ 
+         public override void Stop()
+@@ -155,11 +189,7 @@ public override void Stop()
+ 
+             base.Stop();
+ 
+-            EnqueueAction(() =>
+-            {
+-                stopInternal();
+-                playing = false;
+-            });
++            EnqueueAction(stopAction);
+         }
+ 
+         internal override void OnStateChanged()
+@@ -203,13 +233,9 @@ private void stopInternal()
+                 bassMixer.ChannelPause(this);
+         }
+ 
+-        private void setLoopFlag(bool value) => EnqueueAction(() =>
+-        {
+-            if (hasChannel)
+-                Bass.ChannelFlags(channel, value ? BassFlags.Loop : BassFlags.Default, BassFlags.Loop);
+-        });
++        private void ensureChannel() => EnqueueAction(ensureChannelAction);
+ 
+-        private void ensureChannel() => EnqueueAction(() =>
++        private void createChannel()
+         {
+             if (hasChannel)
+                 return;
+@@ -227,10 +253,10 @@ private void ensureChannel() => EnqueueAction(() =>
+             if (!hasChannel)
+                 return;
+ 
+-            setLoopFlag(Looping);
++            EnqueueAction(applyLoopFlag);
+ 
+             relativeFrequencyHandler.SetChannel(channel);
+-        });
++        }
+ 
+         #region Mixing
+ 
+diff --git a/osu-framework/osu.Framework/Audio/Track/Track.cs b/osu-framework/osu.Framework/Audio/Track/Track.cs
+index 2b491b322..851d07646 100644
+--- a/osu-framework/osu.Framework/Audio/Track/Track.cs
++++ b/osu-framework/osu.Framework/Audio/Track/Track.cs
+@@ -48,7 +48,7 @@ public virtual void Reset()
+         /// </summary>
+         public void Restart() => RestartAsync().WaitSafely();
+ 
+-        public Task RestartAsync() => EnqueueAction(() =>
++        public Task RestartAsync() => EnqueueActionAsync(() =>
+         {
+             Stop();
+             Seek(RestartPoint);
+@@ -139,7 +139,7 @@ protected override void UpdateState()
+             set => Mixer = value;
+         }
+ 
+-        Task IAudioChannel.EnqueueAction(Action action) => EnqueueAction(action);
++        void IAudioChannel.EnqueueAction(Action<object> action, object state) => EnqueueAction(action, state);
+ 
+         #endregion
+     }
+diff --git a/osu-framework/osu.Framework/Audio/Track/TrackBass.cs b/osu-framework/osu.Framework/Audio/Track/TrackBass.cs
+index 21b6955fa..84bdd8fcb 100644
+--- a/osu-framework/osu.Framework/Audio/Track/TrackBass.cs
++++ b/osu-framework/osu.Framework/Audio/Track/TrackBass.cs
+@@ -239,7 +239,7 @@ protected override void UpdateState()
+ 
+         public override Task StopAsync()
+         {
+-            return EnqueueAction(() =>
++            return EnqueueActionAsync(() =>
+             {
+                 stopInternal();
+                 isRunning = isPlayed = false;
+@@ -269,7 +269,7 @@ public override void Start()
+             StartAsync().WaitSafely();
+         }
+ 
+-        public override Task StartAsync() => EnqueueAction(() =>
++        public override Task StartAsync() => EnqueueActionAsync(() =>
+         {
+             if (startInternal())
+                 isRunning = isPlayed = true;
+@@ -311,7 +311,7 @@ public override async Task<bool> SeekAsync(double seek)
+             double conservativeLength = Length == 0 ? double.MaxValue : lastSeekablePosition;
+             double conservativeClamped = Math.Clamp(seek, 0, conservativeLength);
+ 
+-            await EnqueueAction(() => seekInternal(seek)).ConfigureAwait(false);
++            await EnqueueActionAsync(() => seekInternal(seek)).ConfigureAwait(false);
+ 
+             return conservativeClamped == seek;
+         }

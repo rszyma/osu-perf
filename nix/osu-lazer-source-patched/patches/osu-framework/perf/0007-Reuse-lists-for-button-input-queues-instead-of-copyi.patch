@@ -1,0 +1,286 @@
+From fd0d5f86a085f44b638657cbf8fb956c47dd6f24 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 06:17:45 +0000
+Subject: [PATCH] Reuse lists for button input queues instead of copying them
+
+Each button press copied the whole input queue into a new list, and each
+release, key repeat and click filtered it into another one through LINQ.
+In gameplay the queue holds every hit object, in both the outer and the
+ruleset input manager.
+
+BenchmarkKeyPressProcessing: 7.96 KB -> 2.90 KB allocated and
+34.5 us -> 28.6 us per press and release.
+
+At 10 key presses per second: 51 KB/s less garbage. Less garbage means
+fewer collections, and each one pauses all threads.
+---
+ osu.Framework/Input/ButtonEventManager.cs     | 77 ++++++++++++++++---
+ osu.Framework/Input/KeyEventManager.cs        | 14 +++-
+ .../Input/MouseButtonEventManager.cs          | 28 ++++---
+ osu.Framework/Input/TouchEventManager.cs      |  3 +-
+ 4 files changed, 97 insertions(+), 25 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Input/ButtonEventManager.cs b/osu-framework/osu.Framework/Input/ButtonEventManager.cs
+index ab8b5e492..6f592e43c 100644
+--- a/osu-framework/osu.Framework/Input/ButtonEventManager.cs
++++ b/osu-framework/osu.Framework/Input/ButtonEventManager.cs
+@@ -3,7 +3,6 @@
+ 
+ using System;
+ using System.Collections.Generic;
+-using System.Linq;
+ using osu.Framework.Graphics;
+ using osu.Framework.Input.Events;
+ using osu.Framework.Input.StateChanges;
+@@ -40,9 +39,16 @@ public abstract class ButtonEventManager<TButton>
+         /// </summary>
+         internal Func<IEnumerable<Drawable>> GetInputQueue = null!;
+ 
++        // Reused for each press and release, so that they do not copy the input queue into new lists.
++        private readonly List<Drawable> buttonDownQueue = new List<Drawable>();
++        private readonly List<Drawable> buttonUpTargets = new List<Drawable>();
++
++        private readonly Func<Drawable, bool> isRootedAtInputManager;
++
+         protected ButtonEventManager(TButton button)
+         {
+             Button = button;
++            isRootedAtInputManager = d => d.IsRootedAt(InputManager);
+         }
+ 
+         /// <summary>
+@@ -65,17 +71,19 @@ public void HandleButtonStateChange(InputState state, ButtonStateChangeKind kind
+         /// <returns>Whether the event was handled.</returns>
+         private bool handleButtonDown(InputState state)
+         {
+-            List<Drawable> inputQueue = InputQueue.ToList();
+-            Drawable? handledBy = HandleButtonDown(state, inputQueue);
++            buttonDownQueue.Clear();
++            buttonDownQueue.AddRange(InputQueue);
++
++            Drawable? handledBy = HandleButtonDown(state, buttonDownQueue);
+ 
+             if (handledBy != null)
+             {
+                 // only drawables up to the one that handled mouse down should handle mouse up, so remove all subsequent drawables from the queue (for future use).
+-                int count = inputQueue.IndexOf(handledBy) + 1;
+-                inputQueue.RemoveRange(count, inputQueue.Count - count);
++                int count = buttonDownQueue.IndexOf(handledBy) + 1;
++                buttonDownQueue.RemoveRange(count, buttonDownQueue.Count - count);
+             }
+ 
+-            ButtonDownInputQueue = inputQueue;
++            ButtonDownInputQueue = buttonDownQueue;
+ 
+             return handledBy != null;
+         }
+@@ -102,8 +110,20 @@ private void handleButtonUp(InputState state)
+             if (ButtonDownInputQueue == null)
+                 return;
+ 
+-            HandleButtonUp(state, ButtonDownInputQueue.Where(d => d.IsRootedAt(InputManager)).ToList());
++            buttonUpTargets.Clear();
++
++            foreach (var d in ButtonDownInputQueue)
++            {
++                if (d.IsRootedAt(InputManager))
++                    buttonUpTargets.Add(d);
++            }
++
++            HandleButtonUp(state, buttonUpTargets);
+             ButtonDownInputQueue = null;
++
++            // Do not keep the drawables alive until the next press.
++            buttonDownQueue.Clear();
++            buttonUpTargets.Clear();
+         }
+ 
+         /// <summary>
+@@ -133,15 +153,52 @@ private void handleButtonUp(InputState state)
+             }
+ 
+             if (handledBy != null)
++                logHandled(handledBy, e);
++
++            return handledBy;
++        }
++
++        /// <summary>
++        /// Triggers events on drawables in <paramref name="drawables"/> which are still rooted at the <see cref="InputManager"/>, until it is handled.
++        /// </summary>
++        /// <param name="drawables">The drawables in the queue.</param>
++        /// <param name="e">The event.</param>
++        /// <returns>The drawable which handled the event or null if none.</returns>
++        protected Drawable? PropagateButtonEventToRooted(List<Drawable> drawables, UIEvent e) => PropagateButtonEvent(drawables, isRootedAtInputManager, e);
++
++        /// <summary>
++        /// Triggers events on drawables in <paramref name="drawables"/> which pass <paramref name="filter"/>, until it is handled.
++        /// </summary>
++        /// <param name="drawables">The drawables in the queue.</param>
++        /// <param name="filter">Checked for each drawable right before the event is triggered on it.</param>
++        /// <param name="e">The event.</param>
++        /// <returns>The drawable which handled the event or null if none.</returns>
++        protected Drawable? PropagateButtonEvent(List<Drawable> drawables, Func<Drawable, bool> filter, UIEvent e)
++        {
++            Drawable? handledBy = null;
++
++            foreach (Drawable target in drawables)
+             {
+-                Logger.Log(SuppressLoggingEventInformation(handledBy)
+-                    ? $"{e.GetType().Name} handled by {handledBy}."
+-                    : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
++                if (filter(target) && target.TriggerEvent(e))
++                {
++                    handledBy = target;
++                    break;
++                }
+             }
+ 
++            if (handledBy != null)
++                logHandled(handledBy, e);
++
+             return handledBy;
+         }
+ 
++        private void logHandled(Drawable handledBy, UIEvent e)
++        {
++            Logger.Log(SuppressLoggingEventInformation(handledBy)
++                ? $"{e.GetType().Name} handled by {handledBy}."
++                : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
++        }
++
+         /// <summary>
+         /// Whether information about the event should be suppressed from logging for the given drawable.
+         /// </summary>
+diff --git a/osu-framework/osu.Framework/Input/KeyEventManager.cs b/osu-framework/osu.Framework/Input/KeyEventManager.cs
+index d1434a3bf..025032eba 100644
+--- a/osu-framework/osu.Framework/Input/KeyEventManager.cs
++++ b/osu-framework/osu.Framework/Input/KeyEventManager.cs
+@@ -1,8 +1,8 @@
+ ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using System.Collections.Generic;
+-using System.Linq;
+ using osu.Framework.Extensions.ObjectExtensions;
+ using osu.Framework.Graphics;
+ using osu.Framework.Input.Events;
+@@ -16,17 +16,25 @@ namespace osu.Framework.Input
+     /// </summary>
+     public class KeyEventManager : ButtonEventManager<Key>
+     {
++        // Reused for each repeat, which happens many times while the key is held.
++        private readonly HashSet<Drawable> inputQueueSet = new HashSet<Drawable>();
++        private readonly Func<Drawable, bool> isInInputQueue;
++
+         public KeyEventManager(Key key)
+             : base(key)
+         {
++            isInInputQueue = inputQueueSet.Contains;
+         }
+ 
+         public void HandleRepeat(InputState state)
+         {
+             // Only drawables that can still handle input should handle the repeat
+-            var drawables = ButtonDownInputQueue.AsNonNull().Intersect(InputQueue);
++            inputQueueSet.Clear();
++            inputQueueSet.UnionWith(InputQueue);
++
++            PropagateButtonEvent(ButtonDownInputQueue.AsNonNull(), isInInputQueue, new KeyDownEvent(state, Button, true));
+ 
+-            PropagateButtonEvent(drawables, new KeyDownEvent(state, Button, true));
++            inputQueueSet.Clear();
+         }
+ 
+         protected override Drawable? HandleButtonDown(InputState state, List<Drawable> targets) => PropagateButtonEvent(targets, new KeyDownEvent(state, Button));
+diff --git a/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs b/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
+index 988f69e8b..2a1506924 100644
+--- a/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
++++ b/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
+@@ -4,7 +4,6 @@
+ using System;
+ using System.Collections.Generic;
+ using System.Diagnostics;
+-using System.Linq;
+ using osu.Framework.Extensions.EnumExtensions;
+ using osu.Framework.Extensions.ObjectExtensions;
+ using osu.Framework.Graphics;
+@@ -45,6 +44,7 @@ public abstract class MouseButtonEventManager : ButtonEventManager<MouseButton>
+         protected MouseButtonEventManager(MouseButton button)
+             : base(button)
+         {
++            canClick = canClickDrawable;
+         }
+ 
+         /// <summary>
+@@ -151,13 +151,17 @@ private void handleClick(InputState state, List<Drawable>? targets)
+         {
+             if (targets == null) return;
+ 
+-            // due to the laziness of IEnumerable, .Where check should be done right before it is triggered for the event.
+-            var drawables = targets.Intersect(InputQueue)
+-                                   .Where(t => t.IsAlive && t.IsPresent && t.ReceivePositionalInputAt(state.Mouse.Position));
+-
+             InputManager.FocusedDrawableThisClick = null;
+ 
+-            Drawable? clicked = PropagateButtonEvent(drawables, new ClickEvent(state, Button, MouseDownPosition));
++            inputQueueSet.Clear();
++            inputQueueSet.UnionWith(InputQueue);
++            clickPosition = state.Mouse.Position;
++
++            // The check is done right before the event is triggered on each drawable.
++            Drawable? clicked = PropagateButtonEvent(targets, canClick, new ClickEvent(state, Button, MouseDownPosition));
++
++            inputQueueSet.Clear();
++
+             ClickedDrawable.SetTarget(clicked!);
+ 
+             // Focus shall only change if it wasn't explicitly changed during the click (for example, using a button to open a menu).
+@@ -173,6 +177,13 @@ private void handleClick(InputState state, List<Drawable>? targets)
+                 Logger.Log($"MouseClick handled by {clicked}.", LoggingTarget.Runtime, LogLevel.Debug);
+         }
+ 
++        // Reused for each click.
++        private readonly HashSet<Drawable> inputQueueSet = new HashSet<Drawable>();
++        private Vector2 clickPosition;
++        private readonly Func<Drawable, bool> canClick;
++
++        private bool canClickDrawable(Drawable d) => inputQueueSet.Contains(d) && d.IsAlive && d.IsPresent && d.ReceivePositionalInputAt(clickPosition);
++
+         private bool handleDoubleClick(InputState state, List<Drawable> targets)
+         {
+             if (!ClickedDrawable.TryGetTarget(out Drawable? clicked))
+@@ -201,10 +212,7 @@ private void handleDragStart(InputState state)
+ 
+             DragStarted = true;
+ 
+-            // also the laziness of IEnumerable here
+-            var drawables = ButtonDownInputQueue.AsNonNull().Where(d => d.IsRootedAt(InputManager));
+-
+-            var draggable = PropagateButtonEvent(drawables, new DragStartEvent(state, Button, MouseDownPosition));
++            var draggable = PropagateButtonEventToRooted(ButtonDownInputQueue.AsNonNull(), new DragStartEvent(state, Button, MouseDownPosition));
+             if (draggable != null)
+                 handleDragDrawableBegin(draggable);
+         }
+diff --git a/osu-framework/osu.Framework/Input/TouchEventManager.cs b/osu-framework/osu.Framework/Input/TouchEventManager.cs
+index 97ff95a1f..d72234e2b 100644
+--- a/osu-framework/osu.Framework/Input/TouchEventManager.cs
++++ b/osu-framework/osu.Framework/Input/TouchEventManager.cs
+@@ -5,7 +5,6 @@
+ 
+ using System.Collections.Generic;
+ using System.Diagnostics;
+-using System.Linq;
+ using osu.Framework.Graphics;
+ using osu.Framework.Input.Events;
+ using osu.Framework.Input.States;
+@@ -37,7 +36,7 @@ public void HandlePositionChange(InputState state, Vector2 lastPosition)
+ 
+         private void handleTouchMove(InputState state, Vector2 position, Vector2 lastPosition)
+         {
+-            PropagateButtonEvent(ButtonDownInputQueue!.Where(d => d.IsRootedAt(InputManager)), new TouchMoveEvent(state, new Touch(Button, position), TouchDownPosition, lastPosition));
++            PropagateButtonEventToRooted(ButtonDownInputQueue!, new TouchMoveEvent(state, new Touch(Button, position), TouchDownPosition, lastPosition));
+         }
+ 
+         protected override Drawable HandleButtonDown(InputState state, List<Drawable> targets)

@@ -1,0 +1,147 @@
+From da13e22d992625db7cb419278cd57069ba61145f Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 05:44:26 +0000
+Subject: [PATCH] Wait for window events instead of sleeping on the Linux input
+ thread
+
+The input thread pumped SDL events once per frame and slept for the rest
+of it. Input which arrived during the sleep (up to 1 ms at the default
+1000 Hz) reached the input handlers only after the sleep.
+
+On Linux with SDL3, the input thread now waits on the display connection
+for its sleep. SDL pumps as soon as events arrive, and the event filter
+hands mouse and keyboard input to the handlers at once.
+
+Estimated latency improvement: 0.45ms on average (input which arrives
+during the sleep waited for the rest of it). An SDL test on X11 measured
+0.62ms -> 0.10ms from mouse motion to the event filter.
+---
+ osu.Framework/Platform/GameHost.cs            |  2 +
+ .../Platform/Linux/SDL3LinuxWindow.cs         | 43 +++++++++++++++++++
+ osu.Framework/Platform/SDL3/SDL3Window.cs     |  6 +++
+ osu.Framework/Timing/ThrottledFrameClock.cs   |  8 +++-
+ 4 files changed, 58 insertions(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index d2eb1063e..bfffc063d 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -821,6 +821,8 @@ public void Run(Game game)
+                     return;
+                 }
+ 
++                if (Window is SDL3Window sdlWindow)
++                    InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
+                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
+                 {
+                     frameLog = log;
+diff --git a/osu-framework/osu.Framework/Platform/Linux/SDL3LinuxWindow.cs b/osu-framework/osu.Framework/Platform/Linux/SDL3LinuxWindow.cs
+index 7afdf3ef1..10094aecd 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/SDL3LinuxWindow.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/SDL3LinuxWindow.cs
+@@ -1,6 +1,10 @@
+ // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
++using System.Diagnostics;
++using System.Threading;
++using osu.Framework.Platform.Linux.Native;
+ using osu.Framework.Platform.SDL3;
+ using static SDL.SDL3;
+ 
+@@ -13,5 +17,44 @@ public SDL3LinuxWindow(GraphicsSurfaceType surfaceType, string appName, bool byp
+         {
+             SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, bypassCompositor ? "1"u8 : "0"u8).LogErrorIfFailed();
+         }
++
++        internal override INativeSleep? CreateEventWaitSleep() => UnixNativeSleep.Available ? new EventWaitSleep() : null;
++
++        /// <summary>
++        /// Waits for window events instead of sleeping.
++        /// </summary>
++        /// <remarks>
++        /// SDL pumps events as soon as the display connection has data, and the event filter hands input events
++        /// to the input handlers at that moment. During a plain sleep, input waits until the next poll.
++        /// </remarks>
++        private sealed class EventWaitSleep : INativeSleep
++        {
++            private readonly UnixNativeSleep sleep = new UnixNativeSleep();
++
++            public unsafe bool Sleep(TimeSpan duration)
++            {
++                long start = Stopwatch.GetTimestamp();
++
++                // SDL only takes whole milliseconds here. On X11 and Wayland it waits with ppoll,
++                // so the wait itself is as precise as nanosleep.
++                // The frame clock makes up for a wait which is rounded up in the next frames.
++                int milliseconds = (int)Math.Round(duration.TotalMilliseconds);
++
++                // Without an event, the queue keeps its events for the next poll.
++                // The wait returns early only for an event which the event filter does not handle.
++                // Such an event stays queued and makes further waits return at once, so sleep for the rest.
++                if (milliseconds > 0)
++                    SDL_WaitEventTimeout(null, milliseconds);
++
++                TimeSpan remaining = duration - Stopwatch.GetElapsedTime(start);
++
++                if (remaining > TimeSpan.Zero && !sleep.Sleep(remaining))
++                    Thread.Sleep(remaining);
++
++                return true;
++            }
++
++            public void Dispose() => sleep.Dispose();
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs
+index 3c4f08341..5fb6f91f9 100644
+--- a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs
++++ b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.cs
+@@ -30,6 +30,12 @@ internal abstract unsafe partial class SDL3Window : ISDLWindow
+     {
+         internal SDL_Window* SDLWindowHandle { get; private set; } = null;
+ 
++        /// <summary>
++        /// Creates a sleep for the thread which runs this window, which handles window events during the wait.
++        /// Returns <c>null</c> if the platform has no such sleep.
++        /// </summary>
++        internal virtual INativeSleep? CreateEventWaitSleep() => null;
++
+         private readonly SDL3GraphicsSurface graphicsSurface;
+         IGraphicsSurface IWindow.GraphicsSurface => graphicsSurface;
+ 
+diff --git a/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs b/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
+index 4be49407e..f2cb70e51 100644
+--- a/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
++++ b/osu-framework/osu.Framework/Timing/ThrottledFrameClock.cs
+@@ -35,6 +35,11 @@ public class ThrottledFrameClock : FramedClock, IDisposable
+ 
+         private readonly INativeSleep? nativeSleep;
+ 
++        /// <summary>
++        /// Used instead of the native sleep when set, for example to handle window events during the wait.
++        /// </summary>
++        internal INativeSleep? CustomSleep { get; set; }
++
+         internal ThrottledFrameClock()
+         {
+             if (RuntimeInfo.OS == RuntimeInfo.Platform.Windows)
+@@ -82,7 +87,7 @@ private double sleepAndUpdateCurrent(double milliseconds)
+ 
+             TimeSpan timeSpan = TimeSpan.FromMilliseconds(milliseconds);
+ 
+-            if (nativeSleep?.Sleep(timeSpan) != true)
++            if (CustomSleep?.Sleep(timeSpan) != true && nativeSleep?.Sleep(timeSpan) != true)
+                 Thread.Sleep(timeSpan);
+ 
+             return (CurrentTime = SourceTime) - before;
+@@ -91,6 +96,7 @@ private double sleepAndUpdateCurrent(double milliseconds)
+         public void Dispose()
+         {
+             nativeSleep?.Dispose();
++            CustomSleep?.Dispose();
+         }
+     }
+ }

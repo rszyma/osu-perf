@@ -1,0 +1,98 @@
+From 60a6c5706582d42338d1eb9268bcbd98068050a5 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 11:46:40 +0100
+Subject: [PATCH] Draw only one frame per second while the window is hidden on
+ Wayland
+
+Without the focus, the game draws up to 60 frames per second, also on another
+workspace, where nobody can see them. Compositors tell this with the suspended
+state of xdg-shell, which SDL reports as an occluded window. niri and KWin do not set it
+while the window is captured.
+
+One frame per second remains, because texture uploads and disposals only happen
+in draw frames and would pile up otherwise.
+---
+ osu.Framework/Platform/GameHost.cs            | 19 ++++++++++++++++++-
+ .../Platform/SDL3/SDL3Window.Windowing.cs     | 18 ++++++++++++++++++
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index 6b0b3199d..a9e0c4287 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -516,6 +516,14 @@ protected virtual void UpdateFrame()
+ 
+         private bool didRenderFrame;
+ 
++        /// <summary>
++        /// How often to draw while the window is occluded, in milliseconds.
++        /// Texture uploads and disposals only happen in draw frames, so they would pile up without any.
++        /// </summary>
++        private const double occluded_frame_interval = 1000;
++
++        private long lastOccludedFrame;
++
+         /// <summary>
+         /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
+         /// </summary>
+@@ -604,7 +612,8 @@ protected virtual void DrawFrame()
+             Debug.Assert(Window != null);
+ 
+             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
+-            var pacing = willDraw ? getFramePacing() : null;
++            bool occluded = Window is SDL3Window { Occluded: true };
++            var pacing = willDraw && !occluded ? getFramePacing() : null;
+ 
+             if (willDraw && pacing == null)
+                 framePacing?.FrameNotPaced();
+@@ -624,6 +633,14 @@ protected virtual void DrawFrame()
+             if (Window.WindowState == WindowState.Minimised)
+                 return;
+ 
++            if (occluded)
++            {
++                if (Stopwatch.GetElapsedTime(lastOccludedFrame).TotalMilliseconds < occluded_frame_interval)
++                    return;
++
++                lastOccludedFrame = Stopwatch.GetTimestamp();
++            }
++
+             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
+             // the monitor's refresh cycle correctly.
+             bool isVrr = effectiveFrameSync == FrameSync.VSyncVRR;
+diff --git a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Windowing.cs b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Windowing.cs
+index aad7ad28a..0c71fd8d7 100644
+--- a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Windowing.cs
++++ b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Windowing.cs
+@@ -231,6 +231,16 @@ public Size MaxSize
+ 
+         public IBindable<bool> IsActive => isActive;
+ 
++        private volatile bool occluded;
++
++        /// <summary>
++        /// Whether the compositor reported that no part of the window can be seen, for example on another workspace.
++        /// </summary>
++        /// <remarks>
++        /// Only on Wayland, from the suspended state of the window. niri and KWin do not set it while the window is captured.
++        /// </remarks>
++        internal bool Occluded => IsWayland && occluded;
++
+         /// <summary>
+         /// Whether the mouse cursor is inside the window.
+         /// </summary>
+@@ -559,6 +569,14 @@ private unsafe void handleWindowEvent(SDL_WindowEvent evtWindow)
+                     Focused = false;
+                     break;
+ 
++                case SDL_EventType.SDL_EVENT_WINDOW_OCCLUDED:
++                    occluded = true;
++                    break;
++
++                case SDL_EventType.SDL_EVENT_WINDOW_EXPOSED:
++                    occluded = false;
++                    break;
++
+                 case SDL_EventType.SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                     break;
+             }

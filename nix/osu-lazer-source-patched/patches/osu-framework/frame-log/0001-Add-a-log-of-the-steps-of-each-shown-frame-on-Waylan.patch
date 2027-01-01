@@ -1,0 +1,3051 @@
+From 5b0dff5e2e4078c36d63133af9d6e2879f12b73a Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Tue, 29 Dec 2026 15:50:43 +0100
+Subject: [PATCH] Add a log of the steps of each shown frame on Wayland
+
+The performance log has averages per second, which do not show what made a
+single frame late. With OSU_FRAMEWORK_FRAME_LOG set to a path, a line per
+second is written there with:
+
+- when each shown frame was updated, drawn, swapped, finished by the GPU
+  and shown
+- how long its threads ran, waited for a CPU, or were paused by garbage
+  collections
+- when each button press arrived, and which update handled it
+- when the game played each sample, when the audio thread started it, and
+  how much silence the sample begins with
+- the garbage collections, the refresh interval, and what the game reports
+  about its state and its clock
+
+The log only watches: it does not change when a frame starts. The update and
+draw threads fill preallocated buffers, and another thread writes them.
+Without the variable, nothing is recorded.
+---
+ osu.Framework.Tests/Audio/SampleOnsetTest.cs  | 121 +++
+ .../Audio/SampleStartLogTest.cs               |  71 ++
+ .../Platform/ThreadTimesTest.cs               |  74 ++
+ .../Platform/WaylandFrameLogTest.cs           | 573 ++++++++++++++
+ osu.Framework/Allocation/TripleBuffer.cs      |   6 +-
+ osu.Framework/Audio/AudioManager.cs           |   4 +-
+ osu.Framework/Audio/Sample/ISampleStartLog.cs |  23 +
+ .../Audio/Sample/SampleBassFactory.cs         |  23 +
+ .../Audio/Sample/SampleChannelBass.cs         |  11 +
+ osu.Framework/Audio/Sample/SampleOnset.cs     |  82 +++
+ osu.Framework/Audio/Sample/SampleStore.cs     |   7 +-
+ osu.Framework/Input/Handlers/InputHandler.cs  |  12 +-
+ .../Input/Handlers/PendingInputQueue.cs       |  42 ++
+ .../Input/StateChanges/ButtonInput.cs         |  16 +-
+ .../Input/StateChanges/IButtonInput.cs        |  16 +
+ osu.Framework/Platform/GameHost.cs            |  83 +++
+ .../Platform/Linux/Native/ThreadTimes.cs      |  68 ++
+ .../Linux/Wayland/EglFrameReadyWatcher.cs     | 149 ++++
+ .../Platform/Linux/Wayland/WaylandFrameLog.cs | 697 ++++++++++++++++++
+ .../Linux/Wayland/WaylandFrameTiming.cs       | 131 ++++
+ .../Wayland/WaylandPresentationFeedback.cs    | 447 +++++++++++
+ osu.Framework/Threading/AudioThread.cs        |  12 +
+ 22 files changed, 2659 insertions(+), 9 deletions(-)
+ create mode 100644 osu.Framework.Tests/Audio/SampleOnsetTest.cs
+ create mode 100644 osu.Framework.Tests/Audio/SampleStartLogTest.cs
+ create mode 100644 osu.Framework.Tests/Platform/ThreadTimesTest.cs
+ create mode 100644 osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
+ create mode 100644 osu.Framework/Audio/Sample/ISampleStartLog.cs
+ create mode 100644 osu.Framework/Audio/Sample/SampleOnset.cs
+ create mode 100644 osu.Framework/Input/Handlers/PendingInputQueue.cs
+ create mode 100644 osu.Framework/Input/StateChanges/IButtonInput.cs
+ create mode 100644 osu.Framework/Platform/Linux/Native/ThreadTimes.cs
+ create mode 100644 osu.Framework/Platform/Linux/Wayland/EglFrameReadyWatcher.cs
+ create mode 100644 osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+ create mode 100644 osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
+ create mode 100644 osu.Framework/Platform/Linux/Wayland/WaylandPresentationFeedback.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Audio/SampleOnsetTest.cs b/osu-framework/osu.Framework.Tests/Audio/SampleOnsetTest.cs
+new file mode 100644
+index 000000000..8842528dd
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Audio/SampleOnsetTest.cs
+@@ -0,0 +1,121 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Text;
++using NUnit.Framework;
++using osu.Framework.Audio.Sample;
++using osu.Framework.IO.Stores;
++
++namespace osu.Framework.Tests.Audio
++{
++    [TestFixture]
++    public class SampleOnsetTest
++    {
++        private const int frequency = 44100;
++
++        private BassTestComponents bass = null!;
++
++        [SetUp]
++        public void SetUp() => bass = new BassTestComponents();
++
++        [TearDown]
++        public void TearDown() => bass.Dispose();
++
++        [TestCase(8)]
++        [TestCase(16)]
++        public void TestSilenceAndSlowStart(int bits)
++        {
++            // Silent for 10 ms, then quiet for 5 ms, then loud.
++            var played = play(wave(bits, ms => ms < 10 ? 0 : ms < 15 ? 0.1 : 0.9), 3);
++
++            Assert.That(played, Has.Count.EqualTo(1));
++            Assert.That(played[0].name, Is.EqualTo("hit.wav"));
++            Assert.That(played[0].onset.Silence, Is.EqualTo(10).Within(0.05));
++            Assert.That(played[0].onset.Start, Is.EqualTo(15).Within(0.05));
++        }
++
++        [Test]
++        public void TestLoudAtOnce()
++        {
++            var played = play(wave(16, _ => 0.9), 1);
++
++            Assert.That(played[0].onset, Is.EqualTo(new SampleOnset(0, 0)));
++        }
++
++        [Test]
++        public void TestMutedAndLongSamplesAreSkipped()
++        {
++            Assert.That(play(wave(16, _ => 0), 1), Is.Empty);
++            Assert.That(play(wave(16, _ => 0.9, 6000), 1), Is.Empty);
++        }
++
++        private List<(string name, SampleOnset onset)> play(byte[] data, int times)
++        {
++            var played = new List<(string, SampleOnset)>();
++            var store = new SampleStore(new SingleStore(data), bass.Mixer) { SampleFirstPlayed = (name, onset) => played.Add((name, onset)) };
++            bass.Add(store);
++
++            var sample = store.Get("hit.wav");
++            bass.Update();
++
++            for (int i = 0; i < times; i++)
++                sample.Play();
++
++            return played;
++        }
++
++        /// <summary>
++        /// A stereo square wave.
++        /// </summary>
++        private static byte[] wave(int bits, Func<double, double> amplitudeAt, int length = 50)
++        {
++            var samples = new MemoryStream();
++            var writer = new BinaryWriter(samples);
++
++            for (int i = 0; i < frequency * length / 1000; i++)
++            {
++                double value = amplitudeAt(i * 1000.0 / frequency) * (i % 2 == 0 ? 1 : -1);
++
++                for (int channel = 0; channel < 2; channel++)
++                {
++                    if (bits == 8)
++                        writer.Write((byte)(128 + value * 127));
++                    else
++                        writer.Write((short)(value * short.MaxValue));
++                }
++            }
++
++            var file = new MemoryStream();
++            writer = new BinaryWriter(file);
++            writer.Write(Encoding.ASCII.GetBytes("RIFF"));
++            writer.Write((int)(36 + samples.Length));
++            writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
++            writer.Write(16);
++            writer.Write((short)1);
++            writer.Write((short)2);
++            writer.Write(frequency);
++            writer.Write(frequency * 2 * bits / 8);
++            writer.Write((short)(2 * bits / 8));
++            writer.Write((short)bits);
++            writer.Write(Encoding.ASCII.GetBytes("data"));
++            writer.Write((int)samples.Length);
++            writer.Write(samples.ToArray());
++            return file.ToArray();
++        }
++
++        private class SingleStore : ResourceStore<byte[]>
++        {
++            private readonly byte[] data;
++
++            public SingleStore(byte[] data)
++            {
++                this.data = data;
++            }
++
++            public override byte[] Get(string name) => data;
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework.Tests/Audio/SampleStartLogTest.cs b/osu-framework/osu.Framework.Tests/Audio/SampleStartLogTest.cs
+new file mode 100644
+index 000000000..e289fcdea
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Audio/SampleStartLogTest.cs
+@@ -0,0 +1,71 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System.Collections.Generic;
++using System.Diagnostics;
++using NUnit.Framework;
++using osu.Framework.Audio.Sample;
++using osu.Framework.Threading;
++
++namespace osu.Framework.Tests.Audio
++{
++    [TestFixture]
++    [NonParallelizable]
++    public class SampleStartLogTest
++    {
++        private BassTestComponents bass = null!;
++        private TestLog log = null!;
++
++        [SetUp]
++        public void SetUp()
++        {
++            bass = new BassTestComponents();
++            AudioThread.SampleStartLog = log = new TestLog();
++        }
++
++        [TearDown]
++        public void TearDown()
++        {
++            AudioThread.SampleStartLog = null;
++            bass.Dispose();
++        }
++
++        [Test]
++        public void TestEachPlaybackIsLoggedOnceItStarts()
++        {
++            var sample = bass.GetSample();
++            bass.Update();
++
++            long before = Stopwatch.GetTimestamp();
++            log.CurrentUpdateFrame = 5;
++            sample.Play();
++            log.CurrentUpdateFrame = 6;
++            sample.Play();
++            // Not played in an update frame.
++            log.CurrentUpdateFrame = 0;
++            sample.Play();
++            long after = Stopwatch.GetTimestamp();
++            bass.Update();
++
++            Assert.That(log.Started, Is.EqualTo(new[] { 5, 6 }));
++            Assert.That(log.Played, Is.Ordered.And.All.InRange(before, after));
++
++            bass.Update();
++            Assert.That(log.Started, Has.Count.EqualTo(2));
++        }
++
++        private class TestLog : ISampleStartLog
++        {
++            public readonly List<long> Started = new List<long>();
++            public readonly List<long> Played = new List<long>();
++
++            public long CurrentUpdateFrame { get; set; }
++
++            public void SampleStarted(long updateFrame, long played)
++            {
++                Started.Add(updateFrame);
++                Played.Add(played);
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework.Tests/Platform/ThreadTimesTest.cs b/osu-framework/osu.Framework.Tests/Platform/ThreadTimesTest.cs
+new file mode 100644
+index 000000000..b41e89082
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Platform/ThreadTimesTest.cs
+@@ -0,0 +1,74 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Diagnostics;
++using System.Threading;
++using NUnit.Framework;
++using osu.Framework.Platform.Linux.Native;
++
++namespace osu.Framework.Tests.Platform
++{
++    [TestFixture]
++    [Platform("Linux")]
++    public class ThreadTimesTest
++    {
++        [Test]
++        public void TestSleepIsNeither()
++        {
++            var start = read();
++            Thread.Sleep(100);
++            var times = read() - start;
++
++            Assert.That(times.Cpu + times.Waited, Is.LessThan(50_000_000));
++        }
++
++        [Test]
++        public void TestWorkIsCpuOrWaiting()
++        {
++            var start = read();
++            var watch = Stopwatch.StartNew();
++            while (watch.ElapsedMilliseconds < 100)
++                Thread.SpinWait(100);
++
++            var times = read() - start;
++
++            Assert.That(times.Cpu, Is.GreaterThan(0));
++            Assert.That(times.Cpu + times.Waited, Is.InRange(80_000_000, watch.Elapsed.TotalNanoseconds + 5_000_000));
++        }
++
++        [Test]
++        public void TestGarbageCollection()
++        {
++            var start = read();
++            GC.Collect();
++
++            Assert.That((read() - start).Collected, Is.GreaterThan(0));
++        }
++
++        [Test]
++        public void TestDoesNotAllocate()
++        {
++            read();
++
++            var watch = Stopwatch.StartNew();
++            long before = GC.GetAllocatedBytesForCurrentThread();
++
++            for (int i = 0; i < 10000; i++)
++                ThreadTimes.Read();
++
++            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
++            watch.Stop();
++
++            Assert.That(allocated, Is.Zero);
++            TestContext.Out.WriteLine($"{watch.Elapsed.TotalMicroseconds / 10000:0.00} us per reading");
++        }
++
++        private static ThreadTimes read()
++        {
++            var times = ThreadTimes.Read();
++            Assert.That(times, Is.Not.Null);
++            return times!.Value;
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs b/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
+new file mode 100644
+index 000000000..e5b1870cf
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
+@@ -0,0 +1,573 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Linq;
++using System.Threading;
++using Newtonsoft.Json.Linq;
++using NUnit.Framework;
++using osu.Framework.Audio.Sample;
++using osu.Framework.Logging;
++using osu.Framework.Platform;
++using osu.Framework.Platform.Linux.Native;
++using osu.Framework.Platform.Linux.Wayland;
++
++namespace osu.Framework.Tests.Platform
++{
++    [TestFixture]
++    [Platform("Linux")]
++    public class WaylandFrameLogTest
++    {
++        private const string variable = "OSU_FRAMEWORK_FRAME_LOG";
++        private const long second = 1_000_000_000;
++        private const long refresh = 5_000_000;
++
++        /// <summary>
++        /// Large enough that a double would round it.
++        /// </summary>
++        private const long start = 90_071_992_547_409_931;
++
++        /// <summary>
++        /// How frames look when the kernel does not tell what the threads did.
++        /// </summary>
++        private const string no_times = "\"update_cpu\":null,\"update_wait\":null,\"update_gc\":null,\"draw_cpu\":null,\"draw_wait\":null,\"draw_gc\":null,\"start_wait\":null,\"game_time\":null";
++
++        private string? previousVariable;
++        private string directory = null!;
++        private string path = null!;
++
++        [SetUp]
++        public void SetUp()
++        {
++            previousVariable = Environment.GetEnvironmentVariable(variable);
++            directory = Directory.CreateTempSubdirectory("frame-log-test").FullName;
++            path = Path.Combine(directory, "frames.jsonl");
++        }
++
++        [TearDown]
++        public void TearDown()
++        {
++            Environment.SetEnvironmentVariable(variable, previousVariable);
++            Directory.Delete(directory, true);
++        }
++
++        [TestCase(null)]
++        [TestCase("")]
++        public void TestOffByDefault(string? value)
++        {
++            Environment.SetEnvironmentVariable(variable, value);
++
++            Assert.That(WaylandFrameLog.Create(), Is.Null);
++            Assert.That(Directory.EnumerateFileSystemEntries(directory), Is.Empty);
++        }
++
++        [Test]
++        public void TestHeader()
++        {
++            File.WriteAllText(path, "from the last run\n");
++
++            long before = WaylandFrameTiming.Now();
++            create(path).Dispose();
++            long after = WaylandFrameTiming.Now();
++
++            var header = readLines().Single();
++
++            Assert.That((int)header["version"]!, Is.EqualTo(1));
++            Assert.That((int)header["pid"]!, Is.EqualTo(Environment.ProcessId));
++            Assert.That((string?)header["unit"], Is.EqualTo("ns"));
++            Assert.That((long)header["monotonic"]!, Is.InRange(before, after));
++            Assert.That(DateTimeOffset.FromUnixTimeMilliseconds((long)header["unix"]! / 1_000_000), Is.EqualTo(DateTimeOffset.UtcNow).Within(TimeSpan.FromMinutes(1)));
++        }
++
++        [Test]
++        public void TestFramesAndPresses()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                log.UpdateFrameStarted(start + 10);
++                log.PressHandled(start + 1);
++
++                draw(log, 0, start);
++                log.GpuFinished(0, start + 60);
++                log.Presented(0, start + 70, refresh, true);
++
++                draw(log, 1, start + 100);
++                log.GpuFinished(1, start + 160);
++                log.Presented(1, start + 170, refresh, true);
++
++                draw(log, 2, start + 200, updateKnown: false);
++                log.GpuFinished(2, start + 260);
++                log.Presented(2, start + 270, refresh, true);
++
++                // Not a second yet.
++                log.CloseLineIfDue(start + second - 1);
++                closeLine(log, start + second, 2);
++            }
++
++            var lines = readLines();
++            var line = lines[1];
++
++            Assert.That((long)line["time"]!, Is.EqualTo(start + second));
++            assertCounts(line, 3, 0, 0);
++            Assert.That((long?)line["refresh"], Is.EqualTo(refresh));
++
++            Assert.That(line["frames"]!.Select(f => f.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
++            {
++                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},\"shown\":{start + 70},\"paced\":false}}",
++                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},{no_times},\"shown\":{start + 170},\"paced\":false}}",
++                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},{no_times},\"shown\":{start + 270},\"paced\":false}}",
++            }));
++
++            Assert.That(line["presses"]!.Select(p => p.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
++            {
++                $"{{\"arrived\":{start + 1},\"update\":{start + 10}}}",
++            }));
++
++            // Each line starts from nothing.
++            assertCounts(lines[2], 0, 0, 0);
++            Assert.That((long?)lines[2]["refresh"], Is.Null);
++            Assert.That(lines[2]["frames"], Is.Empty);
++            Assert.That(lines[2]["presses"], Is.Empty);
++        }
++
++        [Test]
++        public void TestThreadTimes()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                log.DrawStarted(start + 30, new ThreadTimes(100, 200, 300));
++                log.UpdateFrameTaken(start + 10, start + 20, new ThreadTimes(4, 5, 6));
++                log.SwapCalled(0, start + 50, new ThreadTimes(107, 208, 309));
++                log.Presented(0, start + 70, refresh, true);
++                closeLine(log, start + 2 * second, 2);
++            }
++
++            var frame = readLines()[1]["frames"]!.Single();
++
++            Assert.That(new[] { "update_cpu", "update_wait", "update_gc", "draw_cpu", "draw_wait", "draw_gc" }.Select(name => (long)frame[name]!),
++                Is.EqualTo(new long[] { 4, 5, 6, 7, 8, 9 }));
++        }
++
++        [Test]
++        public void TestCollections()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                GC.Collect(2, GCCollectionMode.Forced, true);
++                closeLine(log, start + 2 * second, 2);
++            }
++
++            var line = readLines()[1];
++            var full = line["collections"]!.Single(c => (int)c["generation"]! == 2 && !(bool)c["background"]!);
++
++            Assert.That((long)full["pause"]!, Is.GreaterThan(0));
++            Assert.That(full["before"]!.Count(), Is.EqualTo(5));
++            Assert.That(full["after"]!.Count(), Is.EqualTo(5));
++            Assert.That((long)line["allocated"]!, Is.GreaterThan(0));
++        }
++
++        [Test]
++        public void TestGameTime()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                log.UpdateFrameStarted(start);
++                log.GameTimeChanged(-1234.5);
++                long? first = log.GameTime;
++                log.UpdateFrameStarted(start + refresh);
++                long? second = log.GameTime;
++
++                foreach ((ulong frame, long? time) in new[] { (0ul, first), (1ul, second) })
++                {
++                    log.DrawStarted(start + 30);
++                    log.UpdateFrameTaken(start + 10, start + 20, gameTime: time);
++                    log.SwapCalled(frame, start + 50);
++                    log.Presented(frame, start + 70, refresh, true);
++                }
++
++                closeLine(log, start + 2 * WaylandFrameLogTest.second, 2);
++            }
++
++            // Not the time of the update frame before, when the game reported none.
++            Assert.That(readLines()[1]["frames"]!.Select(f => (long?)f["game_time"]), Is.EqualTo(new long?[] { -1_234_500_000, null }));
++        }
++
++        [Test]
++        public void TestGpuTimeAfterPresentation()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                draw(log, 0, start);
++                log.Presented(0, start + 70, refresh, true);
++                log.GpuFinished(0, start + 60);
++
++                // The GPU time of this one comes only after the line is closed.
++                draw(log, 1, start + second - 100);
++                log.Presented(1, start + second - 30, refresh, true);
++                closeLine(log, start + second, 2);
++
++                log.GpuFinished(1, start + second - 40);
++                closeLine(log, start + 2 * second, 3);
++            }
++
++            var lines = readLines();
++
++            Assert.That((long?)lines[1]["frames"]!.Single()["gpu"], Is.EqualTo(start + 60));
++            Assert.That((long?)lines[2]["frames"]!.Single()["gpu"], Is.EqualTo(start + second - 40));
++            Assert.That((long?)lines[2]["frames"]!.Single()["shown"], Is.EqualTo(start + second - 30));
++        }
++
++        [Test]
++        public void TestGpuTimeNeverArrives()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                draw(log, 0, start);
++                log.GpuFinished(0, start + 60);
++                log.Presented(0, start + 70, refresh, true);
++
++                // A later frame has a time, so this one has none.
++                draw(log, 1, start + 100);
++                log.Presented(1, start + 170, refresh, true);
++                draw(log, 2, start + 200);
++                log.GpuFinished(2, start + 260);
++                log.Presented(2, start + 270, refresh, true);
++
++                // No frame has a time after this one, so it is only given up in the next line.
++                draw(log, 3, start + 300);
++                log.Presented(3, start + 370, refresh, true);
++
++                closeLine(log, start + second, 2);
++                closeLine(log, start + 2 * second, 3);
++            }
++
++            var lines = readLines();
++
++            Assert.That(lines[1]["frames"]!.Select(f => (long?)f["gpu"]), Is.EqualTo(new long?[] { start + 60, null, start + 260 }));
++            Assert.That(lines[2]["frames"]!.Select(f => (long?)f["gpu"]), Is.EqualTo(new long?[] { null }));
++            Assert.That((long?)lines[2]["frames"]![0]!["shown"], Is.EqualTo(start + 370));
++        }
++
++        [Test]
++        public void TestWithoutGpuTimes()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                draw(log, 0, start + second - 100);
++                log.Presented(0, start + second - 30, refresh, true);
++                closeLine(log, start + second, 2);
++            }
++
++            Assert.That((long?)readLines()[1]["frames"]!.Single()["gpu"], Is.Null);
++        }
++
++        [Test]
++        public void TestDiscardedFrames()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                for (ulong i = 0; i < 4; i++)
++                {
++                    draw(log, i, start + (long)i * 100);
++                    log.GpuFinished(i, start + (long)i * 100 + 60);
++                }
++
++                // The compositor can report the newer frame first.
++                log.Presented(3, start + 400, refresh, true);
++                log.Discarded(0);
++                log.Discarded(1);
++                closeLine(log, start + second, 2);
++
++                log.Discarded(2);
++            }
++
++            var lines = readLines();
++
++            assertCounts(lines[1], 4, 2, 0);
++            Assert.That((long?)lines[1]["frames"]!.Single()["shown"], Is.EqualTo(start + 400));
++
++            assertCounts(lines[2], 0, 1, 0);
++            Assert.That(lines[2]["frames"], Is.Empty);
++        }
++
++        [Test]
++        public void TestGameStates()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                closeLine(log, start + second, 2);
++
++                log.StateChanged(start + second + 1, "menu");
++                log.StateChanged(start + second + 2, "menu");
++                log.StateChanged(start + second + 3, "playing");
++                closeLine(log, start + 2 * second, 3);
++                closeLine(log, start + 3 * second, 4);
++
++                log.StateChanged(start + 3 * second + 1, "paused");
++            }
++
++            Assert.That(readLines().Skip(1).Select(line => string.Join(' ', line["states"]!.Select(s => $"{(long)s["since"]! - start}:{s["state"]}"))), Is.EqualTo(new[]
++            {
++                "",
++                $"{second + 1}:menu {second + 3}:playing",
++                // Each line tells the state in which it starts.
++                $"{second + 3}:playing",
++                $"{second + 3}:playing {3 * second + 1}:paused",
++            }));
++        }
++
++        [Test]
++        public void TestSounds()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                log.SamplePlayed("Gameplay/soft-hitnormal", new SampleOnset(1.5, 2.25));
++                closeLine(log, start + second, 2);
++                closeLine(log, start + 2 * second, 3);
++            }
++
++            Assert.That(readLines().Skip(1).Select(line => line["sounds"]!.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
++            {
++                "[{\"name\":\"Gameplay/soft-hitnormal\",\"silence\":1500000,\"start\":2250000}]",
++                "[]",
++                "[]",
++            }));
++        }
++
++        [Test]
++        public void TestPlayedSamples()
++        {
++            long before = WaylandFrameTiming.Now();
++
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                log.SampleStarted(start + 10, start + 15);
++                closeLine(log, start + second, 2);
++                closeLine(log, start + 2 * second, 3);
++            }
++
++            var lines = readLines();
++            var played = lines[1]["played"]!.Single();
++
++            Assert.That((long)played["update"]!, Is.EqualTo(start + 10));
++            Assert.That((long)played["called"]!, Is.EqualTo(start + 15));
++            Assert.That((long)played["started"]!, Is.InRange(before, WaylandFrameTiming.Now()));
++            Assert.That(lines[2]["played"], Is.Empty);
++        }
++
++        [Test]
++        public void TestManyGameStatesWithoutFrames()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                for (int i = 0; i < 1000; i++)
++                    log.StateChanged(start + i, i % 2 == 0 ? "menu" : "playing");
++            }
++
++            var states = readLines()[1]["states"]!;
++
++            Assert.That(states.Count(), Is.LessThan(100));
++            Assert.That((long)states.Last()["since"]!, Is.EqualTo(start + 999));
++        }
++
++        [Test]
++        public void TestCountsWhatDoesNotFit()
++        {
++            const int extra = 5;
++
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                log.UpdateFrameStarted(start);
++
++                for (int i = 0; i < WaylandFrameLog.MAX_FRAMES_PER_LINE + extra; i++)
++                {
++                    draw(log, (ulong)i, start + i * 100);
++                    log.Presented((ulong)i, start + i * 100 + 70, refresh, true);
++                }
++
++                for (int i = 0; i < 1000; i++)
++                    log.PressHandled(start + i);
++            }
++
++            var line = readLines()[1];
++            int presses = line["presses"]!.Count();
++
++            Assert.That(line["frames"]!.Count(), Is.EqualTo(WaylandFrameLog.MAX_FRAMES_PER_LINE));
++            Assert.That(presses, Is.GreaterThan(0));
++            assertCounts(line, WaylandFrameLog.MAX_FRAMES_PER_LINE + extra, 0, extra + 1000 - presses);
++        }
++
++        [Test]
++        public void TestPressWithoutFramesIsNotLogged()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++                log.UpdateFrameStarted(0);
++                log.PressHandled(start);
++            }
++
++            Assert.That(readLines()[1]["presses"], Is.Empty);
++        }
++
++        /// <summary>
++        /// A missing directory, and a disk which is always full.
++        /// </summary>
++        [TestCase("missing/frames.jsonl")]
++        [TestCase("/dev/full")]
++        public void TestUnwritablePath(string target)
++        {
++            target = Path.Combine(directory, target);
++
++            var messages = new List<string>();
++
++            void onEntry(LogEntry entry)
++            {
++                lock (messages)
++                {
++                    if (entry.Message.Contains(target))
++                        messages.Add(entry.Message);
++                }
++            }
++
++            // Headless hosts of other tests turn the logger off, and leave it writing to their storage, which later tests expect to be gone.
++            bool loggerEnabled = Logger.Enabled;
++            Storage? loggerStorage = Logger.Storage;
++            Logger.Storage = new NativeStorage(Path.Combine(directory, "logs"));
++            Logger.Enabled = true;
++            Logger.NewEntry += onEntry;
++
++            try
++            {
++                using (var log = create(target))
++                {
++                    // More than all buffers hold.
++                    for (int i = 0; i < 3 * WaylandFrameLog.MAX_FRAMES_PER_LINE; i++)
++                    {
++                        long time = start + i * refresh;
++
++                        log.CloseLineIfDue(time);
++                        log.UpdateFrameStarted(time);
++                        log.PressHandled(time);
++                        draw(log, (ulong)i, time);
++                        log.Presented((ulong)i, time + 70, refresh, true);
++                        log.GpuFinished((ulong)i, time + 60);
++                    }
++                }
++
++                lock (messages)
++                    Assert.That(messages, Has.Count.EqualTo(1));
++            }
++            finally
++            {
++                Logger.NewEntry -= onEntry;
++                Logger.Flush();
++                Logger.Enabled = loggerEnabled;
++
++                if (loggerStorage != null)
++                    Logger.Storage = loggerStorage;
++            }
++
++            Assert.That(File.Exists(path), Is.False);
++        }
++
++        [Test]
++        public void TestDoesNotAllocatePerFrame()
++        {
++            using var log = create(path);
++
++            simulate(0, 1000);
++
++            long before = GC.GetAllocatedBytesForCurrentThread();
++            simulate(1000, 5000);
++            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
++
++            void simulate(int from, int to)
++            {
++                for (int i = from; i < to; i++)
++                {
++                    long time = start + i * refresh;
++
++                    log.CloseLineIfDue(time);
++                    log.UpdateFrameStarted(time);
++                    log.PressHandled(time);
++                    draw(log, (ulong)i, time);
++                    log.GpuFinished((ulong)i, time + 60);
++                    log.StateChanged(time, i % 500 < 250 ? "menu" : "playing");
++
++                    if (i % 10 == 0)
++                        log.Discarded((ulong)i);
++                    else
++                        log.Presented((ulong)i, time + 70, refresh, true);
++                }
++            }
++        }
++
++        /// <summary>
++        /// The times of presses come from <see cref="Stopwatch"/>, all others from CLOCK_MONOTONIC.
++        /// </summary>
++        [Test]
++        public void TestStopwatchIsMonotonicClock()
++        {
++            Assert.That(Stopwatch.Frequency, Is.EqualTo(second));
++
++            long before = WaylandFrameTiming.Now();
++            long timestamp = Stopwatch.GetTimestamp();
++            long after = WaylandFrameTiming.Now();
++
++            Assert.That(timestamp, Is.InRange(before, after));
++        }
++
++        private static WaylandFrameLog create(string path)
++        {
++            Environment.SetEnvironmentVariable(variable, path);
++            return WaylandFrameLog.Create()!;
++        }
++
++        private static void draw(WaylandFrameLog log, ulong frame, long time, bool updateKnown = true)
++        {
++            log.DrawStarted(time + 30);
++            log.UpdateFrameTaken(updateKnown ? time + 10 : 0, updateKnown ? time + 20 : 0);
++            log.SwapCalled(frame, time + 50);
++        }
++
++        /// <summary>
++        /// Closes a line and waits until the file has this many lines. The log keeps a line open while the one before is being written.
++        /// </summary>
++        private void closeLine(WaylandFrameLog log, long time, int expectedLines)
++        {
++            Assert.That(SpinWait.SpinUntil(() =>
++            {
++                log.CloseLineIfDue(time);
++                return File.Exists(path) && File.ReadAllText(path).Count(c => c == '\n') >= expectedLines;
++            }, TimeSpan.FromSeconds(10)), Is.True);
++        }
++
++        private static void assertCounts(JObject line, int made, int discarded, int dropped) =>
++            Assert.That(((int)line["made"]!, (int)line["discarded"]!, (int)line["dropped"]!), Is.EqualTo((made, discarded, dropped)));
++
++        private JObject[] readLines() => File.ReadAllLines(path).Select(JObject.Parse).ToArray();
++    }
++}
+diff --git a/osu-framework/osu.Framework/Allocation/TripleBuffer.cs b/osu-framework/osu.Framework/Allocation/TripleBuffer.cs
+index 6c7cf49bf..a455d056c 100644
+--- a/osu-framework/osu.Framework/Allocation/TripleBuffer.cs
++++ b/osu-framework/osu.Framework/Allocation/TripleBuffer.cs
+@@ -20,9 +20,9 @@ internal class TripleBuffer<T>
+         /// </summary>
+         public const int DEFAULT_READ_TIMEOUT = 100;
+ 
+-        private const int buffer_count = 3;
++        public const int BUFFER_COUNT = 3;
+ 
+-        private readonly Buffer[] buffers = new Buffer[buffer_count];
++        private readonly Buffer[] buffers = new Buffer[BUFFER_COUNT];
+         private readonly Stopwatch stopwatch = new Stopwatch();
+ 
+         private int writeIndex;
+@@ -31,7 +31,7 @@ internal class TripleBuffer<T>
+ 
+         public TripleBuffer()
+         {
+-            for (int i = 0; i < buffer_count; i++)
++            for (int i = 0; i < BUFFER_COUNT; i++)
+                 buffers[i] = new Buffer(i, finishUsage);
+         }
+ 
+diff --git a/osu-framework/osu.Framework/Audio/AudioManager.cs b/osu-framework/osu.Framework/Audio/AudioManager.cs
+index 9f2b0ef0d..2b6a9c75e 100644
+--- a/osu-framework/osu.Framework/Audio/AudioManager.cs
++++ b/osu-framework/osu.Framework/Audio/AudioManager.cs
+@@ -216,7 +216,7 @@ public AudioManager(AudioThread audioThread, ResourceStore<byte[]> trackStore, R
+ 
+             globalSampleStore = new Lazy<SampleStore>(() =>
+             {
+-                var store = new SampleStore(sampleStore, SampleMixer);
++                var store = new SampleStore(sampleStore, SampleMixer) { SampleFirstPlayed = thread.SampleFirstPlayed };
+                 AddItem(store);
+                 store.AddAdjustment(AdjustableProperty.Volume, VolumeSample);
+                 return store;
+@@ -322,7 +322,7 @@ public ITrackStore GetTrackStore(IResourceStore<byte[]> store = null, AudioMixer
+         /// <param name="applyGlobalAdjustments">Whether the game-wide effect volume adjustment (and any other adjustments applied to <see cref="Samples"/>) should be applied to samples retrieved from the resultant store.</param>
+         public ISampleStore GetSampleStore(IResourceStore<byte[]> store = null, AudioMixer mixer = null, bool applyGlobalAdjustments = true)
+         {
+-            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer);
++            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer) { SampleFirstPlayed = thread.SampleFirstPlayed };
+             if (applyGlobalAdjustments)
+                 globalSampleStore.Value.AddItem(sm);
+             else
+diff --git a/osu-framework/osu.Framework/Audio/Sample/ISampleStartLog.cs b/osu-framework/osu.Framework/Audio/Sample/ISampleStartLog.cs
+new file mode 100644
+index 000000000..c91b12f5d
+--- /dev/null
++++ b/osu-framework/osu.Framework/Audio/Sample/ISampleStartLog.cs
+@@ -0,0 +1,23 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++namespace osu.Framework.Audio.Sample
++{
++    /// <summary>
++    /// Records how long it takes from the update frame which plays a sample until the audio thread starts it.
++    /// </summary>
++    internal interface ISampleStartLog
++    {
++        /// <summary>
++        /// When the current update frame started, or 0 when it is not known or this is not the update thread.
++        /// </summary>
++        long CurrentUpdateFrame { get; }
++
++        /// <summary>
++        /// The audio thread started a sample. The next write to the sound card has it.
++        /// </summary>
++        /// <param name="updateFrame">The <see cref="CurrentUpdateFrame"/> in which it was played.</param>
++        /// <param name="played">The <see cref="System.Diagnostics.Stopwatch"/> timestamp at which it was played.</param>
++        void SampleStarted(long updateFrame, long played);
++    }
++}
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleBassFactory.cs b/osu-framework/osu.Framework/Audio/Sample/SampleBassFactory.cs
+index d33f60c27..b53663d3a 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleBassFactory.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleBassFactory.cs
+@@ -1,8 +1,10 @@
+ // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using System.Diagnostics;
+ using System.Runtime.InteropServices;
++using System.Threading;
+ using ManagedBass;
+ using osu.Framework.Allocation;
+ using osu.Framework.Audio.Mixing.Bass;
+@@ -16,6 +18,11 @@ namespace osu.Framework.Audio.Sample
+     /// </summary>
+     internal class SampleBassFactory : AudioCollectionManager<AdjustableAudioComponent>
+     {
++        /// <summary>
++        /// Longer samples are not measured, as this copies all of their data. In milliseconds.
++        /// </summary>
++        private const double longest_measured = 5000;
++
+         /// <summary>
+         /// A name identifying the sample to be created by this factory.
+         /// </summary>
+@@ -32,8 +39,18 @@ internal class SampleBassFactory : AudioCollectionManager<AdjustableAudioCompone
+         /// </summary>
+         internal readonly Bindable<int> PlaybackConcurrency = new Bindable<int>(Sample.DEFAULT_CONCURRENCY);
+ 
++        /// <summary>
++        /// Called when the sample is played for the first time. When null, its onset is not measured.
++        /// </summary>
++        internal Action<string, SampleOnset>? FirstPlayed { get; init; }
++
+         private readonly BassAudioMixer mixer;
+ 
++        /// <summary>
++        /// Null until it is measured, and after <see cref="FirstPlayed"/> was called.
++        /// </summary>
++        private Tuple<SampleOnset>? onset;
++
+         private NativeMemoryTracker.NativeMemoryLease? memoryLease;
+         private byte[]? data;
+ 
+@@ -95,6 +112,9 @@ private void loadSample()
+ 
+             Length = Bass.ChannelBytes2Seconds(SampleId, Bass.ChannelGetLength(SampleId)) * 1000;
+             memoryLease = NativeMemoryTracker.AddMemory(this, dataLength);
++
++            if (FirstPlayed != null && Length < longest_measured && SampleOnset.Measure(SampleId) is SampleOnset measured)
++                onset = Tuple.Create(measured);
+         }
+ 
+         public Sample CreateSample() => new SampleBass(this, mixer) { OnPlay = onPlay };
+@@ -102,6 +122,9 @@ private void loadSample()
+         private void onPlay(Sample sample)
+         {
+             AddItem(sample);
++
++            if (onset != null && Interlocked.Exchange(ref onset, null) is Tuple<SampleOnset> measured)
++                FirstPlayed?.Invoke(Name, measured.Item1);
+         }
+ 
+         ~SampleBassFactory()
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+index 38d938741..9e1965de5 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleChannelBass.cs
+@@ -2,10 +2,12 @@
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
++using System.Diagnostics;
+ using ManagedBass;
+ using osu.Framework.Audio.Mixing.Bass;
+ using osu.Framework.Audio.Track;
+ using osu.Framework.Extensions.ObjectExtensions;
++using osu.Framework.Threading;
+ 
+ namespace osu.Framework.Audio.Sample
+ {
+@@ -129,11 +131,20 @@ public override void Play()
+             // Bring this channel alive, allowing it to receive updates.
+             base.Play();
+ 
++            var log = AudioThread.SampleStartLog;
++            long updateFrame = log?.CurrentUpdateFrame ?? 0;
++            long played = log != null ? Stopwatch.GetTimestamp() : 0;
++
+             EnqueueAction(() =>
+             {
+                 if (playInternal())
++                {
+                     playing = true;
+ 
++                    if (updateFrame > 0)
++                        log?.SampleStarted(updateFrame, played);
++                }
++
+                 enqueuedPlaybackStart = false;
+             });
+         }
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleOnset.cs b/osu-framework/osu.Framework/Audio/Sample/SampleOnset.cs
+new file mode 100644
+index 000000000..151a313be
+--- /dev/null
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleOnset.cs
+@@ -0,0 +1,82 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Buffers;
++using System.Runtime.InteropServices;
++using ManagedBass;
++using osu.Framework.Extensions.EnumExtensions;
++
++namespace osu.Framework.Audio.Sample
++{
++    /// <summary>
++    /// How long it takes until a sample can be heard, in milliseconds from its first sound frame.
++    /// </summary>
++    /// <param name="Silence">Until it is no longer silent.</param>
++    /// <param name="Start">Until it is loud.</param>
++    internal readonly record struct SampleOnset(double Silence, double Start)
++    {
++        // Shares of the loudest amplitude: -40 dB and -12 dB.
++        private const float silent = 0.01f;
++        private const float loud = 0.25f;
++
++        /// <summary>
++        /// Skins mute sounds with samples below this amplitude.
++        /// </summary>
++        private const float muted = 0.001f;
++
++        /// <summary>
++        /// Measures a loaded sample as BASS decoded it. Returns null when it cannot, or when the sample is muted.
++        /// </summary>
++        public static SampleOnset? Measure(int sampleId)
++        {
++            var info = new SampleInfo();
++            if (!Bass.SampleGetInfo(sampleId, info) || info.Length <= 0 || info.Channels <= 0 || info.Frequency <= 0)
++                return null;
++
++            byte[] data = ArrayPool<byte>.Shared.Rent(info.Length);
++
++            try
++            {
++                if (!Bass.SampleGetData(sampleId, data))
++                    return null;
++
++                var bytes = data.AsSpan(0, info.Length);
++
++                if (info.Flags.HasFlagFast(BassFlags.Float))
++                    return measure(MemoryMarshal.Cast<byte, float>(bytes), static value => value, info);
++
++                if (info.Flags.HasFlagFast(BassFlags.Byte))
++                    return measure<byte>(bytes, static value => (value - 128) / 128f, info);
++
++                return measure(MemoryMarshal.Cast<byte, short>(bytes), static value => value / 32768f, info);
++            }
++            finally
++            {
++                ArrayPool<byte>.Shared.Return(data);
++            }
++        }
++
++        private static SampleOnset? measure<T>(ReadOnlySpan<T> values, Func<T, float> toAmplitude, SampleInfo info)
++        {
++            float peak = 0;
++
++            foreach (var value in values)
++                peak = Math.Max(peak, Math.Abs(toAmplitude(value)));
++
++            if (peak < muted)
++                return null;
++
++            return new SampleOnset(reaches(values, peak * silent), reaches(values, peak * loud));
++
++            double reaches(ReadOnlySpan<T> values, float amplitude)
++            {
++                int i = 0;
++                while (Math.Abs(toAmplitude(values[i])) < amplitude)
++                    i++;
++
++                return i / info.Channels * 1000.0 / info.Frequency;
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Audio/Sample/SampleStore.cs b/osu-framework/osu.Framework/Audio/Sample/SampleStore.cs
+index 1de2115fa..84561f00a 100644
+--- a/osu-framework/osu.Framework/Audio/Sample/SampleStore.cs
++++ b/osu-framework/osu.Framework/Audio/Sample/SampleStore.cs
+@@ -25,6 +25,11 @@ internal class SampleStore : AudioCollectionManager<AdjustableAudioComponent>, I
+ 
+         public int PlaybackConcurrency { get; set; } = Sample.DEFAULT_CONCURRENCY;
+ 
++        /// <summary>
++        /// Called when a sample of this store is played for the first time.
++        /// </summary>
++        internal Action<string, SampleOnset> SampleFirstPlayed { get; init; }
++
+         internal SampleStore([NotNull] IResourceStore<byte[]> store, [NotNull] AudioMixer mixer)
+         {
+             this.store = new ResourceStore<byte[]>(store);
+@@ -49,7 +54,7 @@ public Sample Get(string name)
+                     this.LogIfNonBackgroundThread(name);
+ 
+                     byte[] data = store.Get(name);
+-                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer) { PlaybackConcurrency = { Value = PlaybackConcurrency } };
++                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer) { PlaybackConcurrency = { Value = PlaybackConcurrency }, FirstPlayed = SampleFirstPlayed };
+ 
+                     if (factory != null)
+                         AddItem(factory);
+diff --git a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+index be3be630f..841086ee3 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+@@ -4,7 +4,6 @@
+ #nullable disable
+ 
+ using System;
+-using System.Collections.Concurrent;
+ using System.Collections.Generic;
+ using System.Threading;
+ using osu.Framework.Bindables;
+@@ -57,7 +56,16 @@ public virtual void Reset()
+         {
+         }
+ 
+-        protected ConcurrentQueue<IInput> PendingInputs = new ConcurrentQueue<IInput>();
++        protected PendingInputQueue PendingInputs = new PendingInputQueue();
++
++        /// <summary>
++        /// Invoked when <see cref="CollectPendingInputs"/> collects a button press, on the thread which collects it.
++        /// Receives the <see cref="System.Diagnostics.Stopwatch"/> timestamp at which this handler received the press.
++        /// </summary>
++        internal Action<long> ButtonPressCollected
++        {
++            set => PendingInputs.ButtonPressDequeued = value;
++        }
+ 
+         private readonly Lock pendingInputsRetrievalLock = new Lock();
+ 
+diff --git a/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+new file mode 100644
+index 000000000..6730329ff
+--- /dev/null
++++ b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+@@ -0,0 +1,42 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Concurrent;
++using System.Diagnostics;
++using System.Diagnostics.CodeAnalysis;
++using osu.Framework.Input.StateChanges;
++
++namespace osu.Framework.Input.Handlers
++{
++    /// <summary>
++    /// The inputs which an <see cref="InputHandler"/> received and the input manager did not collect yet.
++    /// </summary>
++    public class PendingInputQueue
++    {
++        private readonly ConcurrentQueue<(IInput input, long time)> queue = new ConcurrentQueue<(IInput input, long time)>();
++
++        /// <summary>
++        /// Invoked after a button press is dequeued, on the thread which dequeued it.
++        /// Receives the <see cref="Stopwatch"/> timestamp at which it was enqueued.
++        /// </summary>
++        internal Action<long>? ButtonPressDequeued;
++
++        public int Count => queue.Count;
++
++        public bool IsEmpty => queue.IsEmpty;
++
++        public void Enqueue(IInput input) => queue.Enqueue((input, Stopwatch.GetTimestamp()));
++
++        public bool TryDequeue([MaybeNullWhen(false)] out IInput input)
++        {
++            bool dequeued = queue.TryDequeue(out var item);
++            input = item.input;
++
++            if (ButtonPressDequeued != null && input is IButtonInput { HasPress: true })
++                ButtonPressDequeued(item.time);
++
++            return dequeued;
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/ButtonInput.cs b/osu-framework/osu.Framework/Input/StateChanges/ButtonInput.cs
+index 88e18c2c9..f3aab9ebf 100644
+--- a/osu-framework/osu.Framework/Input/StateChanges/ButtonInput.cs
++++ b/osu-framework/osu.Framework/Input/StateChanges/ButtonInput.cs
+@@ -12,11 +12,25 @@ namespace osu.Framework.Input.StateChanges
+     /// An abstract base class of an <see cref="IInput"/> which denotes a list of button state changes (pressed or released).
+     /// </summary>
+     /// <typeparam name="TButton">The type of button.</typeparam>
+-    public abstract class ButtonInput<TButton> : IInput
++    public abstract class ButtonInput<TButton> : IInput, IButtonInput
+         where TButton : struct
+     {
+         public ImmutableArray<ButtonInputEntry<TButton>> Entries;
+ 
++        bool IButtonInput.HasPress
++        {
++            get
++            {
++                foreach (var entry in Entries)
++                {
++                    if (entry.IsPressed)
++                        return true;
++                }
++
++                return false;
++            }
++        }
++
+         protected ButtonInput(IEnumerable<ButtonInputEntry<TButton>> entries)
+         {
+             Entries = entries.ToImmutableArray();
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/IButtonInput.cs b/osu-framework/osu.Framework/Input/StateChanges/IButtonInput.cs
+new file mode 100644
+index 000000000..9fb51d361
+--- /dev/null
++++ b/osu-framework/osu.Framework/Input/StateChanges/IButtonInput.cs
+@@ -0,0 +1,16 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++namespace osu.Framework.Input.StateChanges
++{
++    /// <summary>
++    /// Marks an <see cref="IInput"/> which presses or releases buttons, such as keys or mouse buttons.
++    /// </summary>
++    internal interface IButtonInput
++    {
++        /// <summary>
++        /// Whether this presses at least one button.
++        /// </summary>
++        bool HasPress { get; }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index 967eef90f..d2eb1063e 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -39,6 +39,8 @@
+ using osu.Framework.IO.Stores;
+ using osu.Framework.Localisation;
+ using osu.Framework.Logging;
++using osu.Framework.Platform.Linux.Wayland;
++using osu.Framework.Platform.SDL3;
+ using osu.Framework.Statistics;
+ using osu.Framework.Threading;
+ using osu.Framework.Timing;
+@@ -467,6 +469,10 @@ protected virtual void UpdateFrame()
+ 
+             frameCount++;
+ 
++            var timing = frameTiming;
++            long frameStarted = timing != null ? WaylandFrameTiming.Now() : 0;
++            frameLog?.UpdateFrameStarted(frameStarted);
++
+             if (Window == null)
+             {
+                 var windowedSize = Config.Get<Size>(FrameworkSetting.WindowedSize);
+@@ -484,7 +490,59 @@ protected virtual void UpdateFrame()
+             Root.UpdateSubTreeMasking();
+ 
+             using (var buffer = drawRoots.GetForWrite())
++            {
+                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
++                timing?.UpdateFrameFinished(buffer.Index, frameStarted);
++            }
++        }
++
++        private WaylandFrameLog frameLog;
++
++        /// <summary>
++        /// Writes the times of each frame to <see cref="frameLog"/>. Created on the draw thread, also used by the update thread.
++        /// </summary>
++        private volatile WaylandFrameTiming frameTiming;
++
++        private bool frameTimingCreated;
++
++        /// <summary>
++        /// Writes to the frame log what the game does from now on, such as "menu" or "playing", so that tools can tell these apart.
++        /// Does nothing without a frame log (OSU_FRAMEWORK_FRAME_LOG, only on Linux).
++        /// </summary>
++        public void LogGameState(string state)
++        {
++            if (frameLog != null)
++                frameLog.StateChanged(WaylandFrameTiming.Now(), state);
++        }
++
++        /// <summary>
++        /// Writes to the frame log which time of the game's clock the current update frame shows, so that tools can tell whether it moves evenly.
++        /// Call on the update thread. Does nothing without a frame log.
++        /// </summary>
++        /// <param name="milliseconds">The time, such as the position in the song.</param>
++        public void LogGameTime(double milliseconds) => frameLog?.GameTimeChanged(milliseconds);
++
++        /// <summary>
++        /// Takes the reports about earlier frames, and returns the timing for this frame, or <c>null</c> when it is not logged.
++        /// </summary>
++        private WaylandFrameTiming getFrameTiming()
++        {
++            if (frameLog == null)
++                return null;
++
++            if (IsActive.Value && !frameTimingCreated)
++            {
++                frameTimingCreated = true;
++
++                if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
++                    frameTiming = WaylandFrameTiming.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, frameLog);
++
++                if (frameTiming == null)
++                    Logger.Log("The frame log needs Wayland, OpenGL and the presentation-time protocol, so it has no frames.");
++            }
++
++            frameTiming?.TakeReports();
++            return IsActive.Value ? frameTiming : null;
+         }
+ 
+         private bool didRenderFrame;
+@@ -502,6 +560,8 @@ protected virtual void DrawFrame()
+             if (Window.WindowState == WindowState.Minimised)
+                 return;
+ 
++            var timing = getFrameTiming();
++
+             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
+             // the monitor's refresh cycle correctly.
+             bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
+@@ -511,6 +571,8 @@ protected virtual void DrawFrame()
+ 
+             using (drawMonitor.BeginCollecting(PerformanceCollectionType.Sleep))
+             {
++                timing?.DrawStarted();
++
+                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
+                 // Without this, the wait handle, internally used in the Veldrid-side implementation of `WaitUntilNextFrameReady()`,
+                 // will potentially be in a bad state and take the timeout value (1 second) to recover.
+@@ -525,6 +587,8 @@ protected virtual void DrawFrame()
+             if (buffer == null)
+                 return;
+ 
++            timing?.UpdateFrameTaken(buffer.Index);
++
+             Debug.Assert(buffer.Object != null);
+ 
+             try
+@@ -562,7 +626,10 @@ protected virtual void DrawFrame()
+                 Renderer.FinishFrame();
+ 
+                 using (drawMonitor.BeginCollecting(PerformanceCollectionType.SwapBuffer))
++                {
++                    timing?.BeforeSwap();
+                     Swap();
++                }
+ 
+                 Window.OnDraw();
+                 didRenderFrame = true;
+@@ -754,6 +821,16 @@ public void Run(Game game)
+                     return;
+                 }
+ 
++                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
++                {
++                    frameLog = log;
++                    AudioThread.SampleFirstPlayed = log.SamplePlayed;
++                    AudioThread.SampleStartLog = log;
++
++                    foreach (var handler in AvailableInputHandlers)
++                        handler.ButtonPressCollected = log.PressHandled;
++                }
++
+                 initialiseInputHandlers();
+ 
+                 // Prepare renderer (requires config).
+@@ -1447,6 +1524,12 @@ protected virtual void Dispose(bool disposing)
+ 
+             Window?.Dispose();
+ 
++            if (frameLog != null)
++            {
++                AudioThread.SampleStartLog = null;
++                frameLog.Dispose();
++            }
++
+             LoadingComponentsLogger.LogAndFlush();
+             Logger.FlushForShutdown();
+         }
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Native/ThreadTimes.cs b/osu-framework/osu.Framework/Platform/Linux/Native/ThreadTimes.cs
+new file mode 100644
+index 000000000..9ff3e68f5
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Native/ThreadTimes.cs
+@@ -0,0 +1,68 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Buffers.Text;
++using System.IO;
++using System.Runtime.InteropServices;
++using Microsoft.Win32.SafeHandles;
++
++namespace osu.Framework.Platform.Linux.Native
++{
++    /// <summary>
++    /// What a thread did with its time, in nanoseconds: since it started, or between two readings.
++    /// The rest of the time it slept, for example to wait for a lock or for a driver.
++    /// </summary>
++    /// <param name="Cpu">How long it ran on a CPU. Interrupts can be part of it.</param>
++    /// <param name="Waited">How long it was ready to run, but waited for a CPU.</param>
++    /// <param name="Collected">How long garbage collections paused all threads.</param>
++    internal readonly unsafe record struct ThreadTimes(long Cpu, long Waited, long Collected)
++    {
++        private const int clock_thread_cputime_id = 3;
++
++        /// <summary>
++        /// The run time and the wait time of the thread which opened it. The run time there can be a scheduler tick old.
++        /// </summary>
++        [ThreadStatic]
++        private static SafeFileHandle? schedstat;
++
++        [ThreadStatic]
++        private static bool unavailable;
++
++        [DllImport("libc")]
++        private static extern int clock_gettime(int clock, UnixNativeSleep.TimeSpec* time);
++
++        /// <summary>
++        /// Reads the times of the calling thread, or returns <c>null</c> when the kernel does not tell them.
++        /// Does not allocate after the first call on each thread.
++        /// </summary>
++        public static ThreadTimes? Read()
++        {
++            if (unavailable)
++                return null;
++
++            try
++            {
++                schedstat ??= File.OpenHandle("/proc/thread-self/schedstat", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
++
++                Span<byte> text = stackalloc byte[96];
++                text = text[..RandomAccess.Read(schedstat, text, 0)];
++                text = text[(text.IndexOf((byte)' ') + 1)..];
++
++                UnixNativeSleep.TimeSpec cpu;
++
++                if (Utf8Parser.TryParse(text, out long waited, out _) && clock_gettime(clock_thread_cputime_id, &cpu) == 0)
++                    return new ThreadTimes(cpu.Seconds * 1_000_000_000L + cpu.NanoSeconds, waited, GC.GetTotalPauseDuration().Ticks * TimeSpan.NanosecondsPerTick);
++            }
++            catch (Exception)
++            {
++            }
++
++            unavailable = true;
++            return null;
++        }
++
++        public static ThreadTimes operator -(ThreadTimes end, ThreadTimes start) =>
++            new ThreadTimes(end.Cpu - start.Cpu, end.Waited - start.Waited, end.Collected - start.Collected);
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/EglFrameReadyWatcher.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/EglFrameReadyWatcher.cs
+new file mode 100644
+index 000000000..b97fad65f
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/EglFrameReadyWatcher.cs
+@@ -0,0 +1,149 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Concurrent;
++using System.Threading;
++using osu.Framework.Logging;
++using static SDL.SDL3;
++
++namespace osu.Framework.Platform.Linux.Wayland
++{
++    /// <summary>
++    /// Finds out when the GPU finished each frame, without making the draw thread wait.
++    /// </summary>
++    /// <remarks>
++    /// A fence is placed in the GL command stream after each frame, and a separate thread waits for it.
++    /// The compositor can take a frame once the GPU finished it, so this is when the frame was ready.
++    /// </remarks>
++    internal sealed unsafe class EglFrameReadyWatcher : IDisposable
++    {
++        private const uint egl_sync_fence = 0x30F9;
++        private const int egl_timeout_expired = 0x30F5;
++        private const int egl_condition_satisfied = 0x30F6;
++
++        /// <summary>
++        /// How long one wait lasts before the thread checks whether it should stop (1 s).
++        /// </summary>
++        private const ulong wait_timeout = 1_000_000_000;
++
++        // eglCreateSync(KHR), eglClientWaitSync(KHR) and eglDestroySync(KHR). With no attributes, the core and KHR versions take the same arguments.
++        private readonly delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr> createSync;
++        private readonly delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, ulong, int> clientWaitSync;
++        private readonly delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint> destroySync;
++
++        private readonly IntPtr display;
++        private readonly Func<long> clock;
++        private readonly BlockingCollection<(ulong Frame, IntPtr Sync)> pending = new BlockingCollection<(ulong, IntPtr)>();
++        private readonly ConcurrentQueue<(ulong Frame, long Ready)> finished = new ConcurrentQueue<(ulong, long)>();
++        private readonly Thread thread;
++        private volatile bool disposed;
++
++        private EglFrameReadyWatcher(IntPtr display, Func<long> clock, IntPtr create, IntPtr wait, IntPtr destroy)
++        {
++            this.display = display;
++            this.clock = clock;
++            createSync = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr>)create;
++            clientWaitSync = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int, ulong, int>)wait;
++            destroySync = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint>)destroy;
++
++            thread = new Thread(run)
++            {
++                Name = "FrameReadyWatcher",
++                IsBackground = true,
++            };
++            thread.Start();
++        }
++
++        /// <summary>
++        /// Creates a watcher for the current EGL display. Call on the draw thread, with the GL context current.
++        /// Returns <c>null</c> when EGL fences are not available.
++        /// </summary>
++        public static EglFrameReadyWatcher? Create(Func<long> clock)
++        {
++            try
++            {
++                IntPtr display = SDL_EGL_GetCurrentDisplay();
++                if (display == IntPtr.Zero)
++                    return null;
++
++                IntPtr proc(string name) => SDL_EGL_GetProcAddress(name);
++
++                IntPtr create = proc("eglCreateSync"), wait = proc("eglClientWaitSync"), destroy = proc("eglDestroySync");
++
++                if (create == IntPtr.Zero || wait == IntPtr.Zero || destroy == IntPtr.Zero)
++                {
++                    create = proc("eglCreateSyncKHR");
++                    wait = proc("eglClientWaitSyncKHR");
++                    destroy = proc("eglDestroySyncKHR");
++                }
++
++                if (create == IntPtr.Zero || wait == IntPtr.Zero || destroy == IntPtr.Zero)
++                    return null;
++
++                // Check that fences can be made on this display.
++                IntPtr test = ((delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr>)create)(display, egl_sync_fence, IntPtr.Zero);
++                if (test == IntPtr.Zero)
++                    return null;
++
++                ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint>)destroy)(display, test);
++
++                return new EglFrameReadyWatcher(display, clock, create, wait, destroy);
++            }
++            catch (Exception e)
++            {
++                Logger.Error(e, "Could not set up EGL fences.");
++                return null;
++            }
++        }
++
++        /// <summary>
++        /// Watches the GPU work queued so far. Call on the draw thread right before the buffer swap, which flushes the fence to the GPU.
++        /// </summary>
++        public void Watch(ulong frame)
++        {
++            IntPtr sync = createSync(display, egl_sync_fence, IntPtr.Zero);
++
++            if (sync != IntPtr.Zero)
++                pending.Add((frame, sync));
++        }
++
++        /// <summary>
++        /// Returns a frame which the GPU finished since the last call, with the time it finished.
++        /// </summary>
++        public bool TryGetFinished(out ulong frame, out long ready)
++        {
++            bool found = finished.TryDequeue(out var entry);
++            (frame, ready) = entry;
++            return found;
++        }
++
++        private void run()
++        {
++            foreach (var (frame, sync) in pending.GetConsumingEnumerable())
++            {
++                int result;
++
++                do
++                    result = clientWaitSync(display, sync, 0, wait_timeout);
++                while (result == egl_timeout_expired && !disposed);
++
++                long ready = clock();
++                destroySync(display, sync);
++
++                if (result == egl_condition_satisfied)
++                    finished.Enqueue((frame, ready));
++            }
++        }
++
++        public void Dispose()
++        {
++            if (disposed)
++                return;
++
++            disposed = true;
++            pending.CompleteAdding();
++            thread.Join(TimeSpan.FromSeconds(2));
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+new file mode 100644
+index 000000000..5ada5e8a6
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+@@ -0,0 +1,697 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Buffers;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Text.Json;
++using System.Threading;
++using osu.Framework.Audio.Sample;
++using osu.Framework.Development;
++using osu.Framework.Logging;
++using osu.Framework.Platform.Linux.Native;
++using osu.Framework.Timing;
++
++namespace osu.Framework.Platform.Linux.Wayland
++{
++    /// <summary>
++    /// Writes when each step of each shown frame happened to a file, for tools which follow frames from the input to the screen.
++    /// Set OSU_FRAMEWORK_FRAME_LOG to the path of the file to turn it on.
++    /// </summary>
++    /// <remarks>
++    /// The file has one JSON object per line. All times are CLOCK_MONOTONIC in nanoseconds, or null when they are not known.
++    ///
++    /// The first line has the format <c>version</c>, the <c>pid</c>, the <c>unit</c> of the times, and the same moment
++    /// as <c>monotonic</c> and as <c>unix</c> time.
++    ///
++    /// From the first frame with focus on, a line follows about every second while the game draws, with
++    /// <list type="bullet">
++    /// <item><c>time</c>: when the line was closed.</item>
++    /// <item><c>made</c>, <c>discarded</c>: how many frames were swapped, and how many the compositor reported as never shown, since the line before.</item>
++    /// <item><c>dropped</c>: how many shown frames and presses are missing in the log, as they did not fit in its buffers.</item>
++    /// <item><c>refresh</c>: the refresh interval of the output which showed the newest frame, or 0 when the compositor reports none, such as with VRR.
++    /// null when no frame was shown.</item>
++    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
++    /// <c>draw</c>: the draw thread started.
++    /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
++    /// <c>shown</c>: the presentation time exactly as the compositor sent it.
++    /// <c>paced</c>: always false, for tools which also read logs of builds with frame pacing.
++    /// <c>update_cpu</c>, <c>update_wait</c>, <c>update_gc</c>: how long the update thread ran on a CPU between <c>update</c> and <c>update_end</c>,
++    /// how long it was ready but waited for a CPU, and how long garbage collections paused it. It slept for the rest.
++    /// <c>draw_cpu</c>, <c>draw_wait</c>, <c>draw_gc</c>: the same for the draw thread, between <c>draw</c> and <c>swap</c>.
++    /// All are durations. <c>start_wait</c>: always null, like <c>paced</c>.
++    /// <c>game_time</c>: the time of the game's own clock which the frame shows, as reported with <see cref="GameHost.LogGameTime"/>, such as the position in the song. It can be negative.
++    /// null when the game reported none for the update frame.</item>
++    /// <item><c>late</c>: always empty, like <c>paced</c>.</item>
++    /// <item><c>presses</c>: the button presses. <c>arrived</c>: the input handler received it. <c>update</c>: the update frame which handled it started.
++    /// The first shown frame whose <c>update</c> is not earlier shows its effect, and can be in a later line.</item>
++    /// <item><c>states</c>: what the game did, as it reported with <see cref="GameHost.LogGameState"/>, and <c>since</c> when.
++    /// The first one can be from before the line. Empty when the game reports nothing.</item>
++    /// <item><c>sounds</c>: the samples which were played for the first time since they were loaded, except muted and long ones.
++    /// <c>silence</c>: how long the sample is silent at its start. <c>start</c>: how long until it is loud. Both are durations.</item>
++    /// <item><c>played</c>: each time a sample was played. <c>update</c>: the update frame which played it started,
++    /// the same time as in <c>presses</c> when that frame also handled a press. <c>called</c>: the game played it,
++    /// which for a hit sound is when it judged the hit. <c>started</c>: the audio thread started it,
++    /// so that the next write to the sound card has it.</item>
++    /// <item><c>allocated</c>: how many bytes all threads allocated since the start of the process.</item>
++    /// <item><c>collections</c>: the garbage collections which finished since the line before. When there were several of one kind (gen0 and gen1, blocking gen2,
++    /// background gen2), only the last one of it. <c>index</c>: its number since the start of the process. <c>pause</c>: how long it paused all threads.
++    /// <c>before</c>, <c>after</c>: the bytes in gen0, gen1, gen2, the large and the pinned object heap.</item>
++    /// </list>
++    ///
++    /// The draw and update threads only fill preallocated buffers. Another thread formats and writes them.
++    /// </remarks>
++    internal sealed class WaylandFrameLog : ISampleStartLog, IDisposable
++    {
++        private const int format_version = 1;
++
++        private const long line_interval = 1_000_000_000;
++
++        /// <summary>
++        /// Enough for a few seconds of shown frames, in case writing a line takes that long.
++        /// </summary>
++        internal const int MAX_FRAMES_PER_LINE = 2048;
++
++        private const int max_frames_in_flight = 256;
++        private const int max_presses = 256;
++        private const int max_states = 64;
++        private const int max_sounds = 256;
++        private const int max_sample_starts = 1024;
++
++        private readonly string path;
++        private readonly Thread thread;
++        private readonly AutoResetEvent lineReady = new AutoResetEvent(false);
++        private volatile bool disposed;
++
++        // Used by the draw thread.
++        private readonly Frame[] inFlight = new Frame[max_frames_in_flight];
++        private readonly Line[] lines = { new Line(), new Line() };
++        private int currentLine;
++        private long lineStarted = -1;
++        private Frame drawing;
++        private ulong? lastGpuFrame;
++
++        /// <summary>
++        /// The line which the writing thread works on. It sets this to null when it is done, and never does once writing failed.
++        /// </summary>
++        private volatile Line? closedLine;
++
++        // Presses go from the update thread to the draw thread. Each index is only written by one of them.
++        private readonly Press[] presses = new Press[max_presses];
++        private int pressesAdded;
++        private int pressesTaken;
++        private int pressesDropped;
++        private long updateFrameStart;
++        private ThreadTimes? updateThreadStart;
++        private long? gameTime;
++
++        /// <summary>
++        /// The states since the last line was closed, after the one which the game was in then. Also the lock for itself.
++        /// </summary>
++        private readonly List<GameState> states = new List<GameState>(max_states);
++
++        /// <summary>
++        /// The samples played since the last line was closed. Also the lock for itself.
++        /// </summary>
++        private readonly List<Sound> sounds = new List<Sound>();
++
++        /// <summary>
++        /// When samples started since the last line was closed. Also the lock for itself.
++        /// </summary>
++        private readonly List<SampleStart> sampleStarts = new List<SampleStart>(max_sample_starts);
++
++        private WaylandFrameLog(string path)
++        {
++            this.path = path;
++
++            thread = new Thread(run)
++            {
++                Name = "FrameLog",
++                IsBackground = true,
++            };
++            thread.Start();
++        }
++
++        /// <summary>
++        /// Starts the log, or returns <c>null</c> when it is not asked for.
++        /// </summary>
++        public static WaylandFrameLog? Create()
++        {
++            string? path = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_LOG");
++            return string.IsNullOrEmpty(path) ? null : new WaylandFrameLog(path);
++        }
++
++        #region Update thread
++
++        /// <param name="time">When the update frame started, or 0 when frames are not logged yet.</param>
++        public void UpdateFrameStarted(long time)
++        {
++            updateFrameStart = time;
++            updateThreadStart = time > 0 ? ThreadTimes.Read() : null;
++            gameTime = null;
++        }
++
++        /// <summary>
++        /// The time of the game's clock in the current update frame, if the game reported one.
++        /// </summary>
++        public long? GameTime => gameTime;
++
++        /// <param name="milliseconds">The time of the game's clock in the current update frame.</param>
++        public void GameTimeChanged(double milliseconds) => gameTime = double.IsFinite(milliseconds) ? (long)(milliseconds * 1_000_000) : null;
++
++        /// <summary>
++        /// What the update thread did since the current update frame started.
++        /// </summary>
++        public ThreadTimes? UpdateThreadTimes() => ThreadTimes.Read() - updateThreadStart;
++
++        /// <summary>
++        /// The current update frame handles a button press.
++        /// </summary>
++        /// <param name="arrived">The <see cref="Stopwatch"/> timestamp of the press, which is CLOCK_MONOTONIC in nanoseconds on Linux.</param>
++        public void PressHandled(long arrived)
++        {
++            if (updateFrameStart <= 0)
++                return;
++
++            int added = pressesAdded;
++
++            if (added - Volatile.Read(ref pressesTaken) >= max_presses)
++            {
++                Interlocked.Increment(ref pressesDropped);
++                return;
++            }
++
++            presses[added % max_presses] = new Press { Arrived = arrived, Update = updateFrameStart };
++            Volatile.Write(ref pressesAdded, added + 1);
++        }
++
++        /// <param name="since">When the game started to do this.</param>
++        /// <param name="state">What it does.</param>
++        public void StateChanged(long since, string state)
++        {
++            lock (states)
++            {
++                if (states.Count > 0 && states[^1].State == state)
++                    return;
++
++                // No line is closed before the first frame with focus.
++                if (states.Count == max_states)
++                    states.RemoveAt(0);
++
++                states.Add(new GameState { Since = since, State = state });
++            }
++        }
++
++        #endregion
++
++        /// <summary>
++        /// A sample was played for the first time. Can be called on any thread.
++        /// </summary>
++        public void SamplePlayed(string name, SampleOnset onset)
++        {
++            lock (sounds)
++            {
++                if (sounds.Count < max_sounds)
++                    sounds.Add(new Sound { Name = name, Onset = onset });
++            }
++        }
++
++        /// <inheritdoc/>
++        public long CurrentUpdateFrame => ThreadSafety.IsUpdateThread ? updateFrameStart : 0;
++
++        /// <inheritdoc/>
++        public void SampleStarted(long updateFrame, long played)
++        {
++            long now = WaylandFrameTiming.Now();
++
++            lock (sampleStarts)
++            {
++                // No line is closed before the first frame with focus.
++                if (sampleStarts.Count < max_sample_starts)
++                    sampleStarts.Add(new SampleStart { Update = updateFrame, Called = played, Started = now });
++            }
++        }
++
++        #region Draw thread
++
++        /// <param name="time">When the frame started.</param>
++        /// <param name="drawThread">The times of the draw thread now.</param>
++        public void DrawStarted(long time, ThreadTimes? drawThread = null) => drawing = new Frame { Draw = time, DrawThread = drawThread };
++
++        /// <summary>
++        /// The current frame draws the update frame which ran at this time (0 when unknown).
++        /// </summary>
++        /// <param name="started">When the update frame started.</param>
++        /// <param name="finished">When it finished.</param>
++        /// <param name="updateThread">What the update thread did in between.</param>
++        /// <param name="gameTime">The time of the game's clock in it.</param>
++        public void UpdateFrameTaken(long started, long finished, ThreadTimes? updateThread = null, long? gameTime = null)
++        {
++            drawing.GameTime = gameTime;
++            drawing.Update = started;
++            drawing.UpdateEnd = finished;
++            drawing.UpdateThread = updateThread;
++        }
++
++        /// <param name="frame">The number of the frame.</param>
++        /// <param name="time">When the swap is called.</param>
++        /// <param name="drawThread">The times of the draw thread now.</param>
++        public void SwapCalled(ulong frame, long time, ThreadTimes? drawThread = null)
++        {
++            drawing.Number = frame;
++            drawing.Swap = time;
++            drawing.DrawThread = drawThread - drawing.DrawThread;
++
++            inFlight[frame % max_frames_in_flight] = drawing;
++            lines[currentLine].Made++;
++        }
++
++        public void GpuFinished(ulong frame, long time)
++        {
++            lastGpuFrame = frame;
++
++            ref var pending = ref inFlight[frame % max_frames_in_flight];
++
++            if (pending.Swap > 0 && pending.Number == frame)
++            {
++                pending.Gpu = time;
++                return;
++            }
++
++            // Already shown: one of the newest frames of the line.
++            var line = lines[currentLine];
++
++            for (int i = line.FrameCount - 1; i >= 0 && line.Frames[i].Number >= frame; i--)
++            {
++                if (line.Frames[i].Number == frame)
++                    line.Frames[i].Gpu = time;
++            }
++        }
++
++        public void Presented(ulong frame, long presentationTime, long refresh, bool vsync)
++        {
++            ref var pending = ref inFlight[frame % max_frames_in_flight];
++            var line = lines[currentLine];
++
++            if (pending.Swap <= 0 || pending.Number != frame || line.FrameCount == MAX_FRAMES_PER_LINE)
++            {
++                line.Dropped++;
++                return;
++            }
++
++            line.Refresh = refresh;
++            pending.Shown = presentationTime;
++            line.Frames[line.FrameCount++] = pending;
++            pending = default;
++        }
++
++        public void Discarded(ulong frame)
++        {
++            var line = lines[currentLine];
++            line.Discarded++;
++
++            ref var pending = ref inFlight[frame % max_frames_in_flight];
++
++            if (pending.Swap <= 0 || pending.Number != frame)
++                return;
++
++            pending = default;
++        }
++
++        /// <summary>
++        /// Hands the frames shown so far to the writing thread, about once per second.
++        /// </summary>
++        public void CloseLineIfDue(long now)
++        {
++            if (lineStarted < 0)
++                lineStarted = now;
++
++            // When the line before is still being written, this one goes on.
++            if (now - lineStarted < line_interval || closedLine != null)
++                return;
++
++            lineStarted = now;
++
++            var line = lines[currentLine];
++            currentLine = 1 - currentLine;
++            var next = lines[currentLine];
++
++            int count = line.FrameCount;
++            while (count > 0 && waitsForGpu(line.Frames[count - 1], now))
++                count--;
++
++            for (int i = count; i < line.FrameCount; i++)
++                next.Frames[next.FrameCount++] = line.Frames[i];
++
++            line.FrameCount = count;
++            closeLine(line, now);
++
++            closedLine = line;
++            lineReady.Set();
++        }
++
++        /// <summary>
++        /// Whether the GPU time of a shown frame can still arrive. It is reported by another thread, so it can come after the presentation.
++        /// GPU times arrive in frame order, so a frame has none if a later frame has one.
++        /// </summary>
++        private bool waitsForGpu(in Frame frame, long now) => frame.Gpu <= 0 && frame.Number > lastGpuFrame && now - frame.Shown < line_interval;
++
++        private void closeLine(Line line, long now)
++        {
++            line.Time = now;
++            line.Dropped += Interlocked.Exchange(ref pressesDropped, 0);
++
++            int added = Volatile.Read(ref pressesAdded);
++            int taken = pressesTaken;
++
++            while (taken != added)
++                line.Presses[line.PressCount++] = presses[taken++ % max_presses];
++
++            Volatile.Write(ref pressesTaken, taken);
++
++            lock (states)
++            {
++                line.States.AddRange(states);
++
++                if (states.Count > 1)
++                    states.RemoveRange(0, states.Count - 1);
++            }
++
++            lock (sounds)
++            {
++                line.Sounds.AddRange(sounds);
++                sounds.Clear();
++            }
++
++            lock (sampleStarts)
++            {
++                line.SampleStarts.AddRange(sampleStarts);
++                sampleStarts.Clear();
++            }
++        }
++
++        #endregion
++
++        #region Writing thread
++
++        private static readonly GCKind[] collection_kinds = { GCKind.Ephemeral, GCKind.FullBlocking, GCKind.Background };
++
++        private long lastCollection = GC.GetGCMemoryInfo(GCKind.Any).Index;
++
++        private void run()
++        {
++            try
++            {
++                // Without a buffer, so that each line is written at once.
++                using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 0);
++                var buffer = new ArrayBufferWriter<byte>(1 << 16);
++                using var json = new Utf8JsonWriter(buffer);
++
++                void endLine()
++                {
++                    json.Flush();
++                    json.Reset();
++                    buffer.Write("\n"u8);
++                    file.Write(buffer.WrittenSpan);
++                    buffer.ResetWrittenCount();
++                }
++
++                writeHeader(json);
++                endLine();
++
++                while (true)
++                {
++                    lineReady.WaitOne();
++                    bool last = disposed;
++
++                    if (closedLine is Line line)
++                    {
++                        writeLine(json, line);
++                        endLine();
++                        line.Clear();
++                        closedLine = null;
++                    }
++
++                    if (!last)
++                        continue;
++
++                    // The other threads have stopped, so the unfinished line can be used here.
++                    if (lineStarted >= 0)
++                    {
++                        closeLine(lines[currentLine], WaylandFrameTiming.Now());
++                        writeLine(json, lines[currentLine]);
++                        endLine();
++                    }
++
++                    return;
++                }
++            }
++            catch (Exception e)
++            {
++                Logger.Log($"Stopped writing the frame log to {path}: {e.Message}");
++            }
++        }
++
++        private static void writeHeader(Utf8JsonWriter json)
++        {
++            long monotonic = WaylandFrameTiming.Now();
++            long unix = (DateTime.UtcNow - DateTime.UnixEpoch).Ticks * TimeSpan.NanosecondsPerTick;
++
++            json.WriteStartObject();
++            json.WriteNumber("version", format_version);
++            json.WriteNumber("pid", Environment.ProcessId);
++            json.WriteString("unit", "ns");
++            json.WriteNumber("monotonic", monotonic);
++            json.WriteNumber("unix", unix);
++            json.WriteEndObject();
++        }
++
++        private void writeLine(Utf8JsonWriter json, Line line)
++        {
++            json.WriteStartObject();
++            json.WriteNumber("time", line.Time);
++            json.WriteNumber("made", line.Made);
++            json.WriteNumber("discarded", line.Discarded);
++            json.WriteNumber("dropped", line.Dropped);
++            writeDuration(json, "refresh", line.Refresh);
++
++            json.WriteStartArray("frames");
++
++            foreach (ref readonly var frame in line.Frames.AsSpan(0, line.FrameCount))
++            {
++                json.WriteStartObject();
++                writeSteps(json, frame);
++                writeTime(json, "shown", frame.Shown);
++
++                json.WriteBoolean("paced", false);
++
++                json.WriteEndObject();
++            }
++
++            json.WriteEndArray();
++            json.WriteStartArray("late");
++            json.WriteEndArray();
++            json.WriteStartArray("presses");
++
++            foreach (ref readonly var press in line.Presses.AsSpan(0, line.PressCount))
++            {
++                json.WriteStartObject();
++                writeTime(json, "arrived", press.Arrived);
++                writeTime(json, "update", press.Update);
++                json.WriteEndObject();
++            }
++
++            json.WriteEndArray();
++            json.WriteStartArray("states");
++
++            foreach (var state in line.States)
++            {
++                json.WriteStartObject();
++                writeTime(json, "since", state.Since);
++                json.WriteString("state", state.State);
++                json.WriteEndObject();
++            }
++
++            json.WriteEndArray();
++            json.WriteStartArray("sounds");
++
++            foreach (var sound in line.Sounds)
++            {
++                json.WriteStartObject();
++                json.WriteString("name", sound.Name);
++                json.WriteNumber("silence", (long)(sound.Onset.Silence * 1_000_000));
++                json.WriteNumber("start", (long)(sound.Onset.Start * 1_000_000));
++                json.WriteEndObject();
++            }
++
++            json.WriteEndArray();
++            json.WriteStartArray("played");
++
++            foreach (var sample in line.SampleStarts)
++            {
++                json.WriteStartObject();
++                writeTime(json, "update", sample.Update);
++                writeTime(json, "called", sample.Called);
++                writeTime(json, "started", sample.Started);
++                json.WriteEndObject();
++            }
++
++            json.WriteEndArray();
++            writeCollections(json);
++            json.WriteEndObject();
++        }
++
++        private void writeCollections(Utf8JsonWriter json)
++        {
++            json.WriteNumber("allocated", GC.GetTotalAllocatedBytes());
++            json.WriteStartArray("collections");
++
++            long newest = lastCollection;
++
++            foreach (var kind in collection_kinds)
++            {
++                var info = GC.GetGCMemoryInfo(kind);
++
++                if (info.Index <= lastCollection)
++                    continue;
++
++                newest = Math.Max(newest, info.Index);
++
++                long pause = 0;
++                foreach (var duration in info.PauseDurations)
++                    pause += duration.Ticks * TimeSpan.NanosecondsPerTick;
++
++                json.WriteStartObject();
++                json.WriteNumber("index", info.Index);
++                json.WriteNumber("generation", info.Generation);
++                json.WriteBoolean("background", info.Concurrent);
++                json.WriteBoolean("compacted", info.Compacted);
++                json.WriteNumber("pause", pause);
++                json.WriteNumber("promoted", info.PromotedBytes);
++
++                json.WriteStartArray("before");
++                foreach (var generation in info.GenerationInfo)
++                    json.WriteNumberValue(generation.SizeBeforeBytes);
++                json.WriteEndArray();
++
++                json.WriteStartArray("after");
++                foreach (var generation in info.GenerationInfo)
++                    json.WriteNumberValue(generation.SizeAfterBytes);
++                json.WriteEndArray();
++
++                json.WriteEndObject();
++            }
++
++            lastCollection = newest;
++            json.WriteEndArray();
++        }
++
++        private static void writeSteps(Utf8JsonWriter json, in Frame frame)
++        {
++            writeTime(json, "update", frame.Update);
++            writeTime(json, "update_end", frame.UpdateEnd);
++            writeTime(json, "draw", frame.Draw);
++            writeTime(json, "swap", frame.Swap);
++            writeTime(json, "gpu", frame.Gpu);
++            writeDuration(json, "update_cpu", frame.UpdateThread?.Cpu);
++            writeDuration(json, "update_wait", frame.UpdateThread?.Waited);
++            writeDuration(json, "update_gc", frame.UpdateThread?.Collected);
++            writeDuration(json, "draw_cpu", frame.DrawThread?.Cpu);
++            writeDuration(json, "draw_wait", frame.DrawThread?.Waited);
++            writeDuration(json, "draw_gc", frame.DrawThread?.Collected);
++            writeDuration(json, "start_wait", null);
++            writeDuration(json, "game_time", frame.GameTime);
++        }
++
++        private static void writeDuration(Utf8JsonWriter json, string name, long? duration)
++        {
++            if (duration is long known)
++                json.WriteNumber(name, known);
++            else
++                json.WriteNull(name);
++        }
++
++        private static void writeTime(Utf8JsonWriter json, string name, long time)
++        {
++            if (time > 0)
++                json.WriteNumber(name, time);
++            else
++                json.WriteNull(name);
++        }
++
++        #endregion
++
++        /// <summary>
++        /// Writes what is left. Call when the draw and update threads have stopped.
++        /// </summary>
++        public void Dispose()
++        {
++            if (disposed)
++                return;
++
++            disposed = true;
++            lineReady.Set();
++
++            // Do not hold up the exit for a disk which does not respond.
++            if (thread.Join(TimeSpan.FromSeconds(2)))
++                lineReady.Dispose();
++        }
++
++        /// <summary>
++        /// The times of one frame, 0 when unknown.
++        /// </summary>
++        private struct Frame
++        {
++            public ulong Number;
++            public long Update, UpdateEnd, Draw, Swap, Gpu, Shown;
++            public ThreadTimes? UpdateThread, DrawThread;
++            public long? GameTime;
++        }
++
++        private struct Press
++        {
++            public long Arrived, Update;
++        }
++
++        private struct GameState
++        {
++            public long Since;
++            public string State;
++        }
++
++        private struct Sound
++        {
++            public string Name;
++            public SampleOnset Onset;
++        }
++
++        private struct SampleStart
++        {
++            public long Update, Called, Started;
++        }
++
++        private sealed class Line
++        {
++            public readonly Frame[] Frames = new Frame[MAX_FRAMES_PER_LINE];
++            public readonly Press[] Presses = new Press[max_presses];
++            public readonly List<GameState> States = new List<GameState>(max_states);
++            public readonly List<Sound> Sounds = new List<Sound>();
++            public readonly List<SampleStart> SampleStarts = new List<SampleStart>(max_sample_starts);
++
++            public long Time;
++            public long? Refresh;
++            public int Made, Discarded, Dropped, FrameCount, PressCount;
++
++            public void Clear()
++            {
++                Made = Discarded = Dropped = FrameCount = PressCount = 0;
++                Refresh = null;
++                States.Clear();
++                Sounds.Clear();
++                SampleStarts.Clear();
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
+new file mode 100644
+index 000000000..ad3e006ef
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
+@@ -0,0 +1,131 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Runtime.InteropServices;
++using osu.Framework.Allocation;
++using osu.Framework.Graphics;
++using osu.Framework.Platform.Linux.Native;
++
++namespace osu.Framework.Platform.Linux.Wayland
++{
++    /// <summary>
++    /// Follows each frame from its update frame to the screen, and hands the times to a <see cref="WaylandFrameLog"/>.
++    /// Only watches: it never sleeps, and never changes when a frame starts.
++    /// </summary>
++    internal sealed unsafe class WaylandFrameTiming : IDisposable
++    {
++        private const int clock_monotonic = 1;
++
++        [DllImport("libc")]
++        private static extern int clock_gettime(int clockId, UnixNativeSleep.TimeSpec* time);
++
++        private readonly WaylandPresentationFeedback feedback;
++        private readonly EglFrameReadyWatcher? readyWatcher;
++        private readonly WaylandFrameLog frameLog;
++
++        /// <summary>
++        /// What is known about the update frame in each buffer of the triple buffer.
++        /// </summary>
++        private readonly UpdateFrame[] updateFrames = new UpdateFrame[TripleBuffer<DrawNode>.BUFFER_COUNT];
++
++        private ulong frame;
++
++        private WaylandFrameTiming(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, WaylandFrameLog frameLog)
++        {
++            this.feedback = feedback;
++            this.readyWatcher = readyWatcher;
++            this.frameLog = frameLog;
++
++            feedback.Presented += frameLog.Presented;
++            feedback.Discarded += frameLog.Discarded;
++        }
++
++        /// <summary>
++        /// Call on the draw thread, with the GL context current.
++        /// Returns <c>null</c> when the compositor does not tell when frames are shown.
++        /// </summary>
++        /// <param name="display">The Wayland display.</param>
++        /// <param name="surface">The Wayland surface of the window.</param>
++        /// <param name="frameLog">Receives the steps of each frame.</param>
++        public static WaylandFrameTiming? Create(IntPtr display, IntPtr surface, WaylandFrameLog frameLog)
++        {
++            var feedback = WaylandPresentationFeedback.Create(display, surface);
++            return feedback == null ? null : new WaylandFrameTiming(feedback, EglFrameReadyWatcher.Create(Now), frameLog);
++        }
++
++        /// <summary>
++        /// Call on the draw thread for each frame, also when it is not logged, such as while the window is not focused.
++        /// Takes what the GPU and the compositor reported about earlier frames.
++        /// </summary>
++        public void TakeReports()
++        {
++            if (readyWatcher != null)
++            {
++                while (readyWatcher.TryGetFinished(out ulong finished, out long ready))
++                    frameLog.GpuFinished(finished, ready);
++            }
++
++            feedback.DispatchPending();
++            frameLog.CloseLineIfDue(Now());
++        }
++
++        /// <summary>
++        /// Call on the draw thread when a frame starts.
++        /// </summary>
++        public void DrawStarted() => frameLog.DrawStarted(Now(), ThreadTimes.Read());
++
++        /// <summary>
++        /// Call on the update thread when an update frame is finished, before the draw thread can take it.
++        /// </summary>
++        /// <param name="buffer">The index of its buffer in the triple buffer.</param>
++        /// <param name="started">When the update frame started.</param>
++        public void UpdateFrameFinished(int buffer, long started)
++            => updateFrames[buffer] = new UpdateFrame(started, Now(), frameLog.UpdateThreadTimes(), frameLog.GameTime);
++
++        /// <summary>
++        /// Call on the draw thread when it took the update frame to draw.
++        /// </summary>
++        public void UpdateFrameTaken(int buffer)
++        {
++            var update = updateFrames[buffer];
++            frameLog.UpdateFrameTaken(update.Started, update.Finished, update.Thread, update.GameTime);
++        }
++
++        /// <summary>
++        /// Call right before the buffer swap.
++        /// </summary>
++        public void BeforeSwap()
++        {
++            frame++;
++            feedback.RequestFeedback(frame);
++            readyWatcher?.Watch(frame);
++            frameLog.SwapCalled(frame, Now(), ThreadTimes.Read());
++        }
++
++        /// <summary>
++        /// The CLOCK_MONOTONIC time in nanoseconds, which the compositor uses too.
++        /// </summary>
++        public static long Now()
++        {
++            UnixNativeSleep.TimeSpec time;
++            clock_gettime(clock_monotonic, &time);
++            return time.Seconds * 1_000_000_000L + time.NanoSeconds;
++        }
++
++        public void Dispose()
++        {
++            feedback.Presented -= frameLog.Presented;
++            feedback.Discarded -= frameLog.Discarded;
++
++            feedback.Dispose();
++            readyWatcher?.Dispose();
++        }
++
++        /// <param name="Started">When it started, or 0 when it is unknown.</param>
++        /// <param name="Finished">When it finished.</param>
++        /// <param name="Thread">What the update thread did in between.</param>
++        /// <param name="GameTime">The time of the game's clock in it.</param>
++        private readonly record struct UpdateFrame(long Started, long Finished, ThreadTimes? Thread, long? GameTime);
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandPresentationFeedback.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandPresentationFeedback.cs
+new file mode 100644
+index 000000000..2d7185e1d
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandPresentationFeedback.cs
+@@ -0,0 +1,447 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Collections.Generic;
++using System.Runtime.CompilerServices;
++using System.Runtime.InteropServices;
++using osu.Framework.Logging;
++
++namespace osu.Framework.Platform.Linux.Wayland
++{
++    /// <summary>
++    /// Asks the Wayland compositor when each frame of a surface reached the screen (the presentation-time protocol).
++    /// </summary>
++    /// <remarks>
++    /// The requests and events use a private event queue on the connection which SDL opened,
++    /// so they never mix with SDL's own handling. All methods must be called from one thread.
++    /// </remarks>
++    internal sealed unsafe class WaylandPresentationFeedback : IDisposable
++    {
++        /// <summary>
++        /// A frame reached the screen at <paramref name="presentationTime"/> (CLOCK_MONOTONIC, nanoseconds),
++        /// on an output which refreshes every <paramref name="refreshInterval"/> nanoseconds (0 if unknown or variable).
++        /// </summary>
++        public delegate void PresentedHandler(ulong frame, long presentationTime, long refreshInterval, bool vsync);
++
++        public event PresentedHandler? Presented;
++
++        /// <summary>
++        /// A frame never reached the screen, for example because the next one replaced it.
++        /// </summary>
++        public event Action<ulong>? Discarded;
++
++        private const int clock_monotonic = 1;
++        private const uint presentation_kind_vsync = 0x1;
++        private const uint marshal_flag_destroy = 1;
++
++        private readonly IntPtr display;
++        private readonly IntPtr surface;
++
++        private IntPtr queue;
++        private IntPtr displayWrapper;
++        private IntPtr registry;
++        private IntPtr presentation;
++        private uint presentationName;
++        private uint presentationVersion;
++        private int clockId = -1;
++
++        private readonly HashSet<IntPtr> pendingFeedback = new HashSet<IntPtr>();
++        private GCHandle selfHandle;
++        private bool disposed;
++
++        private WaylandPresentationFeedback(IntPtr display, IntPtr surface)
++        {
++            this.display = display;
++            this.surface = surface;
++        }
++
++        /// <summary>
++        /// Binds the presentation-time protocol on the given connection, or returns <c>null</c> when it is not available.
++        /// </summary>
++        /// <param name="display">The <c>wl_display</c> of SDL's connection.</param>
++        /// <param name="surface">The <c>wl_surface</c> of the window.</param>
++        public static WaylandPresentationFeedback? Create(IntPtr display, IntPtr surface)
++        {
++            if (display == IntPtr.Zero || surface == IntPtr.Zero || !Native.Load())
++                return null;
++
++            var feedback = new WaylandPresentationFeedback(display, surface);
++
++            try
++            {
++                if (feedback.bind())
++                    return feedback;
++            }
++            catch (Exception e)
++            {
++                Logger.Error(e, "Could not bind the Wayland presentation-time protocol.");
++            }
++
++            feedback.Dispose();
++            return null;
++        }
++
++        private bool bind()
++        {
++            selfHandle = GCHandle.Alloc(this);
++
++            queue = Native.CreateQueue(display);
++            if (queue == IntPtr.Zero)
++                return false;
++
++            displayWrapper = Native.CreateWrapper(display);
++            if (displayWrapper == IntPtr.Zero)
++                return false;
++
++            Native.SetQueue(displayWrapper, queue);
++
++            // wl_display.get_registry
++            var args = stackalloc ulong[1];
++            args[0] = 0;
++            registry = Native.MarshalArrayFlags(displayWrapper, 1, Native.RegistryInterface, Native.GetVersion(displayWrapper), 0, args);
++            if (registry == IntPtr.Zero)
++                return false;
++
++            Native.AddDispatcher(registry, &dispatchRegistry, GCHandle.ToIntPtr(selfHandle), IntPtr.Zero);
++
++            // Receive the globals, then the clock_id event of wp_presentation.
++            if (Native.RoundtripQueue(display, queue) < 0)
++                return false;
++
++            if (presentation == IntPtr.Zero)
++                return false;
++
++            if (Native.RoundtripQueue(display, queue) < 0)
++                return false;
++
++            if (clockId != clock_monotonic)
++            {
++                Logger.Log($"Wayland presentation feedback uses clock {clockId}, not CLOCK_MONOTONIC.");
++                return false;
++            }
++
++            return true;
++        }
++
++        /// <summary>
++        /// Asks for feedback on the next commit of the surface. Call this right before the buffer swap.
++        /// </summary>
++        public void RequestFeedback(ulong frame)
++        {
++            if (presentation == IntPtr.Zero)
++                return;
++
++            // wp_presentation.feedback(surface, new_id)
++            var args = stackalloc ulong[2];
++            args[0] = (ulong)surface;
++            args[1] = 0;
++
++            IntPtr feedback = Native.MarshalArrayFlags(presentation, 1, Interfaces.Feedback, presentationVersion, 0, args);
++            if (feedback == IntPtr.Zero)
++                return;
++
++            Native.AddDispatcher(feedback, &dispatchFeedback, GCHandle.ToIntPtr(selfHandle), (nint)frame);
++            pendingFeedback.Add(feedback);
++        }
++
++        /// <summary>
++        /// Handles the events which SDL's event handling already read from the connection, without waiting for more.
++        /// </summary>
++        /// <remarks>
++        /// This never reads from the connection itself: libwayland makes a reader wait until every thread which prepared a read
++        /// (SDL's, waiting for window events) reads too, which could stall the calling thread.
++        /// SDL reads the connection continuously for window events, and puts these events in this queue.
++        /// </remarks>
++        public void DispatchPending()
++        {
++            if (queue != IntPtr.Zero)
++                Native.DispatchQueuePending(display, queue);
++        }
++
++        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
++        private static int dispatchRegistry(IntPtr implementation, IntPtr target, uint opcode, IntPtr message, ulong* args)
++        {
++            if (GCHandle.FromIntPtr(implementation).Target is not WaylandPresentationFeedback self)
++                return 0;
++
++            try
++            {
++                switch (opcode)
++                {
++                    // global(name, interface, version)
++                    case 0:
++                        string? name = Marshal.PtrToStringUTF8((IntPtr)args[1]);
++
++                        if (name == "wp_presentation" && self.presentation == IntPtr.Zero)
++                            self.bindPresentation((uint)args[0], Math.Min((uint)args[2], 2u));
++                        break;
++
++                    // global_remove(name)
++                    case 1:
++                        if ((uint)args[0] == self.presentationName)
++                            self.presentation = IntPtr.Zero;
++                        break;
++                }
++            }
++            catch
++            {
++                // Exceptions must not cross into native code.
++            }
++
++            return 0;
++        }
++
++        private void bindPresentation(uint name, uint version)
++        {
++            // wl_registry.bind(name, interface, version, new_id)
++            var args = stackalloc ulong[4];
++            args[0] = name;
++            args[1] = (ulong)Interfaces.PresentationName;
++            args[2] = version;
++            args[3] = 0;
++
++            presentation = Native.MarshalArrayFlags(registry, 0, Interfaces.Presentation, version, 0, args);
++            if (presentation == IntPtr.Zero)
++                return;
++
++            presentationName = name;
++            presentationVersion = version;
++            Native.AddDispatcher(presentation, &dispatchPresentation, GCHandle.ToIntPtr(selfHandle), IntPtr.Zero);
++        }
++
++        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
++        private static int dispatchPresentation(IntPtr implementation, IntPtr target, uint opcode, IntPtr message, ulong* args)
++        {
++            // clock_id(clk_id)
++            if (opcode == 0 && GCHandle.FromIntPtr(implementation).Target is WaylandPresentationFeedback self)
++                self.clockId = (int)(uint)args[0];
++
++            return 0;
++        }
++
++        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
++        private static int dispatchFeedback(IntPtr implementation, IntPtr target, uint opcode, IntPtr message, ulong* args)
++        {
++            if (GCHandle.FromIntPtr(implementation).Target is not WaylandPresentationFeedback self)
++                return 0;
++
++            try
++            {
++                ulong frame = (ulong)(long)Native.GetUserData(target);
++
++                switch (opcode)
++                {
++                    // presented(tv_sec_hi, tv_sec_lo, tv_nsec, refresh, seq_hi, seq_lo, flags)
++                    case 1:
++                        long seconds = (long)(((ulong)(uint)args[0] << 32) | (uint)args[1]);
++                        long time = seconds * 1_000_000_000 + (uint)args[2];
++                        self.finishFeedback(target);
++                        self.Presented?.Invoke(frame, time, (uint)args[3], ((uint)args[6] & presentation_kind_vsync) != 0);
++                        break;
++
++                    // discarded
++                    case 2:
++                        self.finishFeedback(target);
++                        self.Discarded?.Invoke(frame);
++                        break;
++                }
++            }
++            catch
++            {
++                // Exceptions must not cross into native code.
++            }
++
++            return 0;
++        }
++
++        private void finishFeedback(IntPtr feedback)
++        {
++            pendingFeedback.Remove(feedback);
++            Native.DestroyProxy(feedback);
++        }
++
++        public void Dispose()
++        {
++            if (disposed)
++                return;
++
++            disposed = true;
++
++            foreach (var feedback in pendingFeedback)
++                Native.DestroyProxy(feedback);
++            pendingFeedback.Clear();
++
++            if (presentation != IntPtr.Zero)
++            {
++                // wp_presentation.destroy
++                Native.MarshalArrayFlags(presentation, 0, IntPtr.Zero, presentationVersion, marshal_flag_destroy, null);
++                presentation = IntPtr.Zero;
++            }
++
++            if (registry != IntPtr.Zero)
++                Native.DestroyProxy(registry);
++            if (displayWrapper != IntPtr.Zero)
++                Native.DestroyWrapper(displayWrapper);
++            if (queue != IntPtr.Zero)
++                Native.DestroyQueue(queue);
++
++            registry = displayWrapper = queue = IntPtr.Zero;
++
++            if (selfHandle.IsAllocated)
++                selfHandle.Free();
++        }
++
++        /// <summary>
++        /// The protocol's interface descriptions, which libwayland needs to marshal requests and events.
++        /// </summary>
++        private static class Interfaces
++        {
++            public static readonly IntPtr PresentationName;
++            public static readonly IntPtr Presentation;
++            public static readonly IntPtr Feedback;
++
++            static Interfaces()
++            {
++                IntPtr nullTypes = alloc(8 * 7);
++
++                PresentationName = Marshal.StringToHGlobalAnsi("wp_presentation");
++                Presentation = alloc(interface_size);
++                Feedback = alloc(interface_size);
++
++                IntPtr feedbackTypes = alloc(8 * 2);
++                ((IntPtr*)feedbackTypes)[0] = Native.SurfaceInterface;
++                ((IntPtr*)feedbackTypes)[1] = Feedback;
++
++                IntPtr outputTypes = alloc(8);
++                ((IntPtr*)outputTypes)[0] = Native.OutputInterface;
++
++                IntPtr presentationMethods = messages(("destroy", "", nullTypes), ("feedback", "on", feedbackTypes));
++                IntPtr presentationEvents = messages(("clock_id", "u", nullTypes));
++                IntPtr feedbackEvents = messages(("sync_output", "o", outputTypes), ("presented", "uuuuuuu", nullTypes), ("discarded", "", nullTypes));
++
++                writeInterface(Presentation, PresentationName, 2, 2, presentationMethods, 1, presentationEvents);
++                writeInterface(Feedback, Marshal.StringToHGlobalAnsi("wp_presentation_feedback"), 2, 0, IntPtr.Zero, 3, feedbackEvents);
++            }
++
++            // struct wl_interface { const char *name; int version; int method_count; const struct wl_message *methods; int event_count; const struct wl_message *events; }
++            private const int interface_size = 40;
++
++            // struct wl_message { const char *name; const char *signature; const struct wl_interface **types; }
++            private const int message_size = 24;
++
++            private static IntPtr alloc(int size)
++            {
++                IntPtr memory = Marshal.AllocHGlobal(size);
++                new Span<byte>((void*)memory, size).Clear();
++                return memory;
++            }
++
++            private static IntPtr messages(params (string name, string signature, IntPtr types)[] list)
++            {
++                IntPtr memory = alloc(message_size * list.Length);
++
++                for (int i = 0; i < list.Length; i++)
++                {
++                    var message = (IntPtr*)(memory + message_size * i);
++                    message[0] = Marshal.StringToHGlobalAnsi(list[i].name);
++                    message[1] = Marshal.StringToHGlobalAnsi(list[i].signature);
++                    message[2] = list[i].types;
++                }
++
++                return memory;
++            }
++
++            private static void writeInterface(IntPtr target, IntPtr name, int version, int methodCount, IntPtr methods, int eventCount, IntPtr events)
++            {
++                *(IntPtr*)target = name;
++                *(int*)(target + 8) = version;
++                *(int*)(target + 12) = methodCount;
++                *(IntPtr*)(target + 16) = methods;
++                *(int*)(target + 24) = eventCount;
++                *(IntPtr*)(target + 32) = events;
++            }
++        }
++
++        /// <summary>
++        /// libwayland-client, which SDL already loaded for the window.
++        /// </summary>
++        private static class Native
++        {
++            public static IntPtr RegistryInterface;
++            public static IntPtr SurfaceInterface;
++            public static IntPtr OutputInterface;
++
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> createQueue;
++            private static delegate* unmanaged[Cdecl]<IntPtr, void> destroyQueue;
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> createWrapper;
++            private static delegate* unmanaged[Cdecl]<IntPtr, void> destroyWrapper;
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> setQueue;
++            private static delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, uint, uint, ulong*, IntPtr> marshalArrayFlags;
++            private static delegate* unmanaged[Cdecl]<IntPtr, delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, ulong*, int>, IntPtr, IntPtr, int> addDispatcher;
++            private static delegate* unmanaged[Cdecl]<IntPtr, void> destroyProxy;
++            private static delegate* unmanaged[Cdecl]<IntPtr, uint> getVersion;
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> getUserData;
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> roundtripQueue;
++            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> dispatchQueuePending;
++
++            private static bool? loaded;
++
++            public static bool Load()
++            {
++                if (loaded != null)
++                    return loaded.Value;
++
++                try
++                {
++                    if (!NativeLibrary.TryLoad("libwayland-client.so.0", out IntPtr library))
++                        return (loaded = false).Value;
++
++                    IntPtr export(string name) => NativeLibrary.GetExport(library, name);
++
++                    RegistryInterface = export("wl_registry_interface");
++                    SurfaceInterface = export("wl_surface_interface");
++                    OutputInterface = export("wl_output_interface");
++
++                    createQueue = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)export("wl_display_create_queue");
++                    destroyQueue = (delegate* unmanaged[Cdecl]<IntPtr, void>)export("wl_event_queue_destroy");
++                    createWrapper = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)export("wl_proxy_create_wrapper");
++                    destroyWrapper = (delegate* unmanaged[Cdecl]<IntPtr, void>)export("wl_proxy_wrapper_destroy");
++                    setQueue = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)export("wl_proxy_set_queue");
++                    marshalArrayFlags = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, uint, uint, ulong*, IntPtr>)export("wl_proxy_marshal_array_flags");
++                    addDispatcher = (delegate* unmanaged[Cdecl]<IntPtr, delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, ulong*, int>, IntPtr, IntPtr, int>)export("wl_proxy_add_dispatcher");
++                    destroyProxy = (delegate* unmanaged[Cdecl]<IntPtr, void>)export("wl_proxy_destroy");
++                    getVersion = (delegate* unmanaged[Cdecl]<IntPtr, uint>)export("wl_proxy_get_version");
++                    getUserData = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)export("wl_proxy_get_user_data");
++                    roundtripQueue = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)export("wl_display_roundtrip_queue");
++                    dispatchQueuePending = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)export("wl_display_dispatch_queue_pending");
++
++                    return (loaded = true).Value;
++                }
++                catch (Exception e)
++                {
++                    Logger.Error(e, "Could not load libwayland-client.");
++                    return (loaded = false).Value;
++                }
++            }
++
++            public static IntPtr CreateQueue(IntPtr display) => createQueue(display);
++            public static void DestroyQueue(IntPtr queue) => destroyQueue(queue);
++            public static IntPtr CreateWrapper(IntPtr proxy) => createWrapper(proxy);
++            public static void DestroyWrapper(IntPtr wrapper) => destroyWrapper(wrapper);
++            public static void SetQueue(IntPtr proxy, IntPtr queue) => setQueue(proxy, queue);
++
++            public static IntPtr MarshalArrayFlags(IntPtr proxy, uint opcode, IntPtr @interface, uint version, uint flags, ulong* args)
++                => marshalArrayFlags(proxy, opcode, @interface, version, flags, args);
++
++            public static void AddDispatcher(IntPtr proxy, delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, IntPtr, ulong*, int> dispatcher, IntPtr implementation, IntPtr data)
++                => addDispatcher(proxy, dispatcher, implementation, data);
++
++            public static void DestroyProxy(IntPtr proxy) => destroyProxy(proxy);
++            public static uint GetVersion(IntPtr proxy) => getVersion(proxy);
++            public static IntPtr GetUserData(IntPtr proxy) => getUserData(proxy);
++            public static int RoundtripQueue(IntPtr display, IntPtr queue) => roundtripQueue(display, queue);
++            public static int DispatchQueuePending(IntPtr display, IntPtr queue) => dispatchQueuePending(display, queue);
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Threading/AudioThread.cs b/osu-framework/osu.Framework/Threading/AudioThread.cs
+index abf633352..539a0fda5 100644
+--- a/osu-framework/osu.Framework/Threading/AudioThread.cs
++++ b/osu-framework/osu.Framework/Threading/AudioThread.cs
+@@ -10,6 +10,7 @@
+ using ManagedBass.Mix;
+ using ManagedBass.Wasapi;
+ using osu.Framework.Audio;
++using osu.Framework.Audio.Sample;
+ using osu.Framework.Bindables;
+ using osu.Framework.Development;
+ using osu.Framework.Logging;
+@@ -26,6 +27,17 @@ public AudioThread()
+             PreloadBass();
+         }
+ 
++        /// <summary>
++        /// Called when a sample is played for the first time, with how long it takes until it can be heard.
++        /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.
++        /// </summary>
++        internal Action<string, SampleOnset>? SampleFirstPlayed { get; set; }
++
++        /// <summary>
++        /// Records when samples start, or null.
++        /// </summary>
++        internal static volatile ISampleStartLog? SampleStartLog;
++
+         public override bool IsCurrent => ThreadSafety.IsAudioThread;
+ 
+         internal sealed override void MakeCurrent()

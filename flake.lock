@@ -47,16 +47,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798023313,
-        "narHash": "sha256-1ubobZ1mzw7Hu4y08p9ygB0nhPVIrFsajBJD70aQr90=",
+        "lastModified": 1798808264,
+        "narHash": "sha256-/Ss8cZ0sLJaoYBVUEeDiarpNcmhFlktBkKXU+IfN4mc=",
         "owner": "rszyma",
         "repo": "niri",
-        "rev": "3a24101821a4b8eb50483f039f0e15a5f0077f26",
+        "rev": "14d69c9a806a7236cb1bc9753434300cae4962f9",
         "type": "github"
       },
       "original": {
         "owner": "rszyma",
-        "ref": "max-render-time+adaptive",
+        "ref": "low-latency",
         "repo": "niri",
         "type": "github"
       }
@@ -93,37 +93,37 @@
         "type": "github"
       }
     },
-    "osu-framework-with-patches": {
+    "osu": {
       "flake": false,
       "locked": {
-        "lastModified": 1798192858,
-        "narHash": "sha256-3q7/+o6nQGfWW/LJSDZp4zVq9jbvrmoHH8lHPj4/XWE=",
-        "owner": "rszyma",
-        "repo": "osu-framework",
-        "rev": "c330f33498e173308be2b4cbe5e18b54da43a5c4",
+        "lastModified": 1798023446,
+        "narHash": "sha256-ybTnyVkfo7DsPj9AqK9UhfCyobMzneTe1D7iY6r9Unw=",
+        "owner": "ppy",
+        "repo": "osu",
+        "rev": "fbbb469a0f91864804a1bd2b1f39a03b020a8add",
         "type": "github"
       },
       "original": {
-        "owner": "rszyma",
-        "ref": "perf-patches",
-        "repo": "osu-framework",
+        "owner": "ppy",
+        "ref": "2026.1223.1-lazer",
+        "repo": "osu",
         "type": "github"
       }
     },
-    "osu-with-patches": {
+    "osu-framework": {
       "flake": false,
       "locked": {
-        "lastModified": 1798192520,
-        "narHash": "sha256-vyTycnW9XM47vf0KEcV4e1fmRbA2S046qoKk56kR760=",
-        "owner": "rszyma",
-        "repo": "osu",
-        "rev": "5f9087cdcaade3dbf0f0296b31102c788f17980e",
+        "lastModified": 1797921994,
+        "narHash": "sha256-ulgG+xUY0IniwjrsuvbT3GCf0+YxrklBU5Om2WMxoyY=",
+        "owner": "ppy",
+        "repo": "osu-framework",
+        "rev": "5b63f685ccf45aaecb2bbd89d49f702ac2ffe022",
         "type": "github"
       },
       "original": {
-        "owner": "rszyma",
-        "ref": "perf-patches",
-        "repo": "osu",
+        "owner": "ppy",
+        "ref": "2026.1222.0",
+        "repo": "osu-framework",
         "type": "github"
       }
     },
@@ -134,8 +134,8 @@
         "niri": "niri",
         "nixpkgs": "nixpkgs",
         "nixpkgs-mesa-pin": "nixpkgs-mesa-pin",
-        "osu-framework-with-patches": "osu-framework-with-patches",
-        "osu-with-patches": "osu-with-patches"
+        "osu": "osu",
+        "osu-framework": "osu-framework"
       }
     }
   },

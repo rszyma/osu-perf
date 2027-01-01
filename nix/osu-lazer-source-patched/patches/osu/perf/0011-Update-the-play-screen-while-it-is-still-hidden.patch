@@ -1,0 +1,40 @@
+From 2ad445be8f48d697ff790a4ff29ded62608d775a Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Mon, 28 Dec 2026 15:58:42 +0100
+Subject: [PATCH] Update the play screen while it is still hidden
+
+It fades in after 250 ms. Until then nothing on it was updated, so everything had
+its first update in the frame in which the fade starts, which took 5 to 20 ms.
+---
+ osu.Game/Screens/Play/Player.cs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/osu/osu.Game/Screens/Play/Player.cs b/osu/osu.Game/Screens/Play/Player.cs
+index 266867b4b0..5ddeac0709 100644
+--- a/osu/osu.Game/Screens/Play/Player.cs
++++ b/osu/osu.Game/Screens/Play/Player.cs
+@@ -1140,11 +1140,14 @@ public override void OnEntering(ScreenTransitionEvent e)
+                 return;
+ 
+             Alpha = 0;
++            // The first update of everything on this screen takes long. While it is hidden, nobody sees that.
++            AlwaysPresent = true;
+             this
+                 .ScaleTo(0.7f)
+                 .ScaleTo(1, 750, Easing.OutQuint)
+                 .Delay(250)
+-                .FadeIn(250);
++                .FadeIn(250)
++                .OnComplete(_ => AlwaysPresent = false);
+ 
+             ApplyToBackground(b =>
+             {
+@@ -1312,6 +1315,8 @@ protected virtual Task ImportScore(Score score)
+ 
+         private void fadeOut()
+         {
++            AlwaysPresent = false;
++
+             if (!skipExitTransition)
+                 this.FadeOut(250);
+ 

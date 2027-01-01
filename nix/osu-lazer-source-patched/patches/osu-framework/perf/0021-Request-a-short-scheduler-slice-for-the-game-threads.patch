@@ -1,0 +1,351 @@
+From 5da68ebd58000b57441dd522b835cda7a1c2b95d Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 08:56:59 +0000
+Subject: [PATCH] Request a short scheduler slice for the game threads
+
+The input, update, audio and draw threads wait for events (input, a
+button press, a sample to play, a frame to draw) and should run as soon
+as one arrives. When another thread runs on the same CPU, a waking
+thread may wait for the rest of its slice, about 3ms by default.
+
+Since Linux 6.12, a normal thread can request a shorter slice, which the
+scheduler takes into account when the thread wakes up. These threads now
+request 0.5ms. Unlike real-time scheduling, this needs no privileges and
+cannot starve other processes or get the game killed for using too much
+CPU time. Threads created later keep the default slice.
+
+The exception are the threads which the audio thread creates, such as
+the output thread of BASS. It mixes every device period, and if it runs
+late, the device buffer can run out: with a small period (such as 32
+frames at 192 kHz, 0.17ms) it is the most timing-sensitive thread of the
+game. They inherit the short slice, but only while the audio thread runs
+on its own native thread, so that the whole game does not inherit it in
+single-threaded execution.
+
+Reset-on-fork also resets a negative nice value to 0 in the threads which
+the calling thread creates later, so the value which a tool such as
+gamemode gave the main thread is kept for them.
+
+Estimated latency improvement: up to about 2ms when another thread keeps
+the CPU busy at the moment input, a sample or a frame is ready, and none
+on an idle CPU. It also makes buffer underruns (audio crackling) less
+likely under load with small device periods.
+---
+ .../Platform/SchedulerSliceTest.cs            |  67 +++++++++++
+ .../Platform/Linux/Native/SchedulerSlice.cs   | 110 ++++++++++++++++++
+ osu.Framework/Threading/AudioThread.cs        |   6 +
+ osu.Framework/Threading/DrawThread.cs         |   3 +
+ osu.Framework/Threading/GameThread.cs         |  35 ++++++
+ osu.Framework/Threading/InputThread.cs        |   2 +
+ osu.Framework/Threading/UpdateThread.cs       |   2 +
+ 7 files changed, 225 insertions(+)
+ create mode 100644 osu.Framework.Tests/Platform/SchedulerSliceTest.cs
+ create mode 100644 osu.Framework/Platform/Linux/Native/SchedulerSlice.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Platform/SchedulerSliceTest.cs b/osu-framework/osu.Framework.Tests/Platform/SchedulerSliceTest.cs
+new file mode 100644
+index 000000000..ad5b7379d
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Platform/SchedulerSliceTest.cs
+@@ -0,0 +1,67 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Threading;
++using NUnit.Framework;
++using osu.Framework.Platform.Linux.Native;
++
++namespace osu.Framework.Tests.Platform
++{
++    [TestFixture]
++    [Platform("Linux")]
++    public class SchedulerSliceTest
++    {
++        [Test]
++        public void TestSliceAppliesToCallingThreadOnly()
++        {
++            TimeSpan? before = SchedulerSlice.GetForCurrentThread();
++            TimeSpan? inThread = null;
++            bool accepted = false;
++
++            TimeSpan? inChildThread = null;
++
++            var thread = new Thread(() =>
++            {
++                accepted = SchedulerSlice.TrySetForCurrentThread(TimeSpan.FromMilliseconds(0.5));
++                inThread = SchedulerSlice.GetForCurrentThread();
++
++                // Threads created afterwards must not inherit the slice.
++                var child = new Thread(() => inChildThread = SchedulerSlice.GetForCurrentThread());
++                child.Start();
++                child.Join();
++            });
++
++            thread.Start();
++            thread.Join();
++
++            Assert.That(accepted, Is.True);
++            Assert.That(inThread, Is.EqualTo(TimeSpan.FromMilliseconds(0.5)));
++            // The child gets the default slice, which is longer than 0.5 ms (and may differ from the slice of this test's thread).
++            Assert.That(inChildThread, Is.Not.EqualTo(TimeSpan.FromMilliseconds(0.5)));
++            Assert.That(SchedulerSlice.GetForCurrentThread(), Is.EqualTo(before));
++        }
++
++        [Test]
++        public void TestInheritableSliceAppliesToChildThreads()
++        {
++            TimeSpan? inChildThread = null;
++            bool accepted = false;
++
++            var thread = new Thread(() =>
++            {
++                accepted = SchedulerSlice.TrySetForCurrentThread(TimeSpan.FromMilliseconds(0.5), inheritable: true);
++
++                var child = new Thread(() => inChildThread = SchedulerSlice.GetForCurrentThread());
++                child.Start();
++                child.Join();
++            });
++
++            thread.Start();
++            thread.Join();
++
++            Assert.That(accepted, Is.True);
++            Assert.That(inChildThread, Is.EqualTo(TimeSpan.FromMilliseconds(0.5)));
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Native/SchedulerSlice.cs b/osu-framework/osu.Framework/Platform/Linux/Native/SchedulerSlice.cs
+new file mode 100644
+index 000000000..fd5302165
+--- /dev/null
++++ b/osu-framework/osu.Framework/Platform/Linux/Native/SchedulerSlice.cs
+@@ -0,0 +1,110 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Runtime.InteropServices;
++
++namespace osu.Framework.Platform.Linux.Native
++{
++    /// <summary>
++    /// Sets the scheduler time slice of the calling thread.
++    /// </summary>
++    /// <remarks>
++    /// Since Linux 6.12, a normal thread can request a shorter slice than the default (about 3 ms).
++    /// When such a thread wakes up while another thread runs on its CPU, the scheduler runs it sooner.
++    /// This needs no privileges, and unlike real-time scheduling it cannot starve the rest of the system.
++    /// Older kernels ignore the slice of normal threads.
++    /// </remarks>
++    internal static unsafe class SchedulerSlice
++    {
++        [StructLayout(LayoutKind.Sequential)]
++        private struct SchedAttr
++        {
++            public uint Size;
++            public uint Policy;
++            public ulong Flags;
++            public int Nice;
++            public uint Priority;
++            public ulong Runtime;
++            public ulong Deadline;
++            public ulong Period;
++        }
++
++        private const uint sched_other = 0;
++
++        // Threads which the calling thread creates later get the default slice again, instead of inheriting this one.
++        private const ulong sched_flag_reset_on_fork = 1;
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern nint syscall(nint number, nint arg1, nint arg2, nint arg3, nint arg4);
++
++        private static (nint SetAttr, nint GetAttr) syscallNumbers => RuntimeInformation.ProcessArchitecture switch
++        {
++            Architecture.X64 => (314, 315),
++            Architecture.Arm64 => (274, 275),
++            _ => (0, 0),
++        };
++
++        /// <summary>
++        /// Returns the slice of the calling thread, or <c>null</c> if it is not available.
++        /// </summary>
++        public static TimeSpan? GetForCurrentThread()
++        {
++            if (syscallNumbers.GetAttr == 0)
++                return null;
++
++            try
++            {
++                SchedAttr attr;
++
++                if (syscall(syscallNumbers.GetAttr, 0, (nint)(&attr), sizeof(SchedAttr), 0) != 0)
++                    return null;
++
++                return TimeSpan.FromTicks((long)attr.Runtime / 100);
++            }
++            catch
++            {
++                return null;
++            }
++        }
++
++        /// <summary>
++        /// Requests a slice of <paramref name="slice"/> for the calling thread, keeping its policy and nice value.
++        /// </summary>
++        /// <param name="slice">The slice.</param>
++        /// <param name="inheritable">Whether threads which the calling thread creates later get the same slice.</param>
++        /// <returns>Whether the kernel accepted it.</returns>
++        public static bool TrySetForCurrentThread(TimeSpan slice, bool inheritable = false)
++        {
++            (nint setattr, nint getattr) = syscallNumbers;
++
++            if (setattr == 0)
++                return false;
++
++            try
++            {
++                SchedAttr attr;
++
++                if (syscall(getattr, 0, (nint)(&attr), sizeof(SchedAttr), 0) != 0)
++                    return false;
++
++                // Only normal threads have a slice. Leave real-time threads, for example from tools such as gamemode, as they are.
++                if (attr.Policy != sched_other)
++                    return false;
++
++                attr.Size = (uint)sizeof(SchedAttr);
++
++                // Reset-on-fork also resets a negative nice value (for example from gamemode) to 0 in the threads created later.
++                // Those threads keep the nice value instead, and inherit the slice.
++                attr.Flags = inheritable || attr.Nice < 0 ? 0 : sched_flag_reset_on_fork;
++                attr.Runtime = (ulong)slice.TotalNanoseconds;
++
++                return syscall(setattr, 0, (nint)(&attr), 0, 0) == 0;
++            }
++            catch
++            {
++                return false;
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Threading/AudioThread.cs b/osu-framework/osu.Framework/Threading/AudioThread.cs
+index a5f5280e8..a32446536 100644
+--- a/osu-framework/osu.Framework/Threading/AudioThread.cs
++++ b/osu-framework/osu.Framework/Threading/AudioThread.cs
+@@ -41,6 +41,12 @@ public AudioThread()
+         /// This only has an effect on platforms with a wakeable sleep, and on the latest audio thread.
+         /// </remarks>
+         internal static void RequestFrame() => wakeableSleep?.Wake();
++
++        protected override bool LatencySensitive => true;
++
++        // BASS creates its threads (such as the one which mixes for the output device) from this thread.
++        // The output thread runs every device period, and if it runs late, the device buffer can run out.
++        protected override bool LatencySensitiveChildThreads => true;
+         /// <summary>
+         /// Called when a sample is played for the first time, with how long it takes until it can be heard.
+         /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.
+diff --git a/osu-framework/osu.Framework/Threading/DrawThread.cs b/osu-framework/osu.Framework/Threading/DrawThread.cs
+index 08079fce5..423f5ca3f 100644
+--- a/osu-framework/osu.Framework/Threading/DrawThread.cs
++++ b/osu-framework/osu.Framework/Threading/DrawThread.cs
+@@ -20,6 +20,9 @@ public DrawThread(Action onNewFrame, GameHost host)
+             this.host = host;
+         }
+ 
++        // The draw thread waits for frames from the update thread and for the GPU, and should run as soon as one is ready.
++        protected override bool LatencySensitive => true;
++
+         public override bool IsCurrent => ThreadSafety.IsDrawThread;
+ 
+         protected sealed override void OnInitialize()
+diff --git a/osu-framework/osu.Framework/Threading/GameThread.cs b/osu-framework/osu.Framework/Threading/GameThread.cs
+index 91232dfb7..050d30bd9 100644
+--- a/osu-framework/osu.Framework/Threading/GameThread.cs
++++ b/osu-framework/osu.Framework/Threading/GameThread.cs
+@@ -9,7 +9,9 @@
+ using osu.Framework.Bindables;
+ using osu.Framework.Development;
+ using osu.Framework.Extensions.ObjectExtensions;
++using osu.Framework.Logging;
+ using osu.Framework.Platform;
++using osu.Framework.Platform.Linux.Native;
+ using osu.Framework.Statistics;
+ using osu.Framework.Timing;
+ 
+@@ -267,6 +269,9 @@ internal void Initialize(bool withThrottling)
+ 
+                 MakeCurrent();
+ 
++                if (LatencySensitive)
++                    applyLatencySensitiveScheduling();
++
+                 OnInitialize();
+ 
+                 Clock.Throttling = withThrottling;
+@@ -280,6 +285,36 @@ internal void Initialize(bool withThrottling)
+             }
+         }
+ 
++        /// <summary>
++        /// Whether this thread waits for events (such as input) and should run soon after one arrives.
++        /// </summary>
++        protected virtual bool LatencySensitive => false;
++
++        /// <summary>
++        /// Whether threads which this thread creates (such as the threads of a native library it initialises) are latency sensitive too.
++        /// </summary>
++        /// <remarks>
++        /// This only applies while this thread runs on its own native thread, so that in single-threaded execution
++        /// the threads of the whole game do not inherit it.
++        /// </remarks>
++        protected virtual bool LatencySensitiveChildThreads => false;
++
++        /// <summary>
++        /// The scheduler slice for <see cref="LatencySensitive"/> threads, shorter than the Linux default of about 3 ms.
++        /// </summary>
++        private static readonly TimeSpan latency_sensitive_slice = TimeSpan.FromMilliseconds(0.5);
++
++        private void applyLatencySensitiveScheduling()
++        {
++            if (RuntimeInfo.OS != RuntimeInfo.Platform.Linux)
++                return;
++
++            bool inheritable = LatencySensitiveChildThreads && Thread == System.Threading.Thread.CurrentThread;
++
++            if (SchedulerSlice.TrySetForCurrentThread(latency_sensitive_slice, inheritable))
++                Logger.Log($"{Name} thread uses a scheduler slice of {latency_sensitive_slice.TotalMilliseconds} ms{(inheritable ? ", and so do the threads it creates" : "")}.");
++        }
++
+         /// <summary>
+         /// Run when thread transitions into an active/processing state, at the beginning of each frame.
+         /// </summary>
+diff --git a/osu-framework/osu.Framework/Threading/InputThread.cs b/osu-framework/osu.Framework/Threading/InputThread.cs
+index 935e0035f..2bb166a21 100644
+--- a/osu-framework/osu.Framework/Threading/InputThread.cs
++++ b/osu-framework/osu.Framework/Threading/InputThread.cs
+@@ -31,6 +31,8 @@ protected override void PrepareForWork()
+             Initialize(true);
+         }
+ 
++        protected override bool LatencySensitive => true;
++
+         public override bool IsCurrent => ThreadSafety.IsInputThread;
+ 
+         internal sealed override void MakeCurrent()
+diff --git a/osu-framework/osu.Framework/Threading/UpdateThread.cs b/osu-framework/osu.Framework/Threading/UpdateThread.cs
+index 0a3f06726..121646345 100644
+--- a/osu-framework/osu.Framework/Threading/UpdateThread.cs
++++ b/osu-framework/osu.Framework/Threading/UpdateThread.cs
+@@ -28,6 +28,8 @@ protected sealed override void OnInitialize()
+             }
+         }
+ 
++        protected override bool LatencySensitive => true;
++
+         public override bool IsCurrent => ThreadSafety.IsUpdateThread;
+ 
+         internal sealed override void MakeCurrent()

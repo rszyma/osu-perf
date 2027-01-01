@@ -1,0 +1,40 @@
+From 0ccefff039ade13d5a81568914e4c80b740ea5dd Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 08:40:53 +0000
+Subject: [PATCH] Allow raising the frame rate limit with
+ OSU_FRAMEWORK_MAXIMUM_FPS
+
+The update and draw rates are limited to 1000 Hz, as input was only
+polled at that rate. On Linux the input thread now hands input over as
+soon as it arrives, so a higher update rate makes the mouse position in
+each update frame newer, both for the cursor on screen and for hits.
+
+The default stays at 1000 Hz.
+
+Estimated latency improvement with OSU_FRAMEWORK_MAXIMUM_FPS=2000 and an
+unlimited (or 8x at 180 Hz) frame limiter: 0.25ms on average for mouse
+movement, as the update frame takes the mouse position every 0.5ms
+instead of every 1ms.
+---
+ osu.Framework/Platform/GameHost.cs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index 6941a8a00..f20c428fe 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -1416,8 +1416,13 @@ protected virtual void SetupConfig(IDictionary<FrameworkSetting, object> default
+         ///
+         /// We limit things to the same rate we poll input at, to keep both gamers and their systems happy
+         /// and (more) stutter-free.
++        ///
++        /// OSU_FRAMEWORK_MAXIMUM_FPS raises or lowers this limit.
++        /// On Linux the input thread hands input over as soon as it arrives, so a higher update rate
++        /// makes the input in each update frame newer, at the cost of more CPU and GPU time.
+         /// </summary>
+-        private const int maximum_sane_fps = GameThread.DEFAULT_ACTIVE_HZ;
++        private static readonly int maximum_sane_fps =
++            int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_MAXIMUM_FPS"), out int fps) && fps > 0 ? fps : GameThread.DEFAULT_ACTIVE_HZ;
+ 
+         private void updateFrameSyncMode()
+         {

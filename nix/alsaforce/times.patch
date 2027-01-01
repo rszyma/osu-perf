@@ -1,0 +1,187 @@
+Measure how long the program takes for the sound of each write
+
+With ALSAFORCE_TIMES=FILE, a ring of the last writes is in shared memory. The live view
+reads it, to tell if BASS was slow or woke up too late when the sound cuts out.
+
+diff --git a/src/alsaforce.c b/src/alsaforce.c
+index e6c0a00..7f7c8d1 100644
+--- a/src/alsaforce.c
++++ b/src/alsaforce.c
+@@ -9,19 +9,30 @@
+ // - for programs which dlopen libasound and look the setters up with dlsym, such as BASS,
+ //   by wrapping dlsym, because a lookup through a library handle does not see preloads.
+ // The driver picks the nearest sizes it supports, as for the setters it replaces.
++//
++// With ALSAFORCE_TIMES=FILE it also measures how long the program takes for the sound of each write,
++// see "struct times". Only for programs of the second kind.
+ #define _GNU_SOURCE
+ #include <dlfcn.h>
+ #include <errno.h>
++#include <fcntl.h>
+ #include <limits.h>
++#include <stdatomic.h>
++#include <stddef.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #define PFX "alsaforce: "
+ 
+ typedef struct _snd_pcm snd_pcm_t;
+ typedef struct _snd_pcm_hw_params snd_pcm_hw_params_t;
+ typedef unsigned long snd_pcm_uframes_t;
++typedef long snd_pcm_sframes_t;
+ 
+ typedef int (*set_time_fn)(snd_pcm_t *, snd_pcm_hw_params_t *, unsigned int *, int *);
+ typedef int (*set_size_fn)(snd_pcm_t *, snd_pcm_hw_params_t *, snd_pcm_uframes_t *, int *);
+@@ -197,6 +208,134 @@ static int periods_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned in
+     return 0;
+ }
+ 
++// What ALSAFORCE_TIMES holds: a ring of the last writes, for a reader in another process.
++// It is shared memory, so the thread which plays does no system call to log, except for its CPU time.
++#define TIMES_COUNT 8192 // a few seconds, also with the smallest periods
++struct write_times {
++    uint64_t start;  // when the program began to make the sound, CLOCK_MONOTONIC in ns
++    uint32_t took;   // until it gave the sound to ALSA, in ns
++    uint32_t cpu;    // how much of that its thread was on a CPU, in ns
++    uint32_t room;   // the free frames in the buffer when it looked
++    uint32_t frames; // what it wrote
++};
++struct times {
++    char magic[8]; // "alsatime"
++    uint32_t version, pid, count, size; // the entries in the ring, and the bytes of each
++    _Atomic uint64_t written; // the newest entry is (written - 1) % count
++    uint64_t unused[4];
++    struct write_times ring[TIMES_COUNT];
++};
++_Static_assert(sizeof(struct write_times) == 24 && offsetof(struct times, ring) == 64, "readers know the layout");
++
++static struct times *times;
++static __thread struct { uint64_t start, cpu; uint32_t room; } making;
++
++static struct {
++    snd_pcm_sframes_t (*avail_update)(snd_pcm_t *);
++    int (*mmap_begin)(snd_pcm_t *, const void **, snd_pcm_uframes_t *, snd_pcm_uframes_t *);
++    snd_pcm_sframes_t (*mmap_commit)(snd_pcm_t *, snd_pcm_uframes_t, snd_pcm_uframes_t);
++    snd_pcm_sframes_t (*writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
++} timed;
++
++static uint64_t clock_ns(clockid_t clock) {
++    struct timespec time;
++    clock_gettime(clock, &time);
++    return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
++}
++
++static void open_times(void) {
++    const char *path = getenv("ALSAFORCE_TIMES");
++    if (times || !path || *path == '\0')
++        return;
++    // A new file, as another program can still write to the old one.
++    unlink(path);
++    int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
++    void *map = MAP_FAILED;
++    if (fd >= 0 && ftruncate(fd, sizeof(struct times)) == 0)
++        map = mmap(NULL, sizeof(struct times), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
++    if (map == MAP_FAILED)
++        fprintf(stderr, PFX"no times in '%s': %s\n", path, strerror(errno));
++    if (fd >= 0)
++        close(fd);
++    if (map == MAP_FAILED)
++        return;
++    struct times *new = map;
++    new->version = 1;
++    new->pid = (uint32_t)getpid();
++    new->count = TIMES_COUNT;
++    new->size = sizeof(struct write_times);
++    memcpy(new->magic, "alsatime", 8);
++    times = new;
++}
++
++static void making_starts(void) {
++    making.cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
++    making.start = clock_ns(CLOCK_MONOTONIC);
++}
++
++static void making_ends(snd_pcm_uframes_t frames) {
++    if (!making.start)
++        return;
++    uint64_t took = clock_ns(CLOCK_MONOTONIC) - making.start;
++    uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID) - making.cpu;
++    uint64_t written = atomic_load_explicit(&times->written, memory_order_relaxed);
++    times->ring[written % TIMES_COUNT] = (struct write_times){
++        .start = making.start,
++        .took = took < UINT32_MAX ? (uint32_t)took : UINT32_MAX,
++        .cpu = cpu < UINT32_MAX ? (uint32_t)cpu : UINT32_MAX,
++        .room = making.room,
++        .frames = (uint32_t)frames,
++    };
++    atomic_store_explicit(&times->written, written + 1, memory_order_release);
++    making.start = 0;
++}
++
++static snd_pcm_sframes_t avail_update(snd_pcm_t *pcm) {
++    snd_pcm_sframes_t room = timed.avail_update(pcm);
++    making.room = room > 0 ? (uint32_t)room : 0;
++    making_starts();
++    return room;
++}
++
++static int mmap_begin(snd_pcm_t *pcm, const void **areas, snd_pcm_uframes_t *offset, snd_pcm_uframes_t *frames) {
++    int err = timed.mmap_begin(pcm, areas, offset, frames);
++    making_starts();
++    return err;
++}
++
++static snd_pcm_sframes_t mmap_commit(snd_pcm_t *pcm, snd_pcm_uframes_t offset, snd_pcm_uframes_t frames) {
++    making_ends(frames);
++    return timed.mmap_commit(pcm, offset, frames);
++}
++
++static snd_pcm_sframes_t writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_uframes_t frames) {
++    making_ends(frames);
++    return timed.writei(pcm, buffer, frames);
++}
++
++// Returns our function in place of FOUND, or FOUND itself.
++static void *timed_function(const char *name, void *found) {
++    if (strcmp(name, "avail_update") && strcmp(name, "mmap_begin") && strcmp(name, "mmap_commit") && strcmp(name, "writei"))
++        return found;
++    open_times();
++    if (!times)
++        return found;
++    if (strcmp(name, "avail_update") == 0) {
++        timed.avail_update = (snd_pcm_sframes_t (*)(snd_pcm_t *))found;
++        return (void *)avail_update;
++    }
++    if (strcmp(name, "mmap_begin") == 0) {
++        timed.mmap_begin = (int (*)(snd_pcm_t *, const void **, snd_pcm_uframes_t *, snd_pcm_uframes_t *))found;
++        return (void *)mmap_begin;
++    }
++    if (strcmp(name, "mmap_commit") == 0) {
++        timed.mmap_commit = (snd_pcm_sframes_t (*)(snd_pcm_t *, snd_pcm_uframes_t, snd_pcm_uframes_t))found;
++        return (void *)mmap_commit;
++    }
++    timed.writei = (snd_pcm_sframes_t (*)(snd_pcm_t *, const void *, snd_pcm_uframes_t))found;
++    return (void *)writei;
++}
++
+ // For programs which link libasound.
+ 
+ int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir) {
+@@ -237,8 +376,10 @@ void *dlsym(void *handle, const char *name) {
+     if (!sym)
+         return NULL;
+     void *found = sym(handle, name);
+-    if (!found || handle == RTLD_NEXT || strncmp(name, "snd_pcm_hw_params_set_", 22) != 0)
++    if (!found || handle == RTLD_NEXT || strncmp(name, "snd_pcm_", 8) != 0)
+         return found;
++    if (strncmp(name, "snd_pcm_hw_params_set_", 22) != 0)
++        return timed_function(name + 8, found);
+ 
+     const char *rest = name + 22;
+     void *ours = NULL;

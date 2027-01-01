@@ -1,0 +1,188 @@
+From 0af8795253e0080c235f26179a654ff82c1730f8 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 11:58:40 +0100
+Subject: [PATCH] Write the frame log without frame pacing too
+
+With OSU_FRAMEWORK_FRAME_PACING=0, the log stayed empty, so frames of the
+frame limiter or with tearing could not be compared to paced ones.
+
+With the log on, frames now get presentation feedback and GPU fences also
+when they are not paced, but the pacer plans none of them. The frame
+limiter, vertical sync and the update thread work as without the log.
+---
+ osu.Framework/Platform/GameHost.cs            | 13 ++++++----
+ .../Platform/Linux/Wayland/WaylandFrameLog.cs | 12 ++++-----
+ .../Linux/Wayland/WaylandFramePacing.cs       | 25 +++++++++++++------
+ 3 files changed, 31 insertions(+), 19 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index a9e0c4287..ee66042cd 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -572,14 +572,14 @@ public void LogGameState(string state)
+         /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
+         /// and the other limiters would only slow down the update thread.
+         /// </summary>
+-        private FrameSync effectiveFrameSync => framePacing != null ? FrameSync.Unlimited : frameSyncMode.Value;
++        private FrameSync effectiveFrameSync => framePacing?.Enabled == true ? FrameSync.Unlimited : frameSyncMode.Value;
+ 
+         /// <summary>
+-        /// Returns the frame pacing for this frame, or <c>null</c> when frames are not paced.
++        /// Returns the frame pacing for this frame, or <c>null</c> when frames are neither paced nor written to the frame log.
+         /// </summary>
+         private WaylandFramePacing getFramePacing()
+         {
+-            if (!frame_pacing_enabled || !IsActive.Value)
++            if ((!frame_pacing_enabled && frameLog == null) || !IsActive.Value)
+                 return null;
+ 
+             if (!framePacingCreated)
+@@ -587,7 +587,10 @@ private WaylandFramePacing getFramePacing()
+                 framePacingCreated = true;
+ 
+                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
+-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
++                    framePacing = WaylandFramePacing.Create(frame_pacing_enabled, sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
++
++                if (!frame_pacing_enabled)
++                    return framePacing;
+ 
+                 Logger.Log(framePacing != null
+                     ? "Pacing draw frames to the display with Wayland presentation feedback."
+@@ -604,7 +607,7 @@ private WaylandFramePacing getFramePacing()
+             }
+ 
+             // Vertical sync from the settings stays on until the update thread applied the change above.
+-            return Renderer.VerticalSync ? null : framePacing;
++            return frame_pacing_enabled && Renderer.VerticalSync ? null : framePacing;
+         }
+ 
+         protected virtual void DrawFrame()
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+index 9b80a80cc..4bd096352 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+@@ -26,15 +26,15 @@ namespace osu.Framework.Platform.Linux.Wayland
+     /// The first line has the format <c>version</c>, the <c>pid</c>, the <c>unit</c> of the times, and the same moment
+     /// as <c>monotonic</c> and as <c>unix</c> time.
+     ///
+-    /// From the first paced frame on, a line follows about every second while the game draws, with
++    /// From the first frame with focus on, a line follows about every second while the game draws, with
+     /// <list type="bullet">
+     /// <item><c>time</c>: when the line was closed.</item>
+     /// <item><c>made</c>, <c>discarded</c>: how many frames were swapped, and how many the compositor reported as never shown, since the line before.</item>
+     /// <item><c>dropped</c>: how many shown frames and presses are missing in the log, as they did not fit in its buffers.</item>
+     /// <item><c>refresh</c>: the refresh interval of the output which showed the newest frame, or 0 when the compositor reports none, such as with VRR.
+     /// null when no frame was shown.</item>
+-    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from when frames were not paced, such as while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
+-    /// <c>draw</c>: the frame pacing let the draw thread start (it can still wait for an update frame then).
++    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
++    /// <c>draw</c>: the draw thread started, with frame pacing after its sleep (it can still wait for an update frame then).
+     /// <c>cursor</c>: the mouse position was read again to draw the cursor there, or null without the late cursor.
+     /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
+     /// <c>shown</c>: the presentation time exactly as the compositor sent it.
+@@ -149,7 +149,7 @@ private WaylandFrameLog(string path)
+ 
+         #region Update thread
+ 
+-        /// <param name="time">When the update frame started, or 0 when frames are not paced.</param>
++        /// <param name="time">When the update frame started, or 0 when frames are not logged yet.</param>
+         public void UpdateFrameStarted(long time)
+         {
+             updateFrameStart = time;
+@@ -200,7 +200,7 @@ public void StateChanged(long since, string state)
+                 if (states.Count > 0 && states[^1].State == state)
+                     return;
+ 
+-                // No line is closed before the first paced frame.
++                // No line is closed before the first frame with focus.
+                 if (states.Count == max_states)
+                     states.RemoveAt(0);
+ 
+@@ -232,7 +232,7 @@ public void SampleStarted(long updateFrame, long played)
+ 
+             lock (sampleStarts)
+             {
+-                // No line is closed while frames are not paced.
++                // No line is closed before the first frame with focus.
+                 if (sampleStarts.Count < max_sample_starts)
+                     sampleStarts.Add(new SampleStart { Update = updateFrame, Called = played, Started = now });
+             }
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+index 3a0a274ab..c569f8f96 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+@@ -33,6 +33,11 @@ internal sealed unsafe class WaylandFramePacing : IDisposable
+ 
+         private readonly WaylandPresentationFeedback feedback;
+         private readonly EglFrameReadyWatcher? readyWatcher;
++        /// <summary>
++        /// Whether frames are paced. If not, their steps are only written to the frame log.
++        /// </summary>
++        public bool Enabled { get; }
++
+         private readonly FramePacer pacer;
+         private readonly WaylandFrameLog? frameLog;
+ 
+@@ -64,12 +69,13 @@ internal sealed unsafe class WaylandFramePacing : IDisposable
+         private ulong swappingFrame;
+         private long lastLog = -1;
+ 
+-        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
++        private WaylandFramePacing(bool enabled, WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+         {
++            Enabled = enabled;
+             this.wakeUpdateThread = wakeUpdateThread;
+             this.frameLog = frameLog;
+ 
+-            if (Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
++            if (enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
+                 updateWaker = new UpdateFrameWaker();
+ 
+             this.feedback = feedback;
+@@ -96,14 +102,15 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+         /// <summary>
+         /// Call on the draw thread, with the GL context current.
+         /// </summary>
++        /// <param name="enabled">Whether to pace frames, and not only write their steps to the frame log.</param>
+         /// <param name="display">The Wayland display.</param>
+         /// <param name="surface">The Wayland surface of the window.</param>
+         /// <param name="wakeUpdateThread">Ends the sleep of the update thread, so that it starts an update frame at once.</param>
+         /// <param name="frameLog">Receives the steps of each frame, if any.</param>
+-        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
++        public static WaylandFramePacing? Create(bool enabled, IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+         {
+             // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
+-            bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
++            bool requestDeadlines = enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
+ 
+             var feedback = WaylandPresentationFeedback.Create(display, surface, requestDeadlines);
+             if (feedback == null)
+@@ -111,10 +118,10 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+ 
+             var readyWatcher = EglFrameReadyWatcher.Create(Now);
+ 
+-            if (readyWatcher == null)
++            if (enabled && readyWatcher == null)
+                 Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
+ 
+-            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread, frameLog);
++            return new WaylandFramePacing(enabled, feedback, readyWatcher, wakeUpdateThread, frameLog);
+         }
+ 
+         /// <summary>
+@@ -130,10 +137,12 @@ public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+             takeReports();
+ 
+             long now = Now();
+-            logStatistics(now);
++            if (Enabled)
++                logStatistics(now);
+             frameLog?.CloseLineIfDue(now);
+ 
+-            long start = pacer.NextFrameStart(now);
++            // Without a plan, the pacer treats the frame as not paced.
++            long start = Enabled ? pacer.NextFrameStart(now) : now;
+             var beforeSleep = frameLog != null ? ThreadTimes.Read() : null;
+ 
+             // Only for the frame which is shown. The backups before it are rarely shown, and an update frame for each costs much more CPU time.

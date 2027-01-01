@@ -1,0 +1,167 @@
+From ae7e9d76f09feb95024ab0f4552e803ca9689286 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 11:34:01 +0100
+Subject: [PATCH] Let frame pacing replace the frame limiter of the settings
+
+VSync in the settings turned the pacing off, and the other limiters slowed
+down the update thread, although the pacing sets the frame rate by itself.
+Now it always uses the limits of Unlimited: up to 1000 updates per second,
+and one frame per refresh unless OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS allows
+more. The setting keeps its value for when frames are not paced.
+
+GameHost.FramePacingActive tells games when the setting has no effect.
+---
+ osu.Framework/Game.cs                         |  3 ++
+ .../Performance/PerformanceOverlay.cs         |  6 ++-
+ osu.Framework/Platform/GameHost.cs            | 38 +++++++++++++++----
+ .../Linux/Wayland/WaylandFramePacing.cs       |  2 +-
+ 4 files changed, 40 insertions(+), 9 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Game.cs b/osu-framework/osu.Framework/Game.cs
+index f3df45232..774be778b 100644
+--- a/osu-framework/osu.Framework/Game.cs
++++ b/osu-framework/osu.Framework/Game.cs
+@@ -396,6 +396,9 @@ public bool OnPressed(KeyBindingPressEvent<FrameworkAction> e)
+                     return true;
+ 
+                 case FrameworkAction.CycleFrameSync:
++                    if (Host.FramePacingActive.Value)
++                        return true;
++
+                     var nextFrameSync = frameSyncMode.Value + 1;
+ 
+                     if (nextFrameSync > FrameSync.Unlimited)
+diff --git a/osu-framework/osu.Framework/Graphics/Performance/PerformanceOverlay.cs b/osu-framework/osu.Framework/Graphics/Performance/PerformanceOverlay.cs
+index 598a2e51f..722164ccd 100644
+--- a/osu-framework/osu.Framework/Graphics/Performance/PerformanceOverlay.cs
++++ b/osu-framework/osu.Framework/Graphics/Performance/PerformanceOverlay.cs
+@@ -35,6 +35,7 @@ internal partial class PerformanceOverlay : FillFlowContainer, IStateful<FrameSt
+         private TextFlowContainer? infoText;
+ 
+         private Bindable<FrameSync> configFrameSync = null!;
++        private IBindable<bool> framePacingActive = null!;
+         private Bindable<ExecutionMode> configExecutionMode = null!;
+         private Bindable<WindowMode> configWindowMode = null!;
+ 
+@@ -70,6 +71,9 @@ protected override void LoadComplete()
+             configFrameSync = config.GetBindable<FrameSync>(FrameworkSetting.FrameSync);
+             configFrameSync.BindValueChanged(_ => updateInfoText());
+ 
++            framePacingActive = host.FramePacingActive.GetBoundCopy();
++            framePacingActive.BindValueChanged(_ => updateInfoText());
++
+             configExecutionMode = config.GetBindable<ExecutionMode>(FrameworkSetting.ExecutionMode);
+             configExecutionMode.BindValueChanged(_ => updateInfoText());
+ 
+@@ -227,7 +231,7 @@ private void updateInfoText()
+             infoText.NewLine();
+ 
+             addHeader("Limiter:");
+-            addValue(configFrameSync.ToString());
++            addValue(framePacingActive.Value ? "Frame pacing" : configFrameSync.ToString());
+             addHeader("Execution:");
+             addValue(configExecutionMode.ToString());
+             addHeader("Mode:");
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index 91e8d7d71..6b0b3199d 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -552,12 +552,26 @@ public void LogGameState(string state)
+         private bool framePacingCreated;
+         private bool? throttlingBeforePacing;
+ 
++        private readonly BindableBool framePacingActive = new BindableBool();
++
++        /// <summary>
++        /// Whether frame pacing sets the frame rate, so that <see cref="FrameworkSetting.FrameSync"/> has no effect.
++        /// Changes on the update thread, at most once, soon after the window gets the focus for the first time.
++        /// </summary>
++        public IBindable<bool> FramePacingActive => framePacingActive;
++
++        /// <summary>
++        /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
++        /// and the other limiters would only slow down the update thread.
++        /// </summary>
++        private FrameSync effectiveFrameSync => framePacing != null ? FrameSync.Unlimited : frameSyncMode.Value;
++
+         /// <summary>
+         /// Returns the frame pacing for this frame, or <c>null</c> when frames are not paced.
+         /// </summary>
+-        private WaylandFramePacing getFramePacing(bool isVrr)
++        private WaylandFramePacing getFramePacing()
+         {
+-            if (!frame_pacing_enabled || isVrr || Renderer.VerticalSync || !IsActive.Value)
++            if (!frame_pacing_enabled || !IsActive.Value)
+                 return null;
+ 
+             if (!framePacingCreated)
+@@ -570,9 +584,19 @@ private WaylandFramePacing getFramePacing(bool isVrr)
+                 Logger.Log(framePacing != null
+                     ? "Pacing draw frames to the display with Wayland presentation feedback."
+                     : "Frame pacing needs Wayland, OpenGL and the presentation-time protocol, so frames are not paced.");
++
++                if (framePacing != null)
++                {
++                    UpdateThread.Scheduler.Add(() =>
++                    {
++                        updateFrameSyncMode();
++                        framePacingActive.Value = true;
++                    });
++                }
+             }
+ 
+-            return framePacing;
++            // Vertical sync from the settings stays on until the update thread applied the change above.
++            return Renderer.VerticalSync ? null : framePacing;
+         }
+ 
+         protected virtual void DrawFrame()
+@@ -580,7 +604,7 @@ protected virtual void DrawFrame()
+             Debug.Assert(Window != null);
+ 
+             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
+-            var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
++            var pacing = willDraw ? getFramePacing() : null;
+ 
+             if (willDraw && pacing == null)
+                 framePacing?.FrameNotPaced();
+@@ -602,7 +626,7 @@ protected virtual void DrawFrame()
+ 
+             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
+             // the monitor's refresh cycle correctly.
+-            bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
++            bool isVrr = effectiveFrameSync == FrameSync.VSyncVRR;
+             Renderer.AllowTearing = windowMode.Value == WindowMode.Fullscreen && !isVrr;
+ 
+             TripleBuffer<DrawNode>.Buffer buffer;
+@@ -1498,7 +1522,7 @@ private void updateFrameSyncMode()
+ 
+             setVSyncMode();
+ 
+-            switch (frameSyncMode.Value)
++            switch (effectiveFrameSync)
+             {
+                 case FrameSync.VSync:
+                     drawLimiter = int.MaxValue;
+@@ -1571,7 +1595,7 @@ private void setVSyncMode()
+         {
+             if (Window == null) return;
+ 
+-            DrawThread.Scheduler.Add(() => Renderer.VerticalSync = frameSyncMode.Value == FrameSync.VSync || frameSyncMode.Value == FrameSync.VSyncVRR);
++            DrawThread.Scheduler.Add(() => Renderer.VerticalSync = effectiveFrameSync == FrameSync.VSync || effectiveFrameSync == FrameSync.VSyncVRR);
+         }
+ 
+         /// <summary>
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+index a84c16ffc..3a0a274ab 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+@@ -77,7 +77,7 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+ 
+             pacer = new FramePacer(readyTimesReported: readyWatcher != null)
+             {
+-                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 0,
++                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 1,
+             };
+ 
+             onDeadline = (_, deadline) => pacer.DeadlineReported(deadline, Now());

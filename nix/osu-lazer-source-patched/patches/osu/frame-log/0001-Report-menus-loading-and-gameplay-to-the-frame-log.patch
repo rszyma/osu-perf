@@ -1,0 +1,60 @@
+From 9532e9e058b4fd2f163bdff1591bc26d61115825 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Wed, 23 Dec 2026 23:32:14 +0100
+Subject: [PATCH] Report menus, loading and gameplay to the frame log
+
+Menus and loading stutter for other reasons than gameplay, and could not
+be told apart in the log.
+---
+ osu.Game/OsuGame.cs             | 4 ++++
+ osu.Game/Screens/Play/Player.cs | 8 ++++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/osu/osu.Game/OsuGame.cs b/osu/osu.Game/OsuGame.cs
+index 9bef35b0ae..e4eba26acd 100644
+--- a/osu/osu.Game/OsuGame.cs
++++ b/osu/osu.Game/OsuGame.cs
+@@ -1867,6 +1867,10 @@ protected virtual void ScreenChanged([CanBeNull] IOsuScreen current, [CanBeNull]
+                     break;
+             }
+ 
++            // Players log their own state.
++            if (newScreen is not Player)
++                Host.LogGameState(newScreen is PlayerLoader ? "loading" : "menu");
++
+             if (current != null)
+             {
+                 OverlayActivationMode.UnbindFrom(current.OverlayActivationMode);
+diff --git a/osu/osu.Game/Screens/Play/Player.cs b/osu/osu.Game/Screens/Play/Player.cs
+index 2490bcdd1a..c400d71b72 100644
+--- a/osu/osu.Game/Screens/Play/Player.cs
++++ b/osu/osu.Game/Screens/Play/Player.cs
+@@ -16,6 +16,7 @@
+ using osu.Framework.Graphics;
+ using osu.Framework.Graphics.Containers;
+ using osu.Framework.Logging;
++using osu.Framework.Platform;
+ using osu.Framework.Screens;
+ using osu.Framework.Threading;
+ using osu.Game.Audio;
+@@ -141,6 +142,9 @@ public override bool RequiresPortraitOrientation
+         [Resolved]
+         private OsuGameBase game { get; set; }
+ 
++        [Resolved]
++        private GameHost host { get; set; }
++
+         public GameplayState GameplayState { get; private set; }
+ 
+         private Ruleset ruleset;
+@@ -563,6 +567,10 @@ private void updateGameplayState()
+ 
+             localUserPlaying.Value = playingState.Value == LocalUserPlayingState.Playing;
+             OverlayActivationMode.Value = playingState.Value == LocalUserPlayingState.Playing ? OverlayActivation.Disabled : OverlayActivation.UserTriggered;
++
++            // Unlike the state above, this is also for replays. OsuGame logs the state of the other screens.
++            if (this.IsCurrentScreen())
++                host.LogGameState(DrawableRuleset.IsPaused.Value ? "paused" : DrawableRuleset.HasReplayLoaded.Value ? "replay" : "playing");
+         }
+ 
+         private void updateSampleDisabledState()

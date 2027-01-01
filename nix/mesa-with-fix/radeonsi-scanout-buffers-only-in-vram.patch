@@ -1,0 +1,43 @@
+Generated-by: LLM
+
+radeonsi: on APUs, scanout buffers only in VRAM, so that amdgpu does not refuse an async flip between
+VRAM and GTT (amdgpu_dm_crtc_mem_type_changed in the kernel). Not reported upstream yet.
+
+--- a/src/gallium/drivers/radeonsi/si_buffer.c
++++ b/src/gallium/drivers/radeonsi/si_buffer.c
+@@ -80,6 +80,14 @@ void si_init_resource_fields(struct si_screen *sscreen, struct si_resource *res,
+       res->flags |= RADEON_FLAG_NO_CPU_ACCESS | RADEON_FLAG_GTT_WC;
+    }
+ 
++   /* amdgpu refuses an async flip between buffers in VRAM and GTT. On APUs, the kernel uses both
++    * once VRAM is full, so don't allow GTT, unless a few swapchains would fill VRAM.
++    */
++   if (res->b.b.bind & PIPE_BIND_SCANOUT && res->domains == RADEON_DOMAIN_VRAM &&
++       !sscreen->info.has_dedicated_vram &&
++       size * 32 <= (uint64_t)sscreen->info.vram_size_kb * 1024)
++      res->flags |= RADEON_FLAG_ONLY_VRAM;
++
+    /* Displayable and shareable surfaces are not suballocated. */
+    if (res->b.b.bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT))
+       res->flags |= RADEON_FLAG_NO_SUBALLOC; /* shareable */
+--- a/src/gallium/include/winsys/radeon_winsys.h
++++ b/src/gallium/include/winsys/radeon_winsys.h
+@@ -73,6 +73,7 @@ enum radeon_bo_flag
+   RADEON_FLAG_GFX12_ALLOW_DCC = (1 << 12), /* allow DCC, VRAM only */
+   RADEON_FLAG_CLEAR_VRAM = (1 << 13),
+   RADEON_FLAG_NO_VMA = (1 << 14), /* frontend assigns addresses */
++  RADEON_FLAG_ONLY_VRAM = (1 << 15), /* don't allow GTT on APUs either */
+ };
+ 
+ static inline void
+--- a/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
++++ b/src/gallium/winsys/amdgpu/drm/amdgpu_bo.c
+@@ -618,7 +618,7 @@ static struct amdgpu_winsys_bo *amdgpu_create_bo(struct amdgpu_winsys *aws,
+        * shared with the OS, allow VRAM placements too. The idea is not to use
+        * VRAM usefully, but to use it so that it's not unused and wasted.
+        */
+-      if (!aws->info.has_dedicated_vram)
++      if (!aws->info.has_dedicated_vram && !(flags & RADEON_FLAG_ONLY_VRAM))
+          request.preferred_heap |= AMDGPU_GEM_DOMAIN_GTT;
+    }
+ 

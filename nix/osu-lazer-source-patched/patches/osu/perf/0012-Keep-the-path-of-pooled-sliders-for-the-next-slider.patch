@@ -1,0 +1,28 @@
+From 1ff6983b0e82d090538d3a69b20a11a087795d21 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 10:32:59 +0100
+Subject: [PATCH] Keep the path of pooled sliders for the next slider
+
+Each slider which went away disposed its path with the frame buffer, texture
+and vertex buffers, although the slider itself is pooled. The next slider had
+to create them again in the frame in which it appeared.
+---
+ osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSlider.cs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/osu/osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSlider.cs b/osu/osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSlider.cs
+index e22e1d2001..1cad85de7e 100644
+--- a/osu/osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSlider.cs
++++ b/osu/osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSlider.cs
+@@ -287,7 +287,10 @@ protected override void UpdateAfterChildren()
+         public override void OnKilled()
+         {
+             base.OnKilled();
+-            SliderBody?.RecyclePath();
++
++            // A pooled slider draws its next path with the same resources, so only as many are kept as sliders were visible at once.
++            if (!IsInPool)
++                SliderBody?.RecyclePath();
+         }
+ 
+         protected override void CheckForResult(bool userTriggered, double timeOffset)

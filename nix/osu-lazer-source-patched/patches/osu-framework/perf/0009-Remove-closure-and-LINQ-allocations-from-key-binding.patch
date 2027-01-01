@@ -1,0 +1,168 @@
+From 57efcd83effa32dd09ee262f79972af7102b50e6 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 06:41:23 +0000
+Subject: [PATCH] Remove closure and LINQ allocations from key binding press
+ and release
+
+Each key binding press and release allocated delegates for lambdas, LINQ
+iterators and a filtered copy of the release queue.
+
+BenchmarkKeyPressProcessing: 1.44 KB -> 1.01 KB allocated and
+28.3 us -> 27.0 us per press and release.
+
+At 10 key presses per second: 4 KB/s less garbage.
+---
+ .../Input/Bindings/KeyBindingContainer.cs     | 95 ++++++++++++++++---
+ 1 file changed, 82 insertions(+), 13 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs b/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
+index b4a6e7401..7600e1f41 100644
+--- a/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
++++ b/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
+@@ -228,7 +228,7 @@ private bool handleNewPressed(InputState state, InputKey newKey, Vector2? scroll
+ 
+                     // Don't allow a binding to fire if any of its non-modifier keys were
+                     // already consumed by a previous binding that hasn't been fully released yet.
+-                    if (binding.KeyCombination.Keys.Any(key => !KeyCombination.IsModifierKey(key) && bindingInitiatingKeys.Contains(key)))
++                    if (hasInitiatingKey(binding))
+                         continue;
+ 
+                     if (binding.KeyCombination.IsPressed(pressedCombination, state, matchingMode))
+@@ -298,6 +298,17 @@ private bool handleNewPressed(InputState state, InputKey newKey, Vector2? scroll
+             return handled;
+         }
+ 
++        private bool hasInitiatingKey(IKeyBinding binding)
++        {
++            foreach (var key in binding.KeyCombination.Keys)
++            {
++                if (!KeyCombination.IsModifierKey(key) && bindingInitiatingKeys.Contains(key))
++                    return true;
++            }
++
++            return false;
++        }
++
+         private static float getScrollAmount(InputKey newKey, Vector2? scrollDelta)
+         {
+             switch (newKey)
+@@ -329,16 +340,10 @@ protected virtual Drawable PropagatePressed(IEnumerable<Drawable> drawables, Inp
+                 pressedActions.Add(pressed);
+ 
+                 if (scrollAmount != 0)
+-                {
+-                    var scrollEvent = new KeyBindingScrollEvent<T>(state, pressed, scrollAmount, isPrecise);
+-                    handled = drawables.FirstOrDefault(d => triggerKeyBindingEvent(d, scrollEvent));
+-                }
++                    handled = triggerUntilHandled(drawables, new KeyBindingScrollEvent<T>(state, pressed, scrollAmount, isPrecise));
+ 
+                 if (handled == null)
+-                {
+-                    var pressEvent = new KeyBindingPressEvent<T>(state, pressed, repeat);
+-                    handled = drawables.FirstOrDefault(d => triggerKeyBindingEvent(d, pressEvent));
+-                }
++                    handled = triggerUntilHandled(drawables, new KeyBindingPressEvent<T>(state, pressed, repeat));
+             }
+ 
+             if (handled != null && Logger.Level <= LogLevel.Debug)
+@@ -347,6 +352,29 @@ protected virtual Drawable PropagatePressed(IEnumerable<Drawable> drawables, Inp
+             return handled;
+         }
+ 
++        private Drawable triggerUntilHandled(IEnumerable<Drawable> drawables, KeyBindingEvent<T> e)
++        {
++            // Avoid boxing the enumerator of the usual list.
++            if (drawables is List<Drawable> list)
++            {
++                foreach (var d in list)
++                {
++                    if (triggerKeyBindingEvent(d, e))
++                        return d;
++                }
++
++                return null;
++            }
++
++            foreach (var d in drawables)
++            {
++                if (triggerKeyBindingEvent(d, e))
++                    return d;
++            }
++
++            return null;
++        }
++
+         /// <summary>
+         /// Releases all pressed actions.
+         /// Note that the relevant key bindings remain in a pressed state by the user and are not released by this method.
+@@ -382,7 +410,17 @@ private void handleNewReleased(InputState state, InputKey releasedKey)
+                 if (pressedInputKeys.Count == 0 || !binding.KeyCombination.IsPressed(pressedCombination, state, KeyCombinationMatchingMode.Any))
+                 {
+                     pressedBindings.RemoveAt(i--);
+-                    PropagateReleased(getInputQueue(binding).Where(d => d.IsRootedAt(this)), state, binding.GetAction<T>());
++
++                    releaseTargets.Clear();
++
++                    foreach (var d in getInputQueue(binding))
++                    {
++                        if (d.IsRootedAt(this))
++                            releaseTargets.Add(d);
++                    }
++
++                    PropagateReleased(releaseTargets, state, binding.GetAction<T>());
++                    releaseTargets.Clear();
+                     keyBindingQueues[binding].Clear();
+                 }
+             }
+@@ -393,17 +431,48 @@ protected virtual void PropagateReleased(IEnumerable<Drawable> drawables, InputS
+             // we either want multiple release events due to the simultaneous mode, or we only want one when we
+             // - were pressed (as an action)
+             // - are the last pressed binding with this action
+-            if (simultaneousMode == SimultaneousBindingMode.All || (pressedActions.Contains(released) && pressedBindings.All(b => !EqualityComparer<T>.Default.Equals(b.GetAction<T>(), released))))
++            if (simultaneousMode == SimultaneousBindingMode.All || (pressedActions.Contains(released) && !isBound(released)))
+             {
+                 var releaseEvent = new KeyBindingReleaseEvent<T>(state, released);
+ 
+-                foreach (var d in drawables.OfType<IKeyBindingHandler<T>>())
+-                    triggerKeyBindingEvent(d, releaseEvent);
++                // Avoid boxing the enumerator of the usual list.
++                if (drawables is List<Drawable> list)
++                {
++                    foreach (var d in list)
++                    {
++                        if (d is IKeyBindingHandler<T>)
++                            triggerKeyBindingEvent(d, releaseEvent);
++                    }
++                }
++                else
++                {
++                    foreach (var d in drawables)
++                    {
++                        if (d is IKeyBindingHandler<T>)
++                            triggerKeyBindingEvent(d, releaseEvent);
++                    }
++                }
+ 
+                 pressedActions.Remove(released);
+             }
+         }
+ 
++        private readonly List<Drawable> releaseTargets = new List<Drawable>();
++
++        /// <summary>
++        /// Whether any pressed binding has <paramref name="action"/>.
++        /// </summary>
++        private bool isBound(T action)
++        {
++            foreach (var b in pressedBindings)
++            {
++                if (EqualityComparer<T>.Default.Equals(b.GetAction<T>(), action))
++                    return true;
++            }
++
++            return false;
++        }
++
+         public void TriggerReleased(T released) => PropagateReleased(KeyBindingInputQueue, GetContainingInputManager()?.CurrentState ?? new InputState(), released);
+ 
+         public Drawable TriggerPressed(T pressed)

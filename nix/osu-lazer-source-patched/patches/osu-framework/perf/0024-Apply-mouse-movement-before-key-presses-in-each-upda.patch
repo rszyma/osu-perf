@@ -1,0 +1,58 @@
+From a380f25d0e4332c400713ada34cf37720813e1c3 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 10:24:34 +0100
+Subject: [PATCH] Apply mouse movement before key presses in each update frame
+
+The inputs of a frame are applied handler by handler, and the keyboard
+was first. A key press thus saw the cursor position of the previous
+frame, even if the mouse moved before the press. In osu!, a click with
+the keyboard while the cursor arrives at a circle could miss it.
+
+The keyboard now comes after the tablet, pen and mouse. The Windows
+mouse handler takes the place of the base one instead of going last.
+
+The other side: a modifier key pressed in the same frame as a mouse
+button or a scroll now applies after it.
+---
+ osu.Framework/Platform/SDLGameHost.cs             | 6 +++++-
+ osu.Framework/Platform/Windows/WindowsGameHost.cs | 3 +--
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/SDLGameHost.cs b/osu-framework/osu.Framework/Platform/SDLGameHost.cs
+index fdc3e6ab4..b2a6001dc 100644
+--- a/osu-framework/osu.Framework/Platform/SDLGameHost.cs
++++ b/osu-framework/osu.Framework/Platform/SDLGameHost.cs
+@@ -43,7 +43,6 @@ protected override Clipboard CreateClipboard()
+ 
+         protected override IEnumerable<InputHandler> CreateAvailableInputHandlers()
+         {
+-            yield return new KeyboardHandler();
+             // tablet should get priority over mouse to correctly handle cases where tablet drivers report as mice as well.
+             yield return new OpenTabletDriverHandler();
+ 
+@@ -51,6 +50,11 @@ protected override IEnumerable<InputHandler> CreateAvailableInputHandlers()
+                 yield return new PenHandler();
+ 
+             yield return new MouseHandler();
++
++            // inputs are applied in the order of the handlers. the keyboard comes after the handlers which move the cursor,
++            // so that a key press happens at the latest cursor position, not at the one of the previous frame.
++            yield return new KeyboardHandler();
++
+             yield return new TouchHandler();
+             yield return new JoystickHandler();
+             yield return new MidiHandler();
+diff --git a/osu-framework/osu.Framework/Platform/Windows/WindowsGameHost.cs b/osu-framework/osu.Framework/Platform/Windows/WindowsGameHost.cs
+index f27fd1c4d..0e9c5df69 100644
+--- a/osu-framework/osu.Framework/Platform/Windows/WindowsGameHost.cs
++++ b/osu-framework/osu.Framework/Platform/Windows/WindowsGameHost.cs
+@@ -70,8 +70,7 @@ protected override IEnumerable<InputHandler> CreateAvailableInputHandlers()
+         {
+             // for windows platforms we want to override the relative mouse event handling behaviour.
+             return base.CreateAvailableInputHandlers()
+-                       .Where(t => !(t is MouseHandler))
+-                       .Concat(new InputHandler[] { new WindowsMouseHandler() });
++                       .Select(t => t is MouseHandler ? new WindowsMouseHandler() : t);
+         }
+ 
+         protected override IRenderer CreateGLRenderer() => new WindowsGLRenderer(this);

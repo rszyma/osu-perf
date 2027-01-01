@@ -1,0 +1,216 @@
+From e12f56a5045ecfc53ea57b9018e217b6870d7335 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Tue, 24 Nov 2026 02:01:54 +0000
+Subject: [PATCH] Format rolling score and accuracy counters without allocating
+ strings
+
+While a counter rolls, it formats a new string in each update frame.
+The score counter rolls after most judgements, so this is about 1000
+strings per second during gameplay at 1000 Hz.
+
+Score and accuracy counters now write the text into a buffer and pass it
+to SpriteText.SetText, which needs a framework with that method.
+
+Estimated latency improvement: 0.00ms on average. It removes garbage
+which made gen0 collections, each a pause of all threads.
+Garbage in an osu! autoplay test at 1000 Hz: 294 -> 267 KB/s.
+Gen0 collections there: one every 23 s -> one every 26 s
+(about 7 MB gen0 budget and 4.5ms pause each).
+
+Assisted-by: Claude Code (claude-opus-5-5)
+---
+ .../UserInterface/PercentageCounter.cs        | 13 ++++++++
+ .../Graphics/UserInterface/RollingCounter.cs  | 22 ++++++++++++-
+ .../Graphics/UserInterface/ScoreCounter.cs    |  4 +++
+ .../Screens/Play/HUD/ArgonAccuracyCounter.cs  | 32 +++++++++++++++----
+ .../Play/HUD/ArgonCounterTextComponent.cs     |  2 ++
+ .../Screens/Play/HUD/ArgonScoreCounter.cs     |  3 ++
+ 6 files changed, 69 insertions(+), 7 deletions(-)
+
+diff --git a/osu/osu.Game/Graphics/UserInterface/PercentageCounter.cs b/osu/osu.Game/Graphics/UserInterface/PercentageCounter.cs
+index 1f9103b3bd..de2d9283d1 100644
+--- a/osu/osu.Game/Graphics/UserInterface/PercentageCounter.cs
++++ b/osu/osu.Game/Graphics/UserInterface/PercentageCounter.cs
+@@ -2,6 +2,8 @@
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
++using System.Globalization;
++using osu.Framework.Allocation;
+ using osu.Framework.Graphics;
+ using osu.Framework.Localisation;
+ using osu.Game.Graphics.Sprites;
+@@ -28,8 +30,19 @@ public PercentageCounter()
+             Current.Value = DisplayedCount = 1.0f;
+         }
+ 
++        [Resolved]
++        private LocalisationManager? localisation { get; set; }
++
+         protected override LocalisableString FormatCount(double count) => count.FormatAccuracy();
+ 
++        protected override bool TryFormatCount(double count, Span<char> destination, out int charsWritten)
++        {
++            // Matches FormatAccuracy, which formats with the culture of the current language.
++            var culture = localisation?.CurrentParameters.Value.Store?.EffectiveCulture ?? CultureInfo.InvariantCulture;
++
++            return count.FloorToDecimalDigits(4).TryFormat(destination, out charsWritten, "0.00%", culture);
++        }
++
+         protected override double GetProportionalDuration(double currentValue, double newValue)
+         {
+             return Math.Abs(currentValue - newValue) * RollingDuration * 100.0f;
+diff --git a/osu/osu.Game/Graphics/UserInterface/RollingCounter.cs b/osu/osu.Game/Graphics/UserInterface/RollingCounter.cs
+index b1fdbfd0d2..5b3b845133 100644
+--- a/osu/osu.Game/Graphics/UserInterface/RollingCounter.cs
++++ b/osu/osu.Game/Graphics/UserInterface/RollingCounter.cs
+@@ -84,7 +84,16 @@ private void load()
+ 
+         protected virtual void UpdateDisplay()
+         {
+-            displayedCountText?.Text = FormatCount(DisplayedCount);
++            if (displayedCountText == null)
++                return;
++
++            // Rolling counters change in each frame while they roll, so avoid a string for each value where possible.
++            Span<char> buffer = stackalloc char[64];
++
++            if (TryFormatCount(DisplayedCount, buffer, out int charsWritten))
++                displayedCountText.SetText(buffer[..charsWritten]);
++            else
++                displayedCountText.Text = FormatCount(DisplayedCount);
+         }
+ 
+         protected override void LoadComplete()
+@@ -147,6 +156,17 @@ protected virtual LocalisableString FormatCount(T count)
+             return count.ToString();
+         }
+ 
++        /// <summary>
++        /// Writes the text which <see cref="FormatCount"/> would return into <paramref name="destination"/>.
++        /// This lets the counter display the count without allocating a string.
++        /// </summary>
++        /// <returns>Whether the count was written. If <c>false</c>, <see cref="FormatCount"/> is used.</returns>
++        protected virtual bool TryFormatCount(T count, Span<char> destination, out int charsWritten)
++        {
++            charsWritten = 0;
++            return false;
++        }
++
+         /// <summary>
+         /// Called when the count is updated to add a transformer that changes the value of the visible count (i.e.
+         /// implement the rollover animation).
+diff --git a/osu/osu.Game/Graphics/UserInterface/ScoreCounter.cs b/osu/osu.Game/Graphics/UserInterface/ScoreCounter.cs
+index 62cdefda43..0269a9bcc6 100644
+--- a/osu/osu.Game/Graphics/UserInterface/ScoreCounter.cs
++++ b/osu/osu.Game/Graphics/UserInterface/ScoreCounter.cs
+@@ -3,6 +3,7 @@
+ 
+ #nullable disable
+ 
++using System;
+ using osu.Framework.Bindables;
+ using osu.Framework.Graphics;
+ using osu.Framework.Localisation;
+@@ -40,6 +41,9 @@ protected override double GetProportionalDuration(long currentValue, long newVal
+ 
+         protected override LocalisableString FormatCount(long count) => count.ToString(formatString);
+ 
++        protected override bool TryFormatCount(long count, Span<char> destination, out int charsWritten)
++            => count.TryFormat(destination, out charsWritten, formatString);
++
+         protected override OsuSpriteText CreateSpriteText()
+             => base.CreateSpriteText().With(s => s.Font = s.Font.With(fixedWidth: true));
+     }
+diff --git a/osu/osu.Game/Screens/Play/HUD/ArgonAccuracyCounter.cs b/osu/osu.Game/Screens/Play/HUD/ArgonAccuracyCounter.cs
+index bb46cd9f86..5091d0763f 100644
+--- a/osu/osu.Game/Screens/Play/HUD/ArgonAccuracyCounter.cs
++++ b/osu/osu.Game/Screens/Play/HUD/ArgonAccuracyCounter.cs
+@@ -1,6 +1,8 @@
+ // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
++using System.Globalization;
+ using osu.Framework.Bindables;
+ using osu.Framework.Extensions.LocalisationExtensions;
+ using osu.Framework.Graphics;
+@@ -11,6 +13,7 @@
+ using osu.Game.Localisation.SkinComponents;
+ using osu.Game.Resources.Localisation.Web;
+ using osu.Game.Skinning;
++using osu.Game.Utils;
+ using osuTK;
+ 
+ namespace osu.Game.Screens.Play.HUD
+@@ -32,6 +35,10 @@ public partial class ArgonAccuracyCounter : GameplayAccuracyCounter, ISerialisab
+ 
+         public bool UsesFixedAnchor { get; set; }
+ 
++        // The text component splits the text at '.', as LocalisableString.ToString() formats with the invariant culture.
++        protected override bool TryFormatCount(double count, Span<char> destination, out int charsWritten)
++            => count.FloorToDecimalDigits(4).TryFormat(destination, out charsWritten, "0.00%", CultureInfo.InvariantCulture);
++
+         protected override IHasText CreateText() => new ArgonAccuracyTextComponent
+         {
+             WireframeOpacity = { BindTarget = WireframeOpacity },
+@@ -51,13 +58,26 @@ private partial class ArgonAccuracyTextComponent : CompositeDrawable, IHasText
+             public LocalisableString Text
+             {
+                 get => wholePart.Text;
+-                set
+-                {
+-                    string[] split = value.ToString().Replace("%", string.Empty).Split(".");
++                set => SetText(value.ToString());
++            }
++
++            public void SetText(ReadOnlySpan<char> text)
++            {
++                int percent = text.IndexOf('%');
++                if (percent >= 0)
++                    text = text[..percent];
++
++                int dot = text.IndexOf('.');
++                if (dot < 0)
++                    dot = text.Length;
++
++                wholePart.SetText(text[..dot]);
+ 
+-                    wholePart.Text = split[0];
+-                    fractionPart.Text = "." + split[1];
+-                }
++                // The fraction part shows its dot.
++                Span<char> fraction = stackalloc char[Math.Max(1, text.Length - dot)];
++                fraction[0] = '.';
++                text[Math.Min(dot + 1, text.Length)..].CopyTo(fraction[1..]);
++                fractionPart.SetText(fraction);
+             }
+ 
+             public ArgonAccuracyTextComponent()
+diff --git a/osu/osu.Game/Screens/Play/HUD/ArgonCounterTextComponent.cs b/osu/osu.Game/Screens/Play/HUD/ArgonCounterTextComponent.cs
+index d55bf46f97..d78b732d88 100644
+--- a/osu/osu.Game/Screens/Play/HUD/ArgonCounterTextComponent.cs
++++ b/osu/osu.Game/Screens/Play/HUD/ArgonCounterTextComponent.cs
+@@ -38,6 +38,8 @@ public LocalisableString Text
+             set => textPart.Text = value;
+         }
+ 
++        public void SetText(ReadOnlySpan<char> text) => textPart.SetText(text);
++
+         /// <summary>
+         /// The template for the wireframe displayed behind the <see cref="Text"/>.
+         /// Any character other than a dot is interpreted to mean a full segmented display "wireframe".
+diff --git a/osu/osu.Game/Screens/Play/HUD/ArgonScoreCounter.cs b/osu/osu.Game/Screens/Play/HUD/ArgonScoreCounter.cs
+index 9578b58363..09495719fa 100644
+--- a/osu/osu.Game/Screens/Play/HUD/ArgonScoreCounter.cs
++++ b/osu/osu.Game/Screens/Play/HUD/ArgonScoreCounter.cs
+@@ -35,6 +35,9 @@ public partial class ArgonScoreCounter : GameplayScoreCounter, ISerialisableDraw
+ 
+         protected override LocalisableString FormatCount(long count) => count.ToString();
+ 
++        protected override bool TryFormatCount(long count, Span<char> destination, out int charsWritten)
++            => count.TryFormat(destination, out charsWritten);
++
+         protected override IHasText CreateText() => scoreText = new ArgonScoreTextComponent(Anchor.TopRight, BeatmapsetsStrings.ShowScoreboardHeadersScore.ToUpper())
+         {
+             WireframeOpacity = { BindTarget = WireframeOpacity },

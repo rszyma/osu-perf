@@ -1,0 +1,1070 @@
+From 18519dd9b84a74eb9d0757339d401a34f73e7983 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 11:03:53 +0100
+Subject: [PATCH] Write what frame pacing does to the frame log
+
+The pacing already follows each frame to the screen, so the log takes the
+times from it, and not from a second watcher of its own. For paced frames,
+it now also has:
+
+- which shown frames were paced
+- the plan and the steps of the frames which came too late
+- how long the draw thread waited for a CPU after its sleep
+---
+ .../Input/PendingInputQueueTest.cs            |  22 +++
+ .../Platform/WaylandFrameLogTest.cs           |  93 ++++++++-----
+ osu.Framework/Platform/GameHost.cs            |  72 +++-------
+ .../Platform/Linux/Wayland/WaylandFrameLog.cs |  73 +++++++---
+ .../Linux/Wayland/WaylandFramePacing.cs       |  90 ++++++++++--
+ .../Linux/Wayland/WaylandFrameTiming.cs       | 131 ------------------
+ osu.Framework/Threading/AudioThread.cs        |  21 +--
+ osu.Framework/Timing/FramePacer.cs            |  10 ++
+ 8 files changed, 255 insertions(+), 257 deletions(-)
+ delete mode 100644 osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs b/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs
+index 543ad8f3f..e28b0afb1 100644
+--- a/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs
++++ b/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs
+@@ -2,6 +2,7 @@
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
++using System.Collections.Generic;
+ using System.Diagnostics;
+ using System.Threading;
+ using NUnit.Framework;
+@@ -68,6 +69,27 @@ public void TestDelayedInputCanBeDequeuedAtTheReportedTime()
+             Assert.That(queue.TryDequeue(out _), Is.True);
+         }
+ 
++        [Test]
++        public void TestReportsWhenDequeuedPressesWereEnqueued([Values(0, 50)] int delay)
++        {
++            var arrivals = new List<long>();
++            var queue = new PendingInputQueue { Delay = TimeSpan.FromMilliseconds(delay), ButtonPressDequeued = arrivals.Add };
++
++            long before = Stopwatch.GetTimestamp();
++            queue.Enqueue(new KeyboardKeyInput(Key.Z, true));
++            long after = Stopwatch.GetTimestamp();
++            queue.Enqueue(new KeyboardKeyInput(Key.Z, false));
++            queue.Enqueue(new MousePositionAbsoluteInput());
++
++            Assert.That(arrivals, Is.Empty);
++
++            for (int i = 0; i < 3; i++)
++                dequeue(queue);
++
++            Assert.That(arrivals, Has.Count.EqualTo(1));
++            Assert.That(arrivals[0], Is.InRange(before, after));
++        }
++
+         private static IInput? dequeue(PendingInputQueue queue)
+         {
+             IInput? input = null;
+diff --git a/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs b/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
+index e5b1870cf..e694c833d 100644
+--- a/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
++++ b/osu-framework/osu.Framework.Tests/Platform/WaylandFrameLogTest.cs
+@@ -14,6 +14,7 @@
+ using osu.Framework.Platform;
+ using osu.Framework.Platform.Linux.Native;
+ using osu.Framework.Platform.Linux.Wayland;
++using osu.Framework.Timing;
+ 
+ namespace osu.Framework.Tests.Platform
+ {
+@@ -69,9 +70,9 @@ public void TestHeader()
+         {
+             File.WriteAllText(path, "from the last run\n");
+ 
+-            long before = WaylandFrameTiming.Now();
++            long before = WaylandFramePacing.Now();
+             create(path).Dispose();
+-            long after = WaylandFrameTiming.Now();
++            long after = WaylandFramePacing.Now();
+ 
+             var header = readLines().Single();
+ 
+@@ -92,15 +93,15 @@ public void TestFramesAndPresses()
+                 log.UpdateFrameStarted(start + 10);
+                 log.PressHandled(start + 1);
+ 
+-                draw(log, 0, start);
++                draw(log, 0, start, true);
+                 log.GpuFinished(0, start + 60);
+                 log.Presented(0, start + 70, refresh, true);
+ 
+-                draw(log, 1, start + 100);
++                draw(log, 1, start + 100, false);
+                 log.GpuFinished(1, start + 160);
+                 log.Presented(1, start + 170, refresh, true);
+ 
+-                draw(log, 2, start + 200, updateKnown: false);
++                draw(log, 2, start + 200, null, updateKnown: false);
+                 log.GpuFinished(2, start + 260);
+                 log.Presented(2, start + 270, refresh, true);
+ 
+@@ -118,9 +119,9 @@ public void TestFramesAndPresses()
+ 
+             Assert.That(line["frames"]!.Select(f => f.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
+             {
+-                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},\"shown\":{start + 70},\"paced\":false}}",
+-                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},{no_times},\"shown\":{start + 170},\"paced\":false}}",
+-                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},{no_times},\"shown\":{start + 270},\"paced\":false}}",
++                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},\"shown\":{start + 70},\"primary\":true}}",
++                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},{no_times},\"shown\":{start + 170},\"primary\":false}}",
++                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},{no_times},\"shown\":{start + 270},\"primary\":null}}",
+             }));
+ 
+             Assert.That(line["presses"]!.Select(p => p.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
+@@ -141,7 +142,7 @@ public void TestThreadTimes()
+             using (var log = create(path))
+             {
+                 log.CloseLineIfDue(start);
+-                log.DrawStarted(start + 30, new ThreadTimes(100, 200, 300));
++                log.DrawStarted(start + 30, true, beforeSleep: new ThreadTimes(99, 198, 297), drawThread: new ThreadTimes(100, 200, 300));
+                 log.UpdateFrameTaken(start + 10, start + 20, new ThreadTimes(4, 5, 6));
+                 log.SwapCalled(0, start + 50, new ThreadTimes(107, 208, 309));
+                 log.Presented(0, start + 70, refresh, true);
+@@ -150,8 +151,8 @@ public void TestThreadTimes()
+ 
+             var frame = readLines()[1]["frames"]!.Single();
+ 
+-            Assert.That(new[] { "update_cpu", "update_wait", "update_gc", "draw_cpu", "draw_wait", "draw_gc" }.Select(name => (long)frame[name]!),
+-                Is.EqualTo(new long[] { 4, 5, 6, 7, 8, 9 }));
++            Assert.That(new[] { "update_cpu", "update_wait", "update_gc", "draw_cpu", "draw_wait", "draw_gc", "start_wait" }.Select(name => (long)frame[name]!),
++                Is.EqualTo(new long[] { 4, 5, 6, 7, 8, 9, 2 }));
+         }
+ 
+         [Test]
+@@ -188,7 +189,7 @@ public void TestGameTime()
+ 
+                 foreach ((ulong frame, long? time) in new[] { (0ul, first), (1ul, second) })
+                 {
+-                    log.DrawStarted(start + 30);
++                    log.DrawStarted(start + 30, true);
+                     log.UpdateFrameTaken(start + 10, start + 20, gameTime: time);
+                     log.SwapCalled(frame, start + 50);
+                     log.Presented(frame, start + 70, refresh, true);
+@@ -208,12 +209,12 @@ public void TestGpuTimeAfterPresentation()
+             {
+                 log.CloseLineIfDue(start);
+ 
+-                draw(log, 0, start);
++                draw(log, 0, start, true);
+                 log.Presented(0, start + 70, refresh, true);
+                 log.GpuFinished(0, start + 60);
+ 
+                 // The GPU time of this one comes only after the line is closed.
+-                draw(log, 1, start + second - 100);
++                draw(log, 1, start + second - 100, true);
+                 log.Presented(1, start + second - 30, refresh, true);
+                 closeLine(log, start + second, 2);
+ 
+@@ -235,19 +236,19 @@ public void TestGpuTimeNeverArrives()
+             {
+                 log.CloseLineIfDue(start);
+ 
+-                draw(log, 0, start);
++                draw(log, 0, start, true);
+                 log.GpuFinished(0, start + 60);
+                 log.Presented(0, start + 70, refresh, true);
+ 
+                 // A later frame has a time, so this one has none.
+-                draw(log, 1, start + 100);
++                draw(log, 1, start + 100, true);
+                 log.Presented(1, start + 170, refresh, true);
+-                draw(log, 2, start + 200);
++                draw(log, 2, start + 200, true);
+                 log.GpuFinished(2, start + 260);
+                 log.Presented(2, start + 270, refresh, true);
+ 
+                 // No frame has a time after this one, so it is only given up in the next line.
+-                draw(log, 3, start + 300);
++                draw(log, 3, start + 300, true);
+                 log.Presented(3, start + 370, refresh, true);
+ 
+                 closeLine(log, start + second, 2);
+@@ -267,7 +268,7 @@ public void TestWithoutGpuTimes()
+             using (var log = create(path))
+             {
+                 log.CloseLineIfDue(start);
+-                draw(log, 0, start + second - 100);
++                draw(log, 0, start + second - 100, true);
+                 log.Presented(0, start + second - 30, refresh, true);
+                 closeLine(log, start + second, 2);
+             }
+@@ -284,7 +285,7 @@ public void TestDiscardedFrames()
+ 
+                 for (ulong i = 0; i < 4; i++)
+                 {
+-                    draw(log, i, start + (long)i * 100);
++                    draw(log, i, start + (long)i * 100, i == 3);
+                     log.GpuFinished(i, start + (long)i * 100 + 60);
+                 }
+ 
+@@ -306,6 +307,36 @@ public void TestDiscardedFrames()
+             Assert.That(lines[2]["frames"], Is.Empty);
+         }
+ 
++        [Test]
++        public void TestLateFrames()
++        {
++            using (var log = create(path))
++            {
++                log.CloseLineIfDue(start);
++
++                draw(log, 0, start, true, plan: new FramePlan(start + 25, start + 55, start + 90));
++                log.GpuFinished(0, start + 60);
++                draw(log, 1, start + 100, false);
++                draw(log, 2, start + 200, null);
++                draw(log, 3, start + 300, true);
++
++                log.Presented(3, start + 370, refresh, true);
++                log.Discarded(0);
++                // A backup, and a frame which was not paced.
++                log.Discarded(1);
++                log.Discarded(2);
++                closeLine(log, start + second, 2);
++            }
++
++            var lines = readLines();
++
++            assertCounts(lines[1], 4, 3, 0);
++            Assert.That(lines[1]["late"]!.Single().ToString(Newtonsoft.Json.Formatting.None), Is.EqualTo(
++                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},"
++                + $"\"planned\":{start + 25},\"target\":{start + 55},\"vblank\":{start + 90}}}"));
++            Assert.That(lines[2]["late"], Is.Empty);
++        }
++
+         [Test]
+         public void TestGameStates()
+         {
+@@ -355,7 +386,7 @@ public void TestSounds()
+         [Test]
+         public void TestPlayedSamples()
+         {
+-            long before = WaylandFrameTiming.Now();
++            long before = WaylandFramePacing.Now();
+ 
+             using (var log = create(path))
+             {
+@@ -370,12 +401,12 @@ public void TestPlayedSamples()
+ 
+             Assert.That((long)played["update"]!, Is.EqualTo(start + 10));
+             Assert.That((long)played["called"]!, Is.EqualTo(start + 15));
+-            Assert.That((long)played["started"]!, Is.InRange(before, WaylandFrameTiming.Now()));
++            Assert.That((long)played["started"]!, Is.InRange(before, WaylandFramePacing.Now()));
+             Assert.That(lines[2]["played"], Is.Empty);
+         }
+ 
+         [Test]
+-        public void TestManyGameStatesWithoutFrames()
++        public void TestManyGameStatesWithoutPacing()
+         {
+             using (var log = create(path))
+             {
+@@ -403,7 +434,7 @@ public void TestCountsWhatDoesNotFit()
+ 
+                 for (int i = 0; i < WaylandFrameLog.MAX_FRAMES_PER_LINE + extra; i++)
+                 {
+-                    draw(log, (ulong)i, start + i * 100);
++                    draw(log, (ulong)i, start + i * 100, true);
+                     log.Presented((ulong)i, start + i * 100 + 70, refresh, true);
+                 }
+ 
+@@ -420,7 +451,7 @@ public void TestCountsWhatDoesNotFit()
+         }
+ 
+         [Test]
+-        public void TestPressWithoutFramesIsNotLogged()
++        public void TestPressWithoutPacingIsNotLogged()
+         {
+             using (var log = create(path))
+             {
+@@ -471,7 +502,7 @@ void onEntry(LogEntry entry)
+                         log.CloseLineIfDue(time);
+                         log.UpdateFrameStarted(time);
+                         log.PressHandled(time);
+-                        draw(log, (ulong)i, time);
++                        draw(log, (ulong)i, time, true);
+                         log.Presented((ulong)i, time + 70, refresh, true);
+                         log.GpuFinished((ulong)i, time + 60);
+                     }
+@@ -513,7 +544,7 @@ void simulate(int from, int to)
+                     log.CloseLineIfDue(time);
+                     log.UpdateFrameStarted(time);
+                     log.PressHandled(time);
+-                    draw(log, (ulong)i, time);
++                    draw(log, (ulong)i, time, true);
+                     log.GpuFinished((ulong)i, time + 60);
+                     log.StateChanged(time, i % 500 < 250 ? "menu" : "playing");
+ 
+@@ -533,9 +564,9 @@ public void TestStopwatchIsMonotonicClock()
+         {
+             Assert.That(Stopwatch.Frequency, Is.EqualTo(second));
+ 
+-            long before = WaylandFrameTiming.Now();
++            long before = WaylandFramePacing.Now();
+             long timestamp = Stopwatch.GetTimestamp();
+-            long after = WaylandFrameTiming.Now();
++            long after = WaylandFramePacing.Now();
+ 
+             Assert.That(timestamp, Is.InRange(before, after));
+         }
+@@ -546,9 +577,9 @@ private static WaylandFrameLog create(string path)
+             return WaylandFrameLog.Create()!;
+         }
+ 
+-        private static void draw(WaylandFrameLog log, ulong frame, long time, bool updateKnown = true)
++        private static void draw(WaylandFrameLog log, ulong frame, long time, bool? primary, bool updateKnown = true, FramePlan plan = default)
+         {
+-            log.DrawStarted(time + 30);
++            log.DrawStarted(time + 30, primary, plan);
+             log.UpdateFrameTaken(updateKnown ? time + 10 : 0, updateKnown ? time + 20 : 0);
+             log.SwapCalled(frame, time + 50);
+         }
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index 676255498..155523e07 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -476,8 +476,7 @@ protected virtual void UpdateFrame()
+             frameCount++;
+ 
+             var pacing = framePacing;
+-            var timing = frameTiming;
+-            long frameStarted = pacing != null || timing != null ? WaylandFrameTiming.Now() : 0;
++            long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
+             frameLog?.UpdateFrameStarted(frameStarted);
+ 
+             if (Window == null)
+@@ -500,21 +499,29 @@ protected virtual void UpdateFrame()
+             {
+                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
+                 pacing?.UpdateFrameFinished(buffer.Index, frameStarted);
+-                timing?.UpdateFrameFinished(buffer.Index, frameStarted);
+             }
+ 
+             if (wakeDrawThreadForUpdateFrames)
+                 DrawThread?.Clock.Wake();
+         }
+ 
+-        private WaylandFrameLog frameLog;
++        private bool didRenderFrame;
+ 
+         /// <summary>
+-        /// Writes the times of each frame to <see cref="frameLog"/>. Created on the draw thread, also used by the update thread.
++        /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
+         /// </summary>
+-        private volatile WaylandFrameTiming frameTiming;
++        /// <remarks>
++        /// Only on Wayland with OpenGL, where the compositor reports when each frame reached the screen.
++        /// See <see cref="FramePacer"/>.
++        /// </remarks>
++        private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") != "0";
+ 
+-        private bool frameTimingCreated;
++        /// <summary>
++        /// Created on the draw thread, also used by the update thread.
++        /// </summary>
++        private volatile WaylandFramePacing framePacing;
++
++        private WaylandFrameLog frameLog;
+ 
+         /// <summary>
+         /// Writes to the frame log what the game does from now on, such as "menu" or "playing", so that tools can tell these apart.
+@@ -523,7 +530,7 @@ protected virtual void UpdateFrame()
+         public void LogGameState(string state)
+         {
+             if (frameLog != null)
+-                frameLog.StateChanged(WaylandFrameTiming.Now(), state);
++                frameLog.StateChanged(WaylandFramePacing.Now(), state);
+         }
+ 
+         /// <summary>
+@@ -533,45 +540,6 @@ public void LogGameState(string state)
+         /// <param name="milliseconds">The time, such as the position in the song.</param>
+         public void LogGameTime(double milliseconds) => frameLog?.GameTimeChanged(milliseconds);
+ 
+-        /// <summary>
+-        /// Takes the reports about earlier frames, and returns the timing for this frame, or <c>null</c> when it is not logged.
+-        /// </summary>
+-        private WaylandFrameTiming getFrameTiming()
+-        {
+-            if (frameLog == null)
+-                return null;
+-
+-            if (IsActive.Value && !frameTimingCreated)
+-            {
+-                frameTimingCreated = true;
+-
+-                if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
+-                    frameTiming = WaylandFrameTiming.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, frameLog);
+-
+-                if (frameTiming == null)
+-                    Logger.Log("The frame log needs Wayland, OpenGL and the presentation-time protocol, so it has no frames.");
+-            }
+-
+-            frameTiming?.TakeReports();
+-            return IsActive.Value ? frameTiming : null;
+-        }
+-
+-        private bool didRenderFrame;
+-
+-        /// <summary>
+-        /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
+-        /// </summary>
+-        /// <remarks>
+-        /// Only on Wayland with OpenGL, where the compositor reports when each frame reached the screen.
+-        /// See <see cref="FramePacer"/>.
+-        /// </remarks>
+-        private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") != "0";
+-
+-        /// <summary>
+-        /// Created on the draw thread, also used by the update thread.
+-        /// </summary>
+-        private volatile WaylandFramePacing framePacing;
+-
+         private bool framePacingCreated;
+         private bool? throttlingBeforePacing;
+ 
+@@ -588,7 +556,7 @@ private WaylandFramePacing getFramePacing(bool isVrr)
+                 framePacingCreated = true;
+ 
+                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
+-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake());
++                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
+ 
+                 Logger.Log(framePacing != null
+                     ? "Pacing draw frames to the display with Wayland presentation feedback."
+@@ -605,6 +573,9 @@ protected virtual void DrawFrame()
+             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
+             var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
+ 
++            if (willDraw && pacing == null)
++                framePacing?.FrameNotPaced();
++
+             if (pacing == null && throttlingBeforePacing is bool throttling)
+             {
+                 DrawThread.Clock.Throttling = throttling;
+@@ -620,8 +591,6 @@ protected virtual void DrawFrame()
+             if (Window.WindowState == WindowState.Minimised)
+                 return;
+ 
+-            var timing = getFrameTiming();
+-
+             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
+             // the monitor's refresh cycle correctly.
+             bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
+@@ -639,7 +608,6 @@ protected virtual void DrawFrame()
+                     throttlingBeforePacing ??= DrawThread.Clock.Throttling;
+                     DrawThread.Clock.Throttling = throttlingBeforePacing.Value && !paced;
+                 }
+-                timing?.DrawStarted();
+ 
+                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
+                 // Without this, the wait handle, internally used in the Veldrid-side implementation of `WaitUntilNextFrameReady()`,
+@@ -656,7 +624,6 @@ protected virtual void DrawFrame()
+                 return;
+ 
+             pacing?.UpdateFrameTaken(buffer.Index);
+-            timing?.UpdateFrameTaken(buffer.Index);
+ 
+             Debug.Assert(buffer.Object != null);
+ 
+@@ -696,7 +663,6 @@ protected virtual void DrawFrame()
+ 
+                 using (drawMonitor.BeginCollecting(PerformanceCollectionType.SwapBuffer))
+                 {
+-                    timing?.BeforeSwap();
+                     pacing?.BeforeSwap();
+                     Swap();
+                     pacing?.AfterSwap();
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+index 5ada5e8a6..3d4766a23 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameLog.cs
+@@ -26,25 +26,27 @@ namespace osu.Framework.Platform.Linux.Wayland
+     /// The first line has the format <c>version</c>, the <c>pid</c>, the <c>unit</c> of the times, and the same moment
+     /// as <c>monotonic</c> and as <c>unix</c> time.
+     ///
+-    /// From the first frame with focus on, a line follows about every second while the game draws, with
++    /// From the first paced frame on, a line follows about every second while the game draws, with
+     /// <list type="bullet">
+     /// <item><c>time</c>: when the line was closed.</item>
+     /// <item><c>made</c>, <c>discarded</c>: how many frames were swapped, and how many the compositor reported as never shown, since the line before.</item>
+     /// <item><c>dropped</c>: how many shown frames and presses are missing in the log, as they did not fit in its buffers.</item>
+     /// <item><c>refresh</c>: the refresh interval of the output which showed the newest frame, or 0 when the compositor reports none, such as with VRR.
+     /// null when no frame was shown.</item>
+-    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
+-    /// <c>draw</c>: the draw thread started.
++    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from when frames were not paced, such as while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
++    /// <c>draw</c>: the frame pacing let the draw thread start (it can still wait for an update frame then).
+     /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
+     /// <c>shown</c>: the presentation time exactly as the compositor sent it.
+-    /// <c>paced</c>: always false, for tools which also read logs of builds with frame pacing.
++    /// <c>primary</c>: whether it was planned as the frame to be shown (true) or as a backup (false), or null when it was not paced.
+     /// <c>update_cpu</c>, <c>update_wait</c>, <c>update_gc</c>: how long the update thread ran on a CPU between <c>update</c> and <c>update_end</c>,
+     /// how long it was ready but waited for a CPU, and how long garbage collections paused it. It slept for the rest.
+-    /// <c>draw_cpu</c>, <c>draw_wait</c>, <c>draw_gc</c>: the same for the draw thread, between <c>draw</c> and <c>swap</c>.
+-    /// All are durations. <c>start_wait</c>: always null, like <c>paced</c>.
++    /// <c>draw_cpu</c>, <c>draw_wait</c>, <c>draw_gc</c>: the same for the draw thread, between <c>draw</c> and <c>swap</c>. It also sleeps there when it waits for an update frame.
++    /// <c>start_wait</c>: how long the draw thread waited for a CPU before <c>draw</c>, after the sleep of the frame pacing. All are durations.
+     /// <c>game_time</c>: the time of the game's own clock which the frame shows, as reported with <see cref="GameHost.LogGameTime"/>, such as the position in the song. It can be negative.
+     /// null when the game reported none for the update frame.</item>
+-    /// <item><c>late</c>: always empty, like <c>paced</c>.</item>
++    /// <item><c>late</c>: the frames planned to be shown which never were, as they were too late and a newer one replaced them.
++    /// Besides the steps above, <c>planned</c>: when the draw thread was to start, <c>target</c>: when the GPU was to be finished,
++    /// <c>vblank</c>: when the frame was to be shown.</item>
+     /// <item><c>presses</c>: the button presses. <c>arrived</c>: the input handler received it. <c>update</c>: the update frame which handled it started.
+     /// The first shown frame whose <c>update</c> is not earlier shows its effect, and can be in a later line.</item>
+     /// <item><c>states</c>: what the game did, as it reported with <see cref="GameHost.LogGameState"/>, and <c>since</c> when.
+@@ -75,6 +77,7 @@ internal sealed class WaylandFrameLog : ISampleStartLog, IDisposable
+         internal const int MAX_FRAMES_PER_LINE = 2048;
+ 
+         private const int max_frames_in_flight = 256;
++        private const int max_late_frames = 512;
+         private const int max_presses = 256;
+         private const int max_states = 64;
+         private const int max_sounds = 256;
+@@ -145,7 +148,7 @@ private WaylandFrameLog(string path)
+ 
+         #region Update thread
+ 
+-        /// <param name="time">When the update frame started, or 0 when frames are not logged yet.</param>
++        /// <param name="time">When the update frame started, or 0 when frames are not paced.</param>
+         public void UpdateFrameStarted(long time)
+         {
+             updateFrameStart = time;
+@@ -196,7 +199,7 @@ public void StateChanged(long since, string state)
+                 if (states.Count > 0 && states[^1].State == state)
+                     return;
+ 
+-                // No line is closed before the first frame with focus.
++                // No line is closed before the first paced frame.
+                 if (states.Count == max_states)
+                     states.RemoveAt(0);
+ 
+@@ -224,11 +227,11 @@ public void SamplePlayed(string name, SampleOnset onset)
+         /// <inheritdoc/>
+         public void SampleStarted(long updateFrame, long played)
+         {
+-            long now = WaylandFrameTiming.Now();
++            long now = WaylandFramePacing.Now();
+ 
+             lock (sampleStarts)
+             {
+-                // No line is closed before the first frame with focus.
++                // No line is closed while frames are not paced.
+                 if (sampleStarts.Count < max_sample_starts)
+                     sampleStarts.Add(new SampleStart { Update = updateFrame, Called = played, Started = now });
+             }
+@@ -237,8 +240,12 @@ public void SampleStarted(long updateFrame, long played)
+         #region Draw thread
+ 
+         /// <param name="time">When the frame started.</param>
+-        /// <param name="drawThread">The times of the draw thread now.</param>
+-        public void DrawStarted(long time, ThreadTimes? drawThread = null) => drawing = new Frame { Draw = time, DrawThread = drawThread };
++        /// <param name="primary">Whether the frame is planned to be the one shown, or null when it is not paced.</param>
++        /// <param name="plan">What the frame pacing planned for the frame.</param>
++        /// <param name="beforeSleep">The times of the draw thread before it slept until the frame.</param>
++        /// <param name="drawThread">Its times now.</param>
++        public void DrawStarted(long time, bool? primary, FramePlan plan = default, ThreadTimes? beforeSleep = null, ThreadTimes? drawThread = null)
++            => drawing = new Frame { Draw = time, Primary = primary, Plan = plan, Slept = drawThread - beforeSleep, DrawThread = drawThread };
+ 
+         /// <summary>
+         /// The current frame draws the update frame which ran at this time (0 when unknown).
+@@ -317,6 +324,15 @@ public void Discarded(ulong frame)
+             if (pending.Swap <= 0 || pending.Number != frame)
+                 return;
+ 
++            // Backups are discarded all the time.
++            if (pending.Primary == true)
++            {
++                if (line.LateCount < max_late_frames)
++                    line.Late[line.LateCount++] = pending;
++                else
++                    line.Dropped++;
++            }
++
+             pending = default;
+         }
+ 
+@@ -440,7 +456,7 @@ void endLine()
+                     // The other threads have stopped, so the unfinished line can be used here.
+                     if (lineStarted >= 0)
+                     {
+-                        closeLine(lines[currentLine], WaylandFrameTiming.Now());
++                        closeLine(lines[currentLine], WaylandFramePacing.Now());
+                         writeLine(json, lines[currentLine]);
+                         endLine();
+                     }
+@@ -456,7 +472,7 @@ void endLine()
+ 
+         private static void writeHeader(Utf8JsonWriter json)
+         {
+-            long monotonic = WaylandFrameTiming.Now();
++            long monotonic = WaylandFramePacing.Now();
+             long unix = (DateTime.UtcNow - DateTime.UnixEpoch).Ticks * TimeSpan.NanosecondsPerTick;
+ 
+             json.WriteStartObject();
+@@ -485,13 +501,27 @@ private void writeLine(Utf8JsonWriter json, Line line)
+                 writeSteps(json, frame);
+                 writeTime(json, "shown", frame.Shown);
+ 
+-                json.WriteBoolean("paced", false);
++                if (frame.Primary is bool primary)
++                    json.WriteBoolean("primary", primary);
++                else
++                    json.WriteNull("primary");
+ 
+                 json.WriteEndObject();
+             }
+ 
+             json.WriteEndArray();
+             json.WriteStartArray("late");
++
++            foreach (ref readonly var frame in line.Late.AsSpan(0, line.LateCount))
++            {
++                json.WriteStartObject();
++                writeSteps(json, frame);
++                writeTime(json, "planned", frame.Plan.Start);
++                writeTime(json, "target", frame.Plan.Target);
++                writeTime(json, "vblank", frame.Plan.Vblank);
++                json.WriteEndObject();
++            }
++
+             json.WriteEndArray();
+             json.WriteStartArray("presses");
+ 
+@@ -601,7 +631,7 @@ private static void writeSteps(Utf8JsonWriter json, in Frame frame)
+             writeDuration(json, "draw_cpu", frame.DrawThread?.Cpu);
+             writeDuration(json, "draw_wait", frame.DrawThread?.Waited);
+             writeDuration(json, "draw_gc", frame.DrawThread?.Collected);
+-            writeDuration(json, "start_wait", null);
++            writeDuration(json, "start_wait", frame.Slept?.Waited);
+             writeDuration(json, "game_time", frame.GameTime);
+         }
+ 
+@@ -646,7 +676,9 @@ private struct Frame
+         {
+             public ulong Number;
+             public long Update, UpdateEnd, Draw, Swap, Gpu, Shown;
+-            public ThreadTimes? UpdateThread, DrawThread;
++            public bool? Primary;
++            public FramePlan Plan;
++            public ThreadTimes? UpdateThread, DrawThread, Slept;
+             public long? GameTime;
+         }
+ 
+@@ -675,6 +707,7 @@ private struct SampleStart
+         private sealed class Line
+         {
+             public readonly Frame[] Frames = new Frame[MAX_FRAMES_PER_LINE];
++            public readonly Frame[] Late = new Frame[max_late_frames];
+             public readonly Press[] Presses = new Press[max_presses];
+             public readonly List<GameState> States = new List<GameState>(max_states);
+             public readonly List<Sound> Sounds = new List<Sound>();
+@@ -682,11 +715,11 @@ private sealed class Line
+ 
+             public long Time;
+             public long? Refresh;
+-            public int Made, Discarded, Dropped, FrameCount, PressCount;
++            public int Made, Discarded, Dropped, FrameCount, LateCount, PressCount;
+ 
+             public void Clear()
+             {
+-                Made = Discarded = Dropped = FrameCount = PressCount = 0;
++                Made = Discarded = Dropped = FrameCount = LateCount = PressCount = 0;
+                 Refresh = null;
+                 States.Clear();
+                 Sounds.Clear();
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+index e195bcf49..a84c16ffc 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+@@ -34,6 +34,7 @@ internal sealed unsafe class WaylandFramePacing : IDisposable
+         private readonly WaylandPresentationFeedback feedback;
+         private readonly EglFrameReadyWatcher? readyWatcher;
+         private readonly FramePacer pacer;
++        private readonly WaylandFrameLog? frameLog;
+ 
+         private readonly Action<ulong, long> onDeadline;
+ 
+@@ -49,12 +50,24 @@ internal sealed unsafe class WaylandFramePacing : IDisposable
+         /// </summary>
+         private readonly long[] updateFrameStarts = new long[TripleBuffer<DrawNode>.BUFFER_COUNT];
+ 
++        /// <summary>
++        /// When the update frame in each buffer finished. Only read for <see cref="frameLog"/>.
++        /// </summary>
++        private readonly long[] updateFrameEnds = new long[TripleBuffer<DrawNode>.BUFFER_COUNT];
++
++        /// <summary>
++        /// What the update thread did during the update frame in each buffer. Only filled for <see cref="frameLog"/>.
++        /// </summary>
++        private readonly ThreadTimes?[] updateThreadTimes = new ThreadTimes?[TripleBuffer<DrawNode>.BUFFER_COUNT];
++        private readonly long?[] updateGameTimes = new long?[TripleBuffer<DrawNode>.BUFFER_COUNT];
++
+         private ulong swappingFrame;
+         private long lastLog = -1;
+ 
+-        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread)
++        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+         {
+             this.wakeUpdateThread = wakeUpdateThread;
++            this.frameLog = frameLog;
+ 
+             if (Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
+                 updateWaker = new UpdateFrameWaker();
+@@ -72,6 +85,12 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+             feedback.Presented += pacer.Presented;
+             feedback.Discarded += pacer.Discarded;
+             feedback.DeadlineReported += onDeadline;
++
++            if (frameLog != null)
++            {
++                feedback.Presented += frameLog.Presented;
++                feedback.Discarded += frameLog.Discarded;
++            }
+         }
+ 
+         /// <summary>
+@@ -80,7 +99,8 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+         /// <param name="display">The Wayland display.</param>
+         /// <param name="surface">The Wayland surface of the window.</param>
+         /// <param name="wakeUpdateThread">Ends the sleep of the update thread, so that it starts an update frame at once.</param>
+-        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread)
++        /// <param name="frameLog">Receives the steps of each frame, if any.</param>
++        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+         {
+             // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
+             bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
+@@ -94,7 +114,7 @@ private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWa
+             if (readyWatcher == null)
+                 Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
+ 
+-            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread);
++            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread, frameLog);
+         }
+ 
+         /// <summary>
+@@ -107,18 +127,14 @@ public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+         {
+             pacer.MaximumRate = maximumRate;
+ 
+-            if (readyWatcher != null)
+-            {
+-                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
+-                    pacer.FrameReady(frame, ready);
+-            }
+-
+-            feedback.DispatchPending();
++            takeReports();
+ 
+             long now = Now();
+             logStatistics(now);
++            frameLog?.CloseLineIfDue(now);
+ 
+             long start = pacer.NextFrameStart(now);
++            var beforeSleep = frameLog != null ? ThreadTimes.Read() : null;
+ 
+             // Only for the frame which is shown. The backups before it are rarely shown, and an update frame for each costs much more CPU time.
+             if (updateWaker != null && updateRunsInParallel && pacer.NextIsPrimary)
+@@ -134,10 +150,42 @@ public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+             if (start > now)
+                 sleepUntil(start);
+ 
+-            pacer.BeginFrame(Now());
++            long started = Now();
++            pacer.BeginFrame(started);
++            frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
+             return pacer.NextIsPaced;
+         }
+ 
++        /// <summary>
++        /// Call on the draw thread for each frame which is not paced, such as while the window is not focused.
++        /// Without it, the log would only get the last paced frames once frames are paced again.
++        /// </summary>
++        public void FrameNotPaced()
++        {
++            if (frameLog == null)
++                return;
++
++            takeReports();
++            frameLog.CloseLineIfDue(Now());
++        }
++
++        /// <summary>
++        /// Takes what the GPU and the compositor reported about earlier frames.
++        /// </summary>
++        private void takeReports()
++        {
++            if (readyWatcher != null)
++            {
++                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
++                {
++                    pacer.FrameReady(frame, ready);
++                    frameLog?.GpuFinished(frame, ready);
++                }
++            }
++
++            feedback.DispatchPending();
++        }
++
+         /// <summary>
+         /// Call on the update thread when an update frame is finished, before the draw thread can take it.
+         /// </summary>
+@@ -146,7 +194,15 @@ public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+         public void UpdateFrameFinished(int buffer, long started)
+         {
+             updateFrameStarts[buffer] = started;
+-            updateWaker?.FrameFinished(started, Now());
++
++            if (updateWaker == null && frameLog == null)
++                return;
++
++            long now = Now();
++            updateFrameEnds[buffer] = now;
++            updateThreadTimes[buffer] = frameLog?.UpdateThreadTimes();
++            updateGameTimes[buffer] = frameLog?.GameTime;
++            updateWaker?.FrameFinished(started, now);
+         }
+ 
+         /// <summary>
+@@ -156,6 +212,8 @@ public void UpdateFrameTaken(int buffer)
+         {
+             if (pacer.NextIsPrimary && updateFrameStarts[buffer] > 0)
+                 pacer.Statistics.RecordUpdateAge(Now() - updateFrameStarts[buffer]);
++
++            frameLog?.UpdateFrameTaken(updateFrameStarts[buffer], updateFrameEnds[buffer], updateThreadTimes[buffer], updateGameTimes[buffer]);
+         }
+ 
+         /// <summary>
+@@ -166,6 +224,7 @@ public void BeforeSwap()
+             swappingFrame = pacer.BeforeSwap();
+             feedback.RequestFeedback(swappingFrame);
+             readyWatcher?.Watch(swappingFrame);
++            frameLog?.SwapCalled(swappingFrame, Now(), ThreadTimes.Read());
+         }
+ 
+         /// <summary>
+@@ -239,6 +298,13 @@ public void Dispose()
+             feedback.Presented -= pacer.Presented;
+             feedback.Discarded -= pacer.Discarded;
+             feedback.DeadlineReported -= onDeadline;
++
++            if (frameLog != null)
++            {
++                feedback.Presented -= frameLog.Presented;
++                feedback.Discarded -= frameLog.Discarded;
++            }
++
+             feedback.Dispose();
+             readyWatcher?.Dispose();
+         }
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
+deleted file mode 100644
+index ad3e006ef..000000000
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFrameTiming.cs
++++ /dev/null
+@@ -1,131 +0,0 @@
+-// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+-// See the LICENCE file in the repository root for full licence text.
+-
+-using System;
+-using System.Runtime.InteropServices;
+-using osu.Framework.Allocation;
+-using osu.Framework.Graphics;
+-using osu.Framework.Platform.Linux.Native;
+-
+-namespace osu.Framework.Platform.Linux.Wayland
+-{
+-    /// <summary>
+-    /// Follows each frame from its update frame to the screen, and hands the times to a <see cref="WaylandFrameLog"/>.
+-    /// Only watches: it never sleeps, and never changes when a frame starts.
+-    /// </summary>
+-    internal sealed unsafe class WaylandFrameTiming : IDisposable
+-    {
+-        private const int clock_monotonic = 1;
+-
+-        [DllImport("libc")]
+-        private static extern int clock_gettime(int clockId, UnixNativeSleep.TimeSpec* time);
+-
+-        private readonly WaylandPresentationFeedback feedback;
+-        private readonly EglFrameReadyWatcher? readyWatcher;
+-        private readonly WaylandFrameLog frameLog;
+-
+-        /// <summary>
+-        /// What is known about the update frame in each buffer of the triple buffer.
+-        /// </summary>
+-        private readonly UpdateFrame[] updateFrames = new UpdateFrame[TripleBuffer<DrawNode>.BUFFER_COUNT];
+-
+-        private ulong frame;
+-
+-        private WaylandFrameTiming(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, WaylandFrameLog frameLog)
+-        {
+-            this.feedback = feedback;
+-            this.readyWatcher = readyWatcher;
+-            this.frameLog = frameLog;
+-
+-            feedback.Presented += frameLog.Presented;
+-            feedback.Discarded += frameLog.Discarded;
+-        }
+-
+-        /// <summary>
+-        /// Call on the draw thread, with the GL context current.
+-        /// Returns <c>null</c> when the compositor does not tell when frames are shown.
+-        /// </summary>
+-        /// <param name="display">The Wayland display.</param>
+-        /// <param name="surface">The Wayland surface of the window.</param>
+-        /// <param name="frameLog">Receives the steps of each frame.</param>
+-        public static WaylandFrameTiming? Create(IntPtr display, IntPtr surface, WaylandFrameLog frameLog)
+-        {
+-            var feedback = WaylandPresentationFeedback.Create(display, surface);
+-            return feedback == null ? null : new WaylandFrameTiming(feedback, EglFrameReadyWatcher.Create(Now), frameLog);
+-        }
+-
+-        /// <summary>
+-        /// Call on the draw thread for each frame, also when it is not logged, such as while the window is not focused.
+-        /// Takes what the GPU and the compositor reported about earlier frames.
+-        /// </summary>
+-        public void TakeReports()
+-        {
+-            if (readyWatcher != null)
+-            {
+-                while (readyWatcher.TryGetFinished(out ulong finished, out long ready))
+-                    frameLog.GpuFinished(finished, ready);
+-            }
+-
+-            feedback.DispatchPending();
+-            frameLog.CloseLineIfDue(Now());
+-        }
+-
+-        /// <summary>
+-        /// Call on the draw thread when a frame starts.
+-        /// </summary>
+-        public void DrawStarted() => frameLog.DrawStarted(Now(), ThreadTimes.Read());
+-
+-        /// <summary>
+-        /// Call on the update thread when an update frame is finished, before the draw thread can take it.
+-        /// </summary>
+-        /// <param name="buffer">The index of its buffer in the triple buffer.</param>
+-        /// <param name="started">When the update frame started.</param>
+-        public void UpdateFrameFinished(int buffer, long started)
+-            => updateFrames[buffer] = new UpdateFrame(started, Now(), frameLog.UpdateThreadTimes(), frameLog.GameTime);
+-
+-        /// <summary>
+-        /// Call on the draw thread when it took the update frame to draw.
+-        /// </summary>
+-        public void UpdateFrameTaken(int buffer)
+-        {
+-            var update = updateFrames[buffer];
+-            frameLog.UpdateFrameTaken(update.Started, update.Finished, update.Thread, update.GameTime);
+-        }
+-
+-        /// <summary>
+-        /// Call right before the buffer swap.
+-        /// </summary>
+-        public void BeforeSwap()
+-        {
+-            frame++;
+-            feedback.RequestFeedback(frame);
+-            readyWatcher?.Watch(frame);
+-            frameLog.SwapCalled(frame, Now(), ThreadTimes.Read());
+-        }
+-
+-        /// <summary>
+-        /// The CLOCK_MONOTONIC time in nanoseconds, which the compositor uses too.
+-        /// </summary>
+-        public static long Now()
+-        {
+-            UnixNativeSleep.TimeSpec time;
+-            clock_gettime(clock_monotonic, &time);
+-            return time.Seconds * 1_000_000_000L + time.NanoSeconds;
+-        }
+-
+-        public void Dispose()
+-        {
+-            feedback.Presented -= frameLog.Presented;
+-            feedback.Discarded -= frameLog.Discarded;
+-
+-            feedback.Dispose();
+-            readyWatcher?.Dispose();
+-        }
+-
+-        /// <param name="Started">When it started, or 0 when it is unknown.</param>
+-        /// <param name="Finished">When it finished.</param>
+-        /// <param name="Thread">What the update thread did in between.</param>
+-        /// <param name="GameTime">The time of the game's clock in it.</param>
+-        private readonly record struct UpdateFrame(long Started, long Finished, ThreadTimes? Thread, long? GameTime);
+-    }
+-}
+diff --git a/osu-framework/osu.Framework/Threading/AudioThread.cs b/osu-framework/osu.Framework/Threading/AudioThread.cs
+index a32446536..6e4f63135 100644
+--- a/osu-framework/osu.Framework/Threading/AudioThread.cs
++++ b/osu-framework/osu.Framework/Threading/AudioThread.cs
+@@ -31,6 +31,17 @@ public AudioThread()
+                 Clock.CustomSleep = wakeableSleep = sleep;
+         }
+ 
++        /// <summary>
++        /// Called when a sample is played for the first time, with how long it takes until it can be heard.
++        /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.
++        /// </summary>
++        internal Action<string, SampleOnset>? SampleFirstPlayed { get; set; }
++
++        /// <summary>
++        /// Records when samples start, or null.
++        /// </summary>
++        internal static volatile ISampleStartLog? SampleStartLog;
++
+         private static volatile IWakeableSleep? wakeableSleep;
+ 
+         /// <summary>
+@@ -47,16 +58,6 @@ public AudioThread()
+         // BASS creates its threads (such as the one which mixes for the output device) from this thread.
+         // The output thread runs every device period, and if it runs late, the device buffer can run out.
+         protected override bool LatencySensitiveChildThreads => true;
+-        /// <summary>
+-        /// Called when a sample is played for the first time, with how long it takes until it can be heard.
+-        /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.
+-        /// </summary>
+-        internal Action<string, SampleOnset>? SampleFirstPlayed { get; set; }
+-
+-        /// <summary>
+-        /// Records when samples start, or null.
+-        /// </summary>
+-        internal static volatile ISampleStartLog? SampleStartLog;
+ 
+         public override bool IsCurrent => ThreadSafety.IsAudioThread;
+ 
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index f2b53590a..45326ba73 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -422,6 +422,11 @@ public long NextFrameStart(long now)
+         /// </summary>
+         public bool NextIsPrimary => planned?.Primary == true;
+ 
++        /// <summary>
++        /// The plan for the next frame, all 0 when it is not paced.
++        /// </summary>
++        public FramePlan NextPlan => planned == null ? default : new FramePlan(planned.PlannedStart, planned.Target, planned.Vblank);
++
+         /// <summary>
+         /// The frame started drawing at <paramref name="now"/>.
+         /// </summary>
+@@ -1056,6 +1061,11 @@ private sealed class PacedFrame
+     /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), its draw time
+     /// from its actual start, and how late it started.
+     /// </summary>
++    /// <param name="Start">When the draw thread should start.</param>
++    /// <param name="Target">When the frame should be ready.</param>
++    /// <param name="Vblank">When the frame should be shown.</param>
++    internal readonly record struct FramePlan(long Start, long Target, long Vblank);
++
+     internal readonly record struct PacerMiss(long Spare, long DrawTime, long StartedLate);
+ 
+     internal struct PacerStatistics

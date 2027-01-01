@@ -1,0 +1,656 @@
+From 84e029c8b2df3ec02a5d50b5775df1175fe76945 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 12:05:26 +0100
+Subject: [PATCH] Let paced frames wait shortly for a running update frame
+
+A key press starts an update frame at once. When it arrives shortly before
+the draw, that update frame is still running when the draw takes the newest
+finished one, so the press is shown a whole refresh later. In recordings at
+180 Hz, almost none of the presses which arrived 0.2 to 0.3 ms before the draw
+were in that frame. The same happens to the woken update frame when it takes
+longer than the lead covers.
+
+The primary frame now waits until the running update frame is finished, for
+at most 0.3 ms, and only as long as it is still ready on time when it draws as
+fast as 3 of 4 recent frames. The wait does not count as draw time, and misses
+which it can have caused do not raise the lead or the margin, so frames do not
+start earlier because of it. The waiting thread sleeps, and the update thread
+only wakes it when it waits.
+
+With a fixed refresh rate, a wait can make a frame miss its vblank when that
+frame also draws slower than usual.
+
+Estimated latency improvement: 0.24ms on average for key presses at 180 Hz with
+VRR. Calculated from a recording: 4.0% instead of 8.2% of the presses are shown
+one refresh (5.56 ms) later than possible.
+---
+ osu.Framework.Tests/Timing/FramePacerTest.cs  |  96 +++++++++-
+ .../Timing/UpdateFrameWaitTest.cs             | 173 ++++++++++++++++++
+ osu.Framework/Platform/GameHost.cs            |   3 +
+ .../Linux/Wayland/WaylandFramePacing.cs       |  24 ++-
+ osu.Framework/Timing/FramePacer.cs            |  62 ++++++-
+ osu.Framework/Timing/UpdateFrameWait.cs       |  80 ++++++++
+ osu.Framework/Timing/UpdateFrameWaker.cs      |   2 +-
+ 7 files changed, 433 insertions(+), 7 deletions(-)
+ create mode 100644 osu.Framework.Tests/Timing/UpdateFrameWaitTest.cs
+ create mode 100644 osu.Framework/Timing/UpdateFrameWait.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+index 3e6497c4f..eeae1b1a4 100644
+--- a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
++++ b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+@@ -42,6 +42,17 @@ private class Simulation
+             /// </summary>
+             public long WakeJitter;
+ 
++            /// <summary>
++            /// Returns how long after the planned start of the next frame an update frame finishes which is running then, or 0 when none is.
++            /// </summary>
++            public Func<long>? RunningUpdate;
++
++            /// <summary>
++            /// How many of the <see cref="RunningUpdate"/>s finished before the draw started, after its wait for them.
++            /// </summary>
++            public int UpdatesTaken, UpdatesNotTaken;
++            public long LongestUpdateWait;
++
+             /// <summary>
+             /// Added to the CPU time of every frame, for example to simulate loading.
+             /// </summary>
+@@ -124,8 +135,25 @@ public void Run(long duration)
+                     long start = Pacer.NextFrameStart(now);
+                     if (start > now && WakeJitter > 0)
+                         start += (long)(random.NextDouble() * WakeJitter);
++                    long updateEnd = Pacer.NextPlan.Start + (RunningUpdate?.Invoke() ?? 0);
+                     now = Math.Max(now, start);
+-                    Pacer.BeginFrame(now);
++
++                    long updateWait = 0;
++
++                    if (RunningUpdate != null && updateEnd > now)
++                    {
++                        updateWait = Math.Min(updateEnd, Pacer.UpdateWaitEnd(now)) - now;
++                        now += updateWait;
++
++                        LongestUpdateWait = Math.Max(LongestUpdateWait, updateWait);
++
++                        if (updateEnd > now)
++                            UpdatesNotTaken++;
++                        else
++                            UpdatesTaken++;
++                    }
++
++                    Pacer.BeginFrame(now, updateWait);
+                     long frameStart = now;
+ 
+                     // Occasional slow frames, which are the frame's own fault.
+@@ -276,6 +304,72 @@ public void TestLateWakeUpsAreCovered(double hz)
+             Assert.That(sim.Total.LateFrames - before.LateFrames, Is.LessThanOrEqualTo(frames / 400), "late frames");
+         }
+ 
++        // With fewer frames per second, the draw time comes down more from frame to frame, which leaves less time to wait.
++        [TestCase(180, 1, 0.7)]
++        [TestCase(180, 10, 0.7)]
++        [TestCase(60, 1, 0.4)]
++        [TestCase(60, 10, 0.4)]
++        public void TestPrimaryWaitsForARunningUpdateFrame(double hz, int framesPerPress, double expectedShare)
++        {
++            // Update frames which handle a press take 0.33 ms, and start 0.2 to 0.3 ms before the draw.
++            var random = new Random(2);
++            var sim = runWithUpdates(hz, () => random.Next(framesPerPress) == 0 ? 330_000 - random.NextInt64(200_000, 300_000) : 0);
++
++            // Without the wait, none of them.
++            Assert.That(sim.UpdatesTaken / (double)(sim.UpdatesTaken + sim.UpdatesNotTaken), Is.GreaterThan(expectedShare), "updates taken");
++        }
++
++        [TestCase(60)]
++        [TestCase(180)]
++        public void TestWaitForAnUpdateFrameWithAHitchIsShort(double hz)
++        {
++            var random = new Random(2);
++            var sim = runWithUpdates(hz, () => random.Next(10) == 0 ? 5 * ms : 0);
++
++            Assert.That(sim.UpdatesTaken, Is.Zero);
++            Assert.That(sim.LongestUpdateWait, Is.InRange(1, 300_000), "wait");
++        }
++
++        /// <summary>
++        /// Runs a simulation with update frames which are running when the draw should start,
++        /// and checks that the waits for them do not make the pacer start frames earlier than without any.
++        /// </summary>
++        private static Simulation runWithUpdates(double hz, Func<long> runningUpdate)
++        {
++            var (free, freeDrawTime, freeLead) = run(null);
++            var (waiting, waitingDrawTime, waitingLead) = run(runningUpdate);
++
++            TestContext.WriteLine($"updates taken {waiting.UpdatesTaken}, not taken {waiting.UpdatesNotTaken}, late frames {free.Total.LateFrames} -> {waiting.Total.LateFrames}, "
++                                  + $"repeats {free.Total.Repeats} -> {waiting.Total.Repeats}, draw time and margin {freeDrawTime / 1e6:0.000} -> {waitingDrawTime / 1e6:0.000} ms, "
++                                  + $"lead {freeLead / 1e6:0.000} -> {waitingLead / 1e6:0.000} ms");
++
++            Assert.That(waitingDrawTime, Is.LessThanOrEqualTo(freeDrawTime + 20_000), "draw time and margin");
++            Assert.That(waitingLead, Is.LessThanOrEqualTo(freeLead + 20_000), "lead");
++
++            return waiting;
++
++            (Simulation sim, long drawTime, long lead) run(Func<long>? update)
++            {
++                var sim = new Simulation(hz, 1400_000, 100_000, 100_000, framesPerRefresh: 1)
++                {
++                    GpuTail = 30_000, WakeJitter = 60_000, ReportDeadline = true, RunningUpdate = update,
++                };
++
++                const int seconds = 10 * 60;
++                long drawTime = 0, lead = 0;
++
++                // Averages, as both go up and down all the time.
++                for (int i = 0; i < seconds; i++)
++                {
++                    sim.Run(second);
++                    drawTime += sim.Pacer.DrawTime + sim.Pacer.DrawMargin;
++                    lead += sim.Pacer.Lead;
++                }
++
++                return (sim, drawTime / seconds, lead / seconds);
++            }
++        }
++
+         [TestCase(45)]
+         [TestCase(60)]
+         [TestCase(180)]
+diff --git a/osu-framework/osu.Framework.Tests/Timing/UpdateFrameWaitTest.cs b/osu-framework/osu.Framework.Tests/Timing/UpdateFrameWaitTest.cs
+new file mode 100644
+index 000000000..472da2933
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Timing/UpdateFrameWaitTest.cs
+@@ -0,0 +1,173 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Threading;
++using NUnit.Framework;
++using osu.Framework.Platform;
++using osu.Framework.Platform.Linux.Native;
++using osu.Framework.Platform.Linux.Wayland;
++using osu.Framework.Timing;
++
++namespace osu.Framework.Tests.Timing
++{
++    [TestFixture]
++    public class UpdateFrameWaitTest
++    {
++        private const long us = 1_000;
++        private const long ms = 1_000_000;
++
++        [Test]
++        public void TestWaitEndsWithTheUpdateFrame()
++        {
++            var sleep = new TestSleep();
++            var wait = new UpdateFrameWait(sleep, () => sleep.Now);
++            sleep.At(100 * us, wait.FrameFinished);
++
++            wait.FrameStarted();
++            Assert.That(wait.Wait(0, 300 * us), Is.EqualTo(100 * us));
++        }
++
++        [Test]
++        public void TestWaitIsLimited()
++        {
++            var sleep = new TestSleep();
++            var wait = new UpdateFrameWait(sleep, () => sleep.Now);
++
++            wait.FrameStarted();
++            Assert.That(wait.Wait(0, 300 * us), Is.EqualTo(300 * us));
++        }
++
++        [Test]
++        public void TestNoWaitWithoutARunningUpdateFrame()
++        {
++            var sleep = new TestSleep();
++            var wait = new UpdateFrameWait(sleep, () => sleep.Now);
++
++            Assert.That(wait.Wait(0, 300 * us), Is.Zero);
++            wait.FrameStarted();
++            Assert.That(wait.Wait(0, 0), Is.Zero);
++            wait.FrameFinished();
++            Assert.That(wait.Wait(0, 300 * us), Is.Zero);
++        }
++
++        [Test]
++        public void TestWaitIgnoresAnEarlierWake()
++        {
++            var sleep = new TestSleep();
++            var wait = new UpdateFrameWait(sleep, () => sleep.Now);
++            sleep.At(100 * us, wait.FrameFinished);
++
++            sleep.Wake();
++            wait.FrameStarted();
++            Assert.That(wait.Wait(0, 300 * us), Is.EqualTo(100 * us));
++        }
++
++        [Test]
++        public void TestWaitDoesNotGoOnForTheNextUpdateFrame()
++        {
++            var sleep = new TestSleep();
++            var wait = new UpdateFrameWait(sleep, () => sleep.Now);
++
++            sleep.At(100 * us, () =>
++            {
++                wait.FrameFinished();
++                wait.FrameStarted();
++            });
++
++            wait.FrameStarted();
++            Assert.That(wait.Wait(0, 300 * us), Is.EqualTo(100 * us));
++        }
++
++        [Test]
++        [Platform("Linux")]
++        public void TestNoWakeIsLostBetweenThreads()
++        {
++            using var wait = new UpdateFrameWait(WakeableNativeSleep.Create()!, WaylandFramePacing.Now);
++
++            bool stop = false;
++
++            var update = new Thread(() =>
++            {
++                var random = new Random(1);
++
++                while (!Volatile.Read(ref stop))
++                {
++                    wait.FrameStarted();
++                    Thread.SpinWait(random.Next(200));
++                    wait.FrameFinished();
++                    Thread.SpinWait(random.Next(20));
++                }
++            });
++
++            update.Start();
++
++            long longest = 0;
++            long allocatedBefore = 0;
++
++            for (int i = 0; i < 100_000; i++)
++            {
++                // The first ones compile the code.
++                if (i == 1000)
++                    allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
++
++                long now = WaylandFramePacing.Now();
++                longest = Math.Max(longest, wait.Wait(now, now + 5000 * ms) - now);
++            }
++
++            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
++            Volatile.Write(ref stop, true);
++            update.Join();
++
++            // A lost wake would wait for the whole 5 s.
++            Assert.That(longest, Is.LessThan(4000 * ms));
++            Assert.That(allocated, Is.LessThan(1000));
++        }
++
++        /// <summary>
++        /// Moves its own time forward instead of sleeping, and runs an action of the update thread on the way.
++        /// </summary>
++        private class TestSleep : IWakeableSleep
++        {
++            public long Now { get; private set; }
++
++            public bool LastSleepWoken { get; private set; }
++
++            private bool wakeRequested;
++            private long actionTime;
++            private Action? action;
++
++            public void At(long time, Action action)
++            {
++                actionTime = time;
++                this.action = action;
++            }
++
++            public bool Sleep(TimeSpan duration)
++            {
++                long end = Now + duration.Ticks * 100;
++
++                if (!wakeRequested && action != null && actionTime <= end)
++                {
++                    Now = actionTime;
++                    action();
++                    action = null;
++                }
++
++                LastSleepWoken = wakeRequested;
++                wakeRequested = false;
++
++                if (!LastSleepWoken)
++                    Now = end;
++
++                return true;
++            }
++
++            public void Wake() => wakeRequested = true;
++
++            public void Dispose()
++            {
++            }
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index ee66042cd..c25efce50 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -481,6 +481,7 @@ protected virtual void UpdateFrame()
+             var pacing = framePacing;
+             long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
+             frameLog?.UpdateFrameStarted(frameStarted);
++            pacing?.UpdateFrameStarted();
+ 
+             if (Window == null)
+             {
+@@ -504,6 +505,8 @@ protected virtual void UpdateFrame()
+                 pacing?.UpdateFrameFinished(buffer.Index, frameStarted);
+             }
+ 
++            pacing?.UpdateFrameAvailable();
++
+             if (wakeDrawThreadForUpdateFrames)
+                 DrawThread?.Clock.Wake();
+         }
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+index c569f8f96..3f72566e5 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+@@ -50,6 +50,11 @@ internal sealed unsafe class WaylandFramePacing : IDisposable
+         /// </summary>
+         private readonly UpdateFrameWaker? updateWaker;
+ 
++        /// <summary>
++        /// Null when frames are not paced, or when the sleep it needs is not available.
++        /// </summary>
++        private readonly UpdateFrameWait? updateWait;
++
+         /// <summary>
+         /// When the update frame in each buffer of the triple buffer started, or 0 when it is unknown.
+         /// </summary>
+@@ -78,6 +83,9 @@ private WaylandFramePacing(bool enabled, WaylandPresentationFeedback feedback, E
+             if (enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
+                 updateWaker = new UpdateFrameWaker();
+ 
++            if (enabled && WakeableNativeSleep.Create() is WakeableNativeSleep sleep)
++                updateWait = new UpdateFrameWait(sleep, Now);
++
+             this.feedback = feedback;
+             this.readyWatcher = readyWatcher;
+ 
+@@ -160,8 +168,11 @@ public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+                 sleepUntil(start);
+ 
+             long started = Now();
+-            pacer.BeginFrame(started);
+             frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
++
++            // An update frame which finishes right after the draw took its buffer, such as one with a key press, would be shown a whole refresh later.
++            long waited = updateWait != null && updateRunsInParallel ? updateWait.Wait(started, pacer.UpdateWaitEnd(started)) - started : 0;
++            pacer.BeginFrame(started + waited, waited);
+             return pacer.NextIsPaced;
+         }
+ 
+@@ -195,6 +206,16 @@ private void takeReports()
+             feedback.DispatchPending();
+         }
+ 
++        /// <summary>
++        /// Call on the update thread when an update frame starts.
++        /// </summary>
++        public void UpdateFrameStarted() => updateWait?.FrameStarted();
++
++        /// <summary>
++        /// Call on the update thread when the draw thread can take the update frame.
++        /// </summary>
++        public void UpdateFrameAvailable() => updateWait?.FrameFinished();
++
+         /// <summary>
+         /// Call on the update thread when an update frame is finished, before the draw thread can take it.
+         /// </summary>
+@@ -316,6 +337,7 @@ public void Dispose()
+ 
+             feedback.Dispose();
+             readyWatcher?.Dispose();
++            updateWait?.Dispose();
+         }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index 45326ba73..a80fe387b 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -67,6 +67,11 @@ namespace osu.Framework.Timing
+     /// But when more of these primaries missed than made it during the last second, the reported deadline is too short.
+     /// The lead then learns from such misses too, until it came back down to the deadline without them.
+     ///
++    /// A primary can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
++    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones.
++    /// It is not part of the draw time, and no miss which it can have caused changes the lead or the margin,
++    /// as otherwise all frames would start earlier for the few which wait.
++    ///
+     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
+     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
+     /// </remarks>
+@@ -124,6 +129,11 @@ internal sealed class FramePacer
+         /// </summary>
+         private const long draw_time_decay = 2_000_000_000;
+ 
++        /// <summary>
++        /// The longest wait for a running update frame. Covers the rest of a usual one, but not of a hitch.
++        /// </summary>
++        private const long max_update_wait = 300_000;
++
+         /// <summary>
+         /// Frames which are ready later than planned by more than this are late; their misses do not raise the lead.
+         /// </summary>
+@@ -172,6 +182,16 @@ internal sealed class FramePacer
+         /// </summary>
+         private readonly Queue<(long At, long Time)> cpuTimes = new Queue<(long, long)>(), gpuTimes = new Queue<(long, long)>();
+ 
++        /// <summary>
++        /// How long recent paced frames took from their actual start until the GPU finished them.
++        /// </summary>
++        private readonly Queue<(long At, long Time)> pacedDrawTimes = new Queue<(long, long)>();
++
++        /// <summary>
++        /// The <see cref="pacedDrawTimes"/> which 3 of 4 frames do not exceed, or 0 when there are none.
++        /// </summary>
++        private long usualDrawTime;
++
+         private readonly Dictionary<ulong, PacedFrame> inFlight = new Dictionary<ulong, PacedFrame>();
+ 
+         /// <summary>
+@@ -428,9 +448,22 @@ public long NextFrameStart(long now)
+         public FramePlan NextPlan => planned == null ? default : new FramePlan(planned.PlannedStart, planned.Target, planned.Vblank);
+ 
+         /// <summary>
+-        /// The frame started drawing at <paramref name="now"/>.
++        /// Until when the frame planned by <see cref="NextFrameStart"/> can wait for a running update frame, when it is about to start
++        /// at <paramref name="now"/>. This is <paramref name="now"/> when it must not wait.
++        /// </summary>
++        public long UpdateWaitEnd(long now) =>
++            planned?.Primary == true && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
++
++        /// <summary>
++        /// The frame started drawing at <paramref name="now"/>, after it waited <paramref name="updateWait"/> for an update frame.
+         /// </summary>
+-        public void BeginFrame(long now) => frameStart = now;
++        public void BeginFrame(long now, long updateWait = 0)
++        {
++            frameStart = now;
++
++            if (planned != null)
++                planned.UpdateWait = updateWait;
++        }
+ 
+         /// <summary>
+         /// The frame is about to be swapped. Returns its number for the presentation feedback.
+@@ -480,6 +513,8 @@ public void FrameReady(ulong frame, long readyTime)
+             if (paced.Start >= 0)
+             {
+                 recordDrawTime(readyTime - paced.DrawStart, readyTime, paced.Target >= 0);
++                if (paced.Target >= 0)
++                    record(pacedDrawTimes, readyTime, readyTime - paced.Start);
+                 record(gpuTimes, readyTime, Math.Max(0, readyTime - Math.Max(paced.Swapped, lastReady)));
+             }
+ 
+@@ -703,6 +738,10 @@ private void onPrimaryMissed(PacedFrame paced)
+             if (paced.Stretched)
+                 Statistics.Stretched++;
+ 
++            // The wait can be why it missed.
++            if (paced.UpdateWait > 0)
++                return;
++
+             if (deadline > 0 && spare > deadline && (paced.Stretched || paced.CompositorBehind || !isDeadlineTooShort(paced)))
+             {
+                 // Ready before the compositor's deadline: on time.
+@@ -762,8 +801,14 @@ private void onLate(PacedFrame paced)
+             if (paced.Settling || paced.DrawMarginShare < drawMarginShare)
+                 return;
+ 
++            long late = paced.Ready - paced.UpdateWait - paced.Target;
++
++            // Only late because it waited for an update frame.
++            if (paced.UpdateWait > 0 && late <= late_tolerance)
++                return;
++
+             // A hitch, not the usual variation. Without the margin, or a longer margin would let longer hitches raise it further.
+-            if (paced.Ready - paced.Target + paced.DrawMargin > DrawTime / 2)
++            if (late + paced.DrawMargin > DrawTime / 2)
+                 return;
+ 
+             drawMarginShare = shareOfDrawTime(Math.Min(DrawMargin + lead_step, maximumDrawMargin));
+@@ -900,6 +945,9 @@ private void updateFramesPerRefresh(long now)
+ 
+             trim(cpuTimes, now);
+             trim(gpuTimes, now);
++            trim(pacedDrawTimes, now);
++
++            usualDrawTime = quantile(pacedDrawTimes, 0.75, now - load_window);
+ 
+             if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
+             {
+@@ -1023,10 +1071,16 @@ private sealed class PacedFrame
+ 
+             public long Start = -1;
+ 
++            /// <summary>
++            /// How long it waited for an update frame before <see cref="Start"/>.
++            /// </summary>
++            public long UpdateWait;
++
+             /// <summary>
+             /// Where its draw time counts from: the planned start, or the actual one when that was earlier or the frame was not paced.
++            /// Later by <see cref="UpdateWait"/>, which is not part of the draw time.
+             /// </summary>
+-            public long DrawStart => PlannedStart >= 0 ? Math.Min(PlannedStart, Start) : Start;
++            public long DrawStart => PlannedStart >= 0 ? Math.Min(PlannedStart + UpdateWait, Start) : Start;
+ 
+             public long Swapped;
+             public long Ready = -1;
+diff --git a/osu-framework/osu.Framework/Timing/UpdateFrameWait.cs b/osu-framework/osu.Framework/Timing/UpdateFrameWait.cs
+new file mode 100644
+index 000000000..0636994fa
+--- /dev/null
++++ b/osu-framework/osu.Framework/Timing/UpdateFrameWait.cs
+@@ -0,0 +1,80 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Threading;
++using osu.Framework.Platform;
++
++namespace osu.Framework.Timing
++{
++    /// <summary>
++    /// Lets the draw thread wait a limited time for the update frame which is running, so that it can draw that one.
++    /// </summary>
++    /// <remarks>
++    /// <see cref="Wait"/> is for the draw thread, <see cref="FrameStarted"/> and <see cref="FrameFinished"/> are for the update thread.
++    /// All times are in nanoseconds of one monotonic clock.
++    /// </remarks>
++    internal sealed class UpdateFrameWait : IDisposable
++    {
++        private readonly IWakeableSleep sleep;
++        private readonly Func<long> getTime;
++
++        private long lastFrame;
++
++        /// <summary>
++        /// The number of the update frame which is running, or 0.
++        /// </summary>
++        private long runningFrame;
++
++        private int waiting;
++
++        /// <param name="sleep">Only used by this wait, which disposes it.</param>
++        /// <param name="getTime">Returns the current time.</param>
++        public UpdateFrameWait(IWakeableSleep sleep, Func<long> getTime)
++        {
++            this.sleep = sleep;
++            this.getTime = getTime;
++        }
++
++        public void FrameStarted() => Volatile.Write(ref runningFrame, ++lastFrame);
++
++        /// <summary>
++        /// The update frame is finished, and the draw thread can take it.
++        /// </summary>
++        public void FrameFinished()
++        {
++            // Full fences here and in Wait: either this sees that the draw thread waits, or the draw thread sees that the frame is finished.
++            Interlocked.Exchange(ref runningFrame, 0);
++
++            if (Volatile.Read(ref waiting) != 0)
++                sleep.Wake();
++        }
++
++        /// <summary>
++        /// Waits until the running update frame is finished, but not longer than until <paramref name="end"/>.
++        /// Returns when the wait ended, which is <paramref name="now"/> when there was nothing to wait for.
++        /// </summary>
++        public long Wait(long now, long end)
++        {
++            if (end <= now || Volatile.Read(ref runningFrame) == 0)
++                return now;
++
++            Interlocked.Exchange(ref waiting, 1);
++            long frame = Volatile.Read(ref runningFrame);
++
++            // The sleep can also end at once, because of a wake which came after the wait before.
++            while (frame != 0 && now < end && Volatile.Read(ref runningFrame) == frame)
++            {
++                if (!sleep.Sleep(TimeSpan.FromMicroseconds((end - now) / 1000.0)))
++                    break;
++
++                now = getTime();
++            }
++
++            Volatile.Write(ref waiting, 0);
++            return now;
++        }
++
++        public void Dispose() => sleep.Dispose();
++    }
++}
+diff --git a/osu-framework/osu.Framework/Timing/UpdateFrameWaker.cs b/osu-framework/osu.Framework/Timing/UpdateFrameWaker.cs
+index b082e5ff0..9f058f94b 100644
+--- a/osu-framework/osu.Framework/Timing/UpdateFrameWaker.cs
++++ b/osu-framework/osu.Framework/Timing/UpdateFrameWaker.cs
+@@ -13,7 +13,7 @@ namespace osu.Framework.Timing
+     /// <remarks>
+     /// The update thread runs on its own limiter, so without this the update frame which a draw takes is anywhere up to one update interval old.
+     ///
+-    /// The draw does not wait for the woken update frame: when that one takes longer than usual, the draw takes the one before it,
++    /// The draw only waits shortly for an update frame which takes longer than usual (see <see cref="UpdateFrameWait"/>), and then takes the one before it,
+     /// as it does without a wake. The lead therefore only covers 9 of 10 recent update frames, as a longer one makes all the others older.
+     ///
+     /// <see cref="Lead"/> and <see cref="Requested"/> are for the draw thread, <see cref="FrameFinished"/> is for the update thread.

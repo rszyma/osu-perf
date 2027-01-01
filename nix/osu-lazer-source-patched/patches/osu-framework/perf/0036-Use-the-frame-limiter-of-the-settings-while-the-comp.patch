@@ -1,0 +1,263 @@
+From 00f5cb56d0642b8957088a71c719c908d77aa03c Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 12:30:43 +0100
+Subject: [PATCH] Use the frame limiter of the settings while the compositor
+ tears
+
+Frames are not paced then, and the frame limiter was locked at Unlimited, so
+the game drew up to 1000 frames per second. Laptops slow down from that after
+a while. Now the setting works while the compositor tears.
+
+Pacing also stopped for each single torn frame. A compositor can tear only for
+frames which are late for their vblank, so it now takes 4 in a row.
+---
+ osu.Framework.Tests/Timing/FramePacerTest.cs  | 47 +++++++++++++++++--
+ osu.Framework/Platform/GameHost.cs            | 42 +++++++++++++----
+ .../Linux/Wayland/WaylandFramePacing.cs       |  5 ++
+ osu.Framework/Timing/FramePacer.cs            | 46 ++++++++++++++++++
+ 4 files changed, 126 insertions(+), 14 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+index f70152430..dddc2a505 100644
+--- a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
++++ b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+@@ -883,12 +883,51 @@ public void TestStopsPacingWhenTearing()
+             pacer.NextFrameStart(6 * ms);
+             Assert.That(pacer.NextIsPaced, Is.True);
+ 
+-            frame = pacer.BeforeSwap();
+-            pacer.AfterSwap(frame, 7 * ms);
+-            pacer.Presented(frame, 8 * ms, 0, false);
++            for (int i = 0; i < 4; i++)
++            {
++                Assert.That(pacer.IsTearing, Is.False);
++                frame = pacer.BeforeSwap();
++                pacer.AfterSwap(frame, (7 + i) * ms);
++                pacer.Presented(frame, (8 + i) * ms, 0, false);
++            }
++
++            Assert.That(pacer.IsTearing, Is.True);
+             Assert.That(pacer.Active, Is.False);
+-            Assert.That(pacer.NextFrameStart(9 * ms), Is.EqualTo(9 * ms));
++            Assert.That(pacer.NextFrameStart(12 * ms), Is.EqualTo(12 * ms));
+             Assert.That(pacer.NextIsPaced, Is.False);
++
++            frame = pacer.BeforeSwap();
++            pacer.AfterSwap(frame, 13 * ms);
++            pacer.Presented(frame, 16 * ms, 5_556_000, true);
++            Assert.That(pacer.IsTearing, Is.False);
++            Assert.That(pacer.Active, Is.True);
++        }
++
++        [Test]
++        public void TestKeepsPacingWhenOnlyLateFramesTear()
++        {
++            const long refresh = 10 * ms;
++            var pacer = new FramePacer();
++            ulong frame = pacer.BeforeSwap();
++            pacer.AfterSwap(frame, 1 * ms);
++            pacer.Presented(frame, refresh, refresh, true);
++
++            for (int i = 2; i < 20; i++)
++            {
++                bool late = i % 3 != 0;
++                long start = pacer.NextFrameStart((i - 1) * refresh + 1 * ms);
++                Assert.That(pacer.NextIsPaced, Is.True);
++                Assert.That(pacer.NextPlan.Vblank, Is.EqualTo(i * refresh));
++
++                pacer.BeginFrame(start);
++                frame = pacer.BeforeSwap();
++                pacer.AfterSwap(frame, late ? i * refresh + 1 * ms : start + 1 * ms);
++                pacer.Presented(frame, late ? i * refresh + 2 * ms : i * refresh, late ? 0 : refresh, !late);
++
++                if (late)
++                    Assert.That(pacer.Statistics.Missed, Is.GreaterThan(0));
++                Assert.That(pacer.IsTearing, Is.False);
++            }
+         }
+ 
+         [Test]
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index e7b07808b..13359d6f0 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -563,19 +563,35 @@ public void LogGameState(string state)
+         private bool framePacingCreated;
+         private bool? throttlingBeforePacing;
+ 
++        /// <summary>
++        /// Whether frame pacing pauses because the compositor tears. Set on the draw thread.
++        /// </summary>
++        private volatile bool framePacingTears;
++
+         private readonly BindableBool framePacingActive = new BindableBool();
+ 
+         /// <summary>
+         /// Whether frame pacing sets the frame rate, so that <see cref="FrameworkSetting.FrameSync"/> has no effect.
+-        /// Changes on the update thread, at most once, soon after the window gets the focus for the first time.
++        /// Changes on the update thread, soon after the window gets the focus for the first time, and when the compositor starts or stops tearing.
+         /// </summary>
+         public IBindable<bool> FramePacingActive => framePacingActive;
+ 
+         /// <summary>
+         /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
+-        /// and the other limiters would only slow down the update thread.
++        /// and the other limiters would only slow down the update thread. While the compositor tears, nothing is paced, so these limit the frame rate.
+         /// </summary>
+-        private FrameSync effectiveFrameSync => framePacing?.Enabled == true ? FrameSync.Unlimited : frameSyncMode.Value;
++        private FrameSync effectiveFrameSync
++        {
++            get
++            {
++                var setting = frameSyncMode.Value;
++
++                if (framePacing?.Enabled != true)
++                    return setting;
++
++                return framePacingTears && setting != FrameSync.VSync && setting != FrameSync.VSyncVRR ? setting : FrameSync.Unlimited;
++            }
++        }
+ 
+         /// <summary>
+         /// Returns the frame pacing for this frame, or <c>null</c> when frames are neither paced nor written to the frame log.
+@@ -600,19 +616,19 @@ private WaylandFramePacing getFramePacing()
+                     : "Frame pacing needs Wayland, OpenGL and the presentation-time protocol, so frames are not paced.");
+ 
+                 if (framePacing != null)
+-                {
+-                    UpdateThread.Scheduler.Add(() =>
+-                    {
+-                        updateFrameSyncMode();
+-                        framePacingActive.Value = true;
+-                    });
+-                }
++                    UpdateThread.Scheduler.Add(updateFramePacingActive);
+             }
+ 
+             // Vertical sync from the settings stays on until the update thread applied the change above.
+             return frame_pacing_enabled && Renderer.VerticalSync ? null : framePacing;
+         }
+ 
++        private void updateFramePacingActive()
++        {
++            updateFrameSyncMode();
++            framePacingActive.Value = !framePacingTears;
++        }
++
+         protected virtual void DrawFrame()
+         {
+             Debug.Assert(Window != null);
+@@ -663,6 +679,12 @@ protected virtual void DrawFrame()
+                     // The pacing sleeps until a paced frame should start, so the frame limiter must not sleep as well.
+                     throttlingBeforePacing ??= DrawThread.Clock.Throttling;
+                     DrawThread.Clock.Throttling = throttlingBeforePacing.Value && !paced;
++
++                    if (pacing.Enabled && pacing.IsTearing != framePacingTears)
++                    {
++                        framePacingTears = pacing.IsTearing;
++                        UpdateThread.Scheduler.Add(updateFramePacingActive);
++                    }
+                 }
+ 
+                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+index 56200ccc9..22aa880f1 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Wayland/WaylandFramePacing.cs
+@@ -129,6 +129,11 @@ private WaylandFramePacing(bool enabled, WaylandPresentationFeedback feedback, E
+             return new WaylandFramePacing(enabled, feedback, readyWatcher, wakeUpdateThread, frameLog);
+         }
+ 
++        /// <summary>
++        /// See <see cref="FramePacer.IsTearing"/>.
++        /// </summary>
++        public bool IsTearing => pacer.IsTearing;
++
+         /// <summary>
+         /// Sleeps until the next frame should start drawing.
+         /// Returns whether the frame is paced. If not, the frame limiter must limit the frame rate.
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index 593414c63..810ceae72 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -159,6 +159,12 @@ internal sealed class FramePacer
+         private const long deadline_distrust_time = 100_000_000;
+ 
+         private const int max_frames_in_flight = 64;
++
++        /// <summary>
++        /// How many frames in a row the compositor has to tear for until frames are not paced.
++        /// It can also tear only for late frames (adaptive vertical sync), and the vblank timing stays valid then.
++        /// </summary>
++        private const int min_torn_frames = 4;
+         private const long load_window = 1_000_000_000;
+ 
+         /// <summary>
+@@ -219,6 +225,7 @@ internal sealed class FramePacer
+ 
+         private long lastVblank = -1;
+         private long refreshInterval;
++        private int tornInRow;
+ 
+         private long lead = initial_lead;
+         private long leadUpdated = -1;
+@@ -283,6 +290,12 @@ public FramePacer(bool readyTimesReported = false, long initialLead = FramePacer
+         /// </summary>
+         public bool Active => lastVblank >= 0 && refreshInterval > 0;
+ 
++        /// <summary>
++        /// Whether the compositor shows each frame at once, so that frames are not paced.
++        /// Not when it only tears for frames which are late for their vblank.
++        /// </summary>
++        public bool IsTearing { get; private set; }
++
+         public long RefreshInterval => refreshInterval;
+ 
+         /// <summary>
+@@ -491,6 +504,16 @@ public void FrameReady(ulong frame, long readyTime)
+         /// <param name="vsync">Whether the frame was shown in step with the vblank (not torn).</param>
+         public void Presented(ulong frame, long presentationTime, long refresh, bool vsync)
+         {
++            tornInRow = vsync ? 0 : tornInRow + 1;
++
++            if (!vsync && Active && tornInRow < min_torn_frames)
++            {
++                onLateTear(frame, presentationTime);
++                return;
++            }
++
++            IsTearing = !vsync;
++
+             if (!vsync || refresh <= 0)
+             {
+                 // Tearing or a variable refresh rate: there is no vblank to pace to.
+@@ -572,6 +595,29 @@ public void Presented(ulong frame, long presentationTime, long refresh, bool vsy
+                 tryFinish(frame, shown);
+         }
+ 
++        /// <summary>
++        /// The compositor tore to show <paramref name="frame"/>, as it was late for its vblank.
++        /// Without tearing it would have been shown a refresh later, which is a miss as well.
++        /// </summary>
++        private void onLateTear(ulong frame, long presentationTime)
++        {
++            Statistics.Shown++;
++            lastShownAt = Math.Max(lastShownAt, presentationTime);
++
++            if (!inFlight.TryGetValue(frame, out var paced))
++                return;
++
++            paced.PresentedAt = presentationTime;
++
++            if (paced.Target >= 0 && paced.Outcome == FrameOutcome.Unknown)
++            {
++                paced.Outcome = paced.Vblank <= presentationTime + refreshInterval / 2 ? FrameOutcome.Missed : FrameOutcome.NoInformation;
++                paced.NothingShown = true;
++            }
++
++            tryFinish(frame, paced);
++        }
++
+         /// <summary>
+         /// The compositor reported at <paramref name="now"/> that a frame had to be committed at the latest <paramref name="deadline"/>
+         /// before its presentation time to be shown then.

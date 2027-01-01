@@ -1,6 +1,6 @@
 # Takes an emulated HDA sound card from the real WirePlumber with osu-perf-card, and gives it back:
-# alone, and with the launcher.
-{ osu-perf }:
+# alone, with the launcher, and with osu-perf-sound-latency.
+{ osu-perf, sound-latency }:
 {
   name = "osu-perf-card";
   nodes.machine =
@@ -25,6 +25,7 @@
       environment.systemPackages = [
         osu-perf
         osu-perf.card
+        sound-latency
         pkgs.alsa-utils
         # Plays on the card like osu, and shows who holds it.
         (pkgs.writeShellScriptBin "osu!" ''
@@ -112,13 +113,23 @@
         for _ in range(3):
             out = machine.succeed(
                 "cd /home/alice && "
-                + user(f"HOME=/home/alice OSU_PERF_LAUNCHER_DEFAULT_OSU=path OSU_PERF_LAUNCHER_CARD={key},0 osu-perf </dev/null 2>&1")
+                + user(f"HOME=/home/alice OSU_PERF_LAUNCHER_DEFAULT_LAZER=system OSU_PERF_LAUNCHER_CARD={key},0 osu-perf </dev/null 2>&1")
             )
             print(out)
             assert "Comm=osu-perf-card" in out and "OSU PLAYED" in out and "warning" not in out, out
             machine.wait_until_fails("pgrep -x osu-perf-card", timeout=5)
             retry(music_plays, 15)
             machine.succeed(OWNER + " | grep wireplumber")
+
+    with subtest("the latency tool takes the busy card, and gives it back"):
+        TOOL = "osu-perf-sound-latency -r 48000 -n 3 -o 0 480x3 2>&1"
+        for command in (user(TOOL), f"env -i SUDO_UID=1000 SUDO_GID=100 $(command -v osu-perf-sound-latency) {TOOL.split(' ', 1)[1]}"):
+            assert music_plays()
+            out = machine.succeed(command)
+            print(out)
+            assert "480x3 " in out and "busy" not in out, out
+            machine.wait_until_fails("pgrep -x osu-perf-card", timeout=5)
+            retry(music_plays, 15)
 
     with subtest("without D-Bus it says so"):
         status, out = machine.execute("env -i $(command -v osu-perf-card) take 0 2>&1")

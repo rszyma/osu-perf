@@ -1,0 +1,403 @@
+From 8423a32f9a82525f86510997de1ff39002e86032 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 05:32:56 +0000
+Subject: [PATCH] Pool mouse position inputs and reuse mouse move and hover
+ events
+
+Each mouse report allocated an input on the input thread, and applying it
+allocated a state change event and a move event in each input manager
+(twice in gameplay, with the nested ruleset input manager). With a high
+polling rate mouse, this made garbage in proportion to mouse movement.
+
+Mouse position inputs from MouseHandler now come from a pool and go back
+after the input manager applies them. Each input reuses its state change
+event, and each input manager reuses its move and hover events. Drawables
+do not keep events after their handler returns, and MouseState.LastSource
+is only checked for its type.
+
+BenchmarkMouseMoveProcessing: 218-697 B -> 0 B allocated per frame.
+
+While the mouse moves at 1000 Hz update: 0.21-0.68 MB/s less garbage.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ .../BenchmarkMouseMoveProcessing.cs           |  6 +--
+ osu.Framework/Input/Events/MouseMoveEvent.cs  | 12 ++++-
+ .../Input/Handlers/Mouse/MouseHandler.cs      |  4 +-
+ osu.Framework/Input/InputManager.cs           | 46 +++++++++++++++++--
+ .../Input/PassThroughInputManager.cs          | 11 ++++-
+ .../Events/MousePositionChangeEvent.cs        | 11 ++++-
+ osu.Framework/Input/StateChanges/InputPool.cs | 31 +++++++++++++
+ .../MousePositionAbsoluteInput.cs             | 36 ++++++++++++++-
+ .../MousePositionRelativeInput.cs             | 36 ++++++++++++++-
+ 9 files changed, 176 insertions(+), 17 deletions(-)
+ create mode 100644 osu.Framework/Input/StateChanges/InputPool.cs
+
+diff --git a/osu-framework/osu.Framework.Benchmarks/BenchmarkMouseMoveProcessing.cs b/osu-framework/osu.Framework.Benchmarks/BenchmarkMouseMoveProcessing.cs
+index f850e4fc6..a052bd47b 100644
+--- a/osu-framework/osu.Framework.Benchmarks/BenchmarkMouseMoveProcessing.cs
++++ b/osu-framework/osu.Framework.Benchmarks/BenchmarkMouseMoveProcessing.cs
+@@ -35,10 +35,8 @@ public void RunFrame()
+             for (int i = 0; i < EventsPerFrame; i++)
+             {
+                 t += 0.002f;
+-                game.Input.Pending.Add(new MousePositionAbsoluteInput
+-                {
+-                    Position = new Vector2(683 + 500 * MathF.Sin(t * 3), 384 + 300 * MathF.Cos(t * 2))
+-                });
++                // Rented like MouseHandler does, so the benchmark itself does not allocate.
++                game.Input.Pending.Add(MousePositionAbsoluteInput.Rent(new Vector2(683 + 500 * MathF.Sin(t * 3), 384 + 300 * MathF.Cos(t * 2))));
+             }
+ 
+             RunSingleFrame();
+diff --git a/osu-framework/osu.Framework/Input/Events/MouseMoveEvent.cs b/osu-framework/osu.Framework/Input/Events/MouseMoveEvent.cs
+index 3118447e4..dea248e0b 100644
+--- a/osu-framework/osu.Framework/Input/Events/MouseMoveEvent.cs
++++ b/osu-framework/osu.Framework/Input/Events/MouseMoveEvent.cs
+@@ -14,7 +14,7 @@ public class MouseMoveEvent : MouseEvent
+         /// <summary>
+         /// The last mouse position before this mouse move in the screen space.
+         /// </summary>
+-        public readonly Vector2 ScreenSpaceLastMousePosition;
++        public Vector2 ScreenSpaceLastMousePosition { get; private set; }
+ 
+         /// <summary>
+         /// The last mouse position before this mouse move in local space.
+@@ -31,5 +31,15 @@ public MouseMoveEvent(InputState state, Vector2? screenSpaceLastMousePosition =
+         {
+             ScreenSpaceLastMousePosition = screenSpaceLastMousePosition ?? ScreenSpaceMousePosition;
+         }
++
++        /// <summary>
++        /// Prepares this event to be raised again for the same state.
++        /// </summary>
++        internal MouseMoveEvent Reset(Vector2? screenSpaceLastMousePosition = null)
++        {
++            Target = null;
++            ScreenSpaceLastMousePosition = screenSpaceLastMousePosition ?? ScreenSpaceMousePosition;
++            return this;
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs b/osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs
+index aa480152c..b208c8f41 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs
+@@ -203,12 +203,12 @@ private void updateRelativeMode()
+         protected virtual void HandleMouseMove(Vector2 position)
+         {
+             absolutePositionReceived = true;
+-            enqueueInput(new MousePositionAbsoluteInput { Position = position });
++            enqueueInput(MousePositionAbsoluteInput.Rent(position));
+         }
+ 
+         protected virtual void HandleMouseMoveRelative(Vector2 delta)
+         {
+-            enqueueInput(new MousePositionRelativeInput { Delta = delta * (float)Sensitivity.Value });
++            enqueueInput(MousePositionRelativeInput.Rent(delta * (float)Sensitivity.Value));
+         }
+ 
+         private void handleMouseDown(MouseButton button) => enqueueInput(new MouseButtonInput(button, true));
+diff --git a/osu-framework/osu.Framework/Input/InputManager.cs b/osu-framework/osu.Framework/Input/InputManager.cs
+index 40568aaa3..f142f0da6 100644
+--- a/osu-framework/osu.Framework/Input/InputManager.cs
++++ b/osu-framework/osu.Framework/Input/InputManager.cs
+@@ -476,6 +476,9 @@ protected override void Update()
+             foreach (var result in pendingInputs)
+                 result.Apply(CurrentState, this);
+ 
++            foreach (var result in pendingInputs)
++                (result as IPooledInput)?.Release();
++
+             if (CurrentState.Mouse.IsPositionValid)
+             {
+                 Debug.Assert(highFrequencyDrawables.Count == 0);
+@@ -490,7 +493,7 @@ protected override void Update()
+                 {
+                     // conditional avoid allocs of MouseMoveEvent when state is guaranteed to not have been mutated.
+                     // can be removed if we pool/change UIEvent allocation to be more efficient.
+-                    lastMouseMove ??= new MouseMoveEvent(CurrentState);
++                    lastMouseMove ??= reuse(ref idleMouseMoveEvent, CurrentState);
+ 
+                     PropagateBlockableEvent(highFrequencyDrawables.AsSlimReadOnly(), lastMouseMove);
+                 }
+@@ -550,6 +553,7 @@ private static void coalesceMousePositionInputs(List<IInput> pending)
+ 
+                     if (input.GetType() == typeof(MousePositionAbsoluteInput) && previous.GetType() == typeof(MousePositionAbsoluteInput))
+                     {
++                        ((IPooledInput)previous).Release();
+                         pending[count - 1] = input;
+                         continue;
+                     }
+@@ -557,6 +561,7 @@ private static void coalesceMousePositionInputs(List<IInput> pending)
+                     if (input.GetType() == typeof(MousePositionRelativeInput) && previous.GetType() == typeof(MousePositionRelativeInput))
+                     {
+                         ((MousePositionRelativeInput)previous).Delta += ((MousePositionRelativeInput)input).Delta;
++                        ((IPooledInput)input).Release();
+                         continue;
+                     }
+                 }
+@@ -730,7 +735,7 @@ private void updateHoverEvents(InputState state)
+ 
+                     d.IsHovered = true;
+ 
+-                    if (d.TriggerEvent(new HoverEvent(state)))
++                    if (d.TriggerEvent(getHoverEvent(state)))
+                     {
+                         hoverHandledDrawable = d;
+                         break;
+@@ -742,7 +747,7 @@ private void updateHoverEvents(InputState state)
+             foreach (Drawable d in lastHoveredDrawables)
+             {
+                 d.IsHovered = false;
+-                d.TriggerEvent(new HoverLostEvent(state));
++                d.TriggerEvent(getHoverLostEvent(state));
+             }
+ 
+             hoverEventsUpdated = true;
+@@ -1028,7 +1033,40 @@ protected virtual void HandleMouseButtonStateChange(ButtonStateChangeEvent<Mouse
+                 manager.HandleButtonStateChange(e.State, e.Kind);
+         }
+ 
+-        private bool handleMouseMove(InputState state, Vector2 lastPosition) => PropagateBlockableEvent(PositionalInputQueue, lastMouseMove = new MouseMoveEvent(state, lastPosition));
++        private bool handleMouseMove(InputState state, Vector2 lastPosition) => PropagateBlockableEvent(PositionalInputQueue, lastMouseMove = reuse(ref mouseMoveEvent, state, lastPosition));
++
++        // Mouse move and hover events are raised for each mouse position change.
++        // Drawables do not keep events after their handler returns, so each input manager reuses one instance of each.
++        private MouseMoveEvent mouseMoveEvent;
++        private MouseMoveEvent idleMouseMoveEvent;
++        private HoverEvent hoverEvent;
++        private HoverLostEvent hoverLostEvent;
++
++        private static MouseMoveEvent reuse(ref MouseMoveEvent cached, InputState state, Vector2? lastPosition = null)
++        {
++            if (cached == null || cached.CurrentState != state)
++                return cached = new MouseMoveEvent(state, lastPosition);
++
++            return cached.Reset(lastPosition);
++        }
++
++        private HoverEvent getHoverEvent(InputState state)
++        {
++            if (hoverEvent == null || hoverEvent.CurrentState != state)
++                hoverEvent = new HoverEvent(state);
++
++            hoverEvent.Target = null;
++            return hoverEvent;
++        }
++
++        private HoverLostEvent getHoverLostEvent(InputState state)
++        {
++            if (hoverLostEvent == null || hoverLostEvent.CurrentState != state)
++                hoverLostEvent = new HoverLostEvent(state);
++
++            hoverLostEvent.Target = null;
++            return hoverLostEvent;
++        }
+ 
+         private bool handleScroll(InputState state, Vector2 lastScroll, bool isPrecise) =>
+             PropagateBlockableEvent(PositionalInputQueue, new ScrollEvent(state, state.Mouse.Scroll - lastScroll, isPrecise));
+diff --git a/osu-framework/osu.Framework/Input/PassThroughInputManager.cs b/osu-framework/osu.Framework/Input/PassThroughInputManager.cs
+index ea31dd815..356fe1f72 100644
+--- a/osu-framework/osu.Framework/Input/PassThroughInputManager.cs
++++ b/osu-framework/osu.Framework/Input/PassThroughInputManager.cs
+@@ -89,6 +89,11 @@ protected override List<IInput> GetPendingInputs()
+             return pendingInputs;
+         }
+ 
++        /// <summary>
++        /// Reused to apply the mouse position of the parent, so that each mouse move does not allocate.
++        /// </summary>
++        private readonly MousePositionAbsoluteInput parentMousePositionInput = new MousePositionAbsoluteInput();
++
+         protected override bool Handle(UIEvent e)
+         {
+             if (!UseParentInput) return false;
+@@ -139,7 +144,11 @@ protected override bool Handle(UIEvent e)
+ 
+                 case MouseMoveEvent mouseMove:
+                     if (mouseMove.ScreenSpaceMousePosition != CurrentState.Mouse.Position)
+-                        new MousePositionAbsoluteInput { Position = mouseMove.ScreenSpaceMousePosition }.Apply(CurrentState, this);
++                    {
++                        parentMousePositionInput.Position = mouseMove.ScreenSpaceMousePosition;
++                        parentMousePositionInput.Apply(CurrentState, this);
++                    }
++
+                     break;
+ 
+                 case ScrollEvent scroll:
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/Events/MousePositionChangeEvent.cs b/osu-framework/osu.Framework/Input/StateChanges/Events/MousePositionChangeEvent.cs
+index 8b0958ab7..bb3e74450 100644
+--- a/osu-framework/osu.Framework/Input/StateChanges/Events/MousePositionChangeEvent.cs
++++ b/osu-framework/osu.Framework/Input/StateChanges/Events/MousePositionChangeEvent.cs
+@@ -11,12 +11,21 @@ public class MousePositionChangeEvent : InputStateChangeEvent
+         /// <summary>
+         /// The last mouse position.
+         /// </summary>
+-        public readonly Vector2 LastPosition;
++        public Vector2 LastPosition { get; private set; }
+ 
+         public MousePositionChangeEvent(InputState state, IInput input, Vector2 lastPosition)
+             : base(state, input)
+         {
+             LastPosition = lastPosition;
+         }
++
++        /// <summary>
++        /// Prepares this event to be raised again for the same state and input.
++        /// </summary>
++        internal MousePositionChangeEvent Reset(Vector2 lastPosition)
++        {
++            LastPosition = lastPosition;
++            return this;
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/InputPool.cs b/osu-framework/osu.Framework/Input/StateChanges/InputPool.cs
+new file mode 100644
+index 000000000..235a7bb41
+--- /dev/null
++++ b/osu-framework/osu.Framework/Input/StateChanges/InputPool.cs
+@@ -0,0 +1,31 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System.Collections.Concurrent;
++
++namespace osu.Framework.Input.StateChanges
++{
++    /// <summary>
++    /// An <see cref="IInput"/> which goes back to a pool after an <see cref="InputManager"/> applied it.
++    /// </summary>
++    internal interface IPooledInput
++    {
++        /// <summary>
++        /// Returns this input to its pool. Does nothing for inputs which were not rented from a pool.
++        /// </summary>
++        void Release();
++    }
++
++    /// <summary>
++    /// A pool of inputs which are rented on an input thread and released on the update thread.
++    /// </summary>
++    internal static class InputPool<T>
++        where T : class, new()
++    {
++        private static readonly ConcurrentQueue<T> pool = new ConcurrentQueue<T>();
++
++        public static T Get() => pool.TryDequeue(out var item) ? item : new T();
++
++        public static void Return(T item) => pool.Enqueue(item);
++    }
++}
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/MousePositionAbsoluteInput.cs b/osu-framework/osu.Framework/Input/StateChanges/MousePositionAbsoluteInput.cs
+index 4bef388c4..520f41157 100644
+--- a/osu-framework/osu.Framework/Input/StateChanges/MousePositionAbsoluteInput.cs
++++ b/osu-framework/osu.Framework/Input/StateChanges/MousePositionAbsoluteInput.cs
+@@ -14,8 +14,27 @@ namespace osu.Framework.Input.StateChanges
+     /// <remarks>
+     /// This is the first input received from any pointing device.
+     /// </remarks>
+-    public class MousePositionAbsoluteInput : IInput
++    public class MousePositionAbsoluteInput : IInput, IPooledInput
+     {
++        private bool pooled;
++
++        /// <summary>
++        /// Rents an input from a pool. The <see cref="InputManager"/> which applies it returns it to the pool.
++        /// </summary>
++        internal static MousePositionAbsoluteInput Rent(Vector2 position)
++        {
++            var input = InputPool<MousePositionAbsoluteInput>.Get();
++            input.pooled = true;
++            input.Position = position;
++            return input;
++        }
++
++        void IPooledInput.Release()
++        {
++            if (pooled)
++                InputPool<MousePositionAbsoluteInput>.Return(this);
++        }
++
+         /// <summary>
+         /// The position which will be assigned to the current position.
+         /// </summary>
+@@ -31,8 +50,21 @@ public void Apply(InputState state, IInputStateChangeHandler handler)
+                 mouse.IsPositionValid = true;
+                 mouse.LastSource = this;
+                 mouse.Position = Position;
+-                handler.HandleInputStateChange(new MousePositionChangeEvent(state, this, lastPosition));
++                handler.HandleInputStateChange(getChangeEvent(state, lastPosition));
+             }
+         }
++
++        private MousePositionChangeEvent? changeEvent;
++
++        /// <summary>
++        /// Reuses one event per input instance, so applying the input does not allocate.
++        /// </summary>
++        private MousePositionChangeEvent getChangeEvent(InputState state, Vector2 lastPosition)
++        {
++            if (changeEvent == null || changeEvent.State != state)
++                return changeEvent = new MousePositionChangeEvent(state, this, lastPosition);
++
++            return changeEvent.Reset(lastPosition);
++        }
+     }
+ }
+diff --git a/osu-framework/osu.Framework/Input/StateChanges/MousePositionRelativeInput.cs b/osu-framework/osu.Framework/Input/StateChanges/MousePositionRelativeInput.cs
+index 19f384794..ab37703e9 100644
+--- a/osu-framework/osu.Framework/Input/StateChanges/MousePositionRelativeInput.cs
++++ b/osu-framework/osu.Framework/Input/StateChanges/MousePositionRelativeInput.cs
+@@ -11,8 +11,27 @@ namespace osu.Framework.Input.StateChanges
+     /// Denotes a relative change of mouse position.
+     /// Pointing devices such as mice provide relative positional input.
+     /// </summary>
+-    public class MousePositionRelativeInput : IInput
++    public class MousePositionRelativeInput : IInput, IPooledInput
+     {
++        private bool pooled;
++
++        /// <summary>
++        /// Rents an input from a pool. The <see cref="InputManager"/> which applies it returns it to the pool.
++        /// </summary>
++        internal static MousePositionRelativeInput Rent(Vector2 delta)
++        {
++            var input = InputPool<MousePositionRelativeInput>.Get();
++            input.pooled = true;
++            input.Delta = delta;
++            return input;
++        }
++
++        void IPooledInput.Release()
++        {
++            if (pooled)
++                InputPool<MousePositionRelativeInput>.Return(this);
++        }
++
+         /// <summary>
+         /// The change in position. This will be added to the current position.
+         /// When the current position is not valid, no changes will be made.
+@@ -28,8 +47,21 @@ public void Apply(InputState state, IInputStateChangeHandler handler)
+                 var lastPosition = mouse.Position;
+                 mouse.Position += Delta;
+                 mouse.LastSource = this;
+-                handler.HandleInputStateChange(new MousePositionChangeEvent(state, this, lastPosition));
++                handler.HandleInputStateChange(getChangeEvent(state, lastPosition));
+             }
+         }
++
++        private MousePositionChangeEvent? changeEvent;
++
++        /// <summary>
++        /// Reuses one event per input instance, so applying the input does not allocate.
++        /// </summary>
++        private MousePositionChangeEvent getChangeEvent(InputState state, Vector2 lastPosition)
++        {
++            if (changeEvent == null || changeEvent.State != state)
++                return changeEvent = new MousePositionChangeEvent(state, this, lastPosition);
++
++            return changeEvent.Reset(lastPosition);
++        }
+     }
+ }

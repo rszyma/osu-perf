@@ -1,0 +1,46 @@
+From ba2982b1cb0e13c9fa1fd19953d0e24f6c9ff1b6 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Tue, 24 Nov 2026 04:17:01 +0000
+Subject: [PATCH] Compare periods without reflection
+
+BreakTracker sets its current period in each frame during breaks. The
+bindable compares the old and new value, which for a struct without
+IEquatable boxes both and compares their fields through reflection.
+
+Estimated latency improvement: 0.00ms on average. It removes garbage
+which made gen0 collections, each a pause of all threads.
+Garbage in an osu! autoplay test at 1000 Hz: 119.6 -> 117.3 KB/s.
+Gen0 collections there: one every 57 s -> one every 58 s
+(about 7 MB gen0 budget and 4.5ms pause each).
+
+Assisted-by: Claude Code (claude-opus-5-5)
+---
+ osu.Game/Utils/PeriodTracker.cs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/osu/osu.Game/Utils/PeriodTracker.cs b/osu/osu.Game/Utils/PeriodTracker.cs
+index 2c62684ac4..665cdbf87c 100644
+--- a/osu/osu.Game/Utils/PeriodTracker.cs
++++ b/osu/osu.Game/Utils/PeriodTracker.cs
+@@ -63,7 +63,7 @@ public bool IsInAny(double time, [NotNullWhen(true)] out Period? period)
+         }
+     }
+ 
+-    public readonly struct Period
++    public readonly struct Period : IEquatable<Period>
+     {
+         /// <summary>
+         /// The start time of this period.
+@@ -85,5 +85,12 @@ public Period(double start, double end)
+             Start = start;
+             End = end;
+         }
++
++        // Without these, comparing periods (as a bindable does on each set) boxes and compares fields through reflection.
++        public bool Equals(Period other) => Start.Equals(other.Start) && End.Equals(other.End);
++
++        public override bool Equals(object? obj) => obj is Period other && Equals(other);
++
++        public override int GetHashCode() => HashCode.Combine(Start, End);
+     }
+ }

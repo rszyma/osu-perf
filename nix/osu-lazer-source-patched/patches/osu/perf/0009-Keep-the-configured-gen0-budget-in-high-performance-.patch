@@ -1,0 +1,100 @@
+From c8d1b8c40c79477391c0a569a166c8c31c1dd961 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Sat, 26 Dec 2026 12:29:05 +0100
+Subject: [PATCH] Keep the configured gen0 budget in high performance sessions
+
+The LowLatency mode collects gen0 every 256 KB, whatever DOTNET_GCgen0size
+says. A key press allocates about 90 KB, so every third press waited for a
+collection of about 1 ms before it was judged and its sound was played.
+
+With DOTNET_GCgen0size set, the session now stays in the normal mode, where
+a budget of 256 MB is enough for most beatmaps without any collection.
+Without it nothing changes, as the default budget gives fewer but longer
+pauses.
+
+Estimated latency improvement: 0.30ms
+---
+ .../HighPerformanceSessionManagerTest.cs      | 52 +++++++++++++++++++
+ .../HighPerformanceSessionManager.cs          |  8 ++-
+ 2 files changed, 59 insertions(+), 1 deletion(-)
+ create mode 100644 osu.Game.Tests/Performance/HighPerformanceSessionManagerTest.cs
+
+diff --git a/osu/osu.Game.Tests/Performance/HighPerformanceSessionManagerTest.cs b/osu/osu.Game.Tests/Performance/HighPerformanceSessionManagerTest.cs
+new file mode 100644
+index 0000000000..e29c71dd03
+--- /dev/null
++++ b/osu/osu.Game.Tests/Performance/HighPerformanceSessionManagerTest.cs
+@@ -0,0 +1,52 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Runtime;
++using NUnit.Framework;
++using osu.Game.Performance;
++
++namespace osu.Game.Tests.Performance
++{
++    [TestFixture]
++    [NonParallelizable]
++    public class HighPerformanceSessionManagerTest
++    {
++        private const string budget_variable = "DOTNET_GCgen0size";
++
++        private GCLatencyMode originalMode;
++        private string? originalBudget;
++
++        [SetUp]
++        public void SetUp()
++        {
++            originalMode = GCSettings.LatencyMode;
++            originalBudget = Environment.GetEnvironmentVariable(budget_variable);
++            GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
++        }
++
++        [TearDown]
++        public void TearDown()
++        {
++            Environment.SetEnvironmentVariable(budget_variable, originalBudget);
++            GCSettings.LatencyMode = originalMode;
++        }
++
++        [TestCase(null, GCLatencyMode.LowLatency)]
++        [TestCase("0x10000000", GCLatencyMode.SustainedLowLatency)]
++        public void TestLatencyModeDuringSession(string? budget, GCLatencyMode expected)
++        {
++            Environment.SetEnvironmentVariable(budget_variable, budget);
++
++            int collections = GC.CollectionCount(0);
++
++            using (new HighPerformanceSessionManager().BeginSession())
++            {
++                Assert.That(GCSettings.LatencyMode, Is.EqualTo(expected));
++                Assert.That(GC.CollectionCount(0), Is.GreaterThan(collections));
++            }
++
++            Assert.That(GCSettings.LatencyMode, Is.EqualTo(GCLatencyMode.SustainedLowLatency));
++        }
++    }
++}
+diff --git a/osu/osu.Game/Performance/HighPerformanceSessionManager.cs b/osu/osu.Game/Performance/HighPerformanceSessionManager.cs
+index 4ff8e31093..ef21763d35 100644
+--- a/osu/osu.Game/Performance/HighPerformanceSessionManager.cs
++++ b/osu/osu.Game/Performance/HighPerformanceSessionManager.cs
+@@ -34,9 +34,15 @@ private void enterSession()
+             Logger.Log("Starting high performance session");
+ 
+             originalGCMode = GCSettings.LatencyMode;
+-            GCSettings.LatencyMode = GCLatencyMode.LowLatency;
++
++            // LowLatency collects gen0 every 256 KB no matter which budget was configured. A key press allocates enough
++            // for every third one to wait for a collection before it is judged.
++            // With a large budget, there are no collections during most beatmaps in the normal mode.
++            if (Environment.GetEnvironmentVariable("DOTNET_GCgen0size") == null)
++                GCSettings.LatencyMode = GCLatencyMode.LowLatency;
+ 
+             // Without doing this, the new GC mode won't kick in until the next GC, which could be at a more noticeable point in time.
++            // In the normal mode, this makes the whole budget available to the session.
+             GC.Collect(0);
+         }
+ 

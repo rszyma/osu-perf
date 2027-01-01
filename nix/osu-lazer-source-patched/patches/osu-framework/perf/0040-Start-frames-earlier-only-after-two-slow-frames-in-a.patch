@@ -1,0 +1,149 @@
+From de52c1aeef3da0fc578d5680d00d4d8f382cfbfe Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 13:19:07 +0100
+Subject: [PATCH] Start frames earlier only after two slow frames in a row
+
+Each single slow frame made the following ones start up to 0.5 ms earlier, and
+that went away over the next second. With a few slow frames per second, the age
+of the shown frames was a sawtooth, and mostly longer than necessary.
+
+The wait for a running update frame used that spare time, so it gets a small
+allowance of its own.
+---
+ osu.Framework.Tests/Timing/FramePacerTest.cs | 37 +++++++++++++++++++-
+ osu.Framework/Timing/FramePacer.cs           | 24 +++++++++----
+ 2 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+index ecf008802..af29aa6fc 100644
+--- a/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
++++ b/osu-framework/osu.Framework.Tests/Timing/FramePacerTest.cs
+@@ -513,7 +513,7 @@ public void TestReportedDeadlineSetsTheLeadWithoutMisses(double hz)
+             // Without the deadline, the lead learns it from misses, from 1 ms.
+             Assert.That(reported.Pacer.CompositorDeadline, Is.EqualTo(1600_000));
+             Assert.That(reported.Pacer.Lead, Is.GreaterThanOrEqualTo(1600_000), "lead");
+-            Assert.That(reported.Total.Missed, Is.LessThanOrEqualTo(5), "missed frames");
++            Assert.That(reported.Total.Missed, Is.LessThanOrEqualTo(7), "missed frames");
+             Assert.That(learned.Total.Missed, Is.GreaterThan(3 * reported.Total.Missed), "missed frames without the deadline");
+ 
+             // Above the deadline, the lead still learns how late the frames are ready, at the usual rate of misses.
+@@ -570,6 +570,41 @@ public void TestCatchesUpWithACompositorWhichShowsEveryFrame(double hz)
+             Assert.That(simulation.Total.SkippedRefreshes, Is.InRange(1, 40));
+         }
+ 
++        [Test]
++        public void TestOnlySlowFramesInARowStartFramesEarlier()
++        {
++            const long refresh = 5_555_556;
++            var pacer = new FramePacer(readyTimesReported: true);
++            long vblank = 100 * ms;
++            ulong shown = 0;
++
++            for (int i = 0; i < 400; i++)
++                draw(ms);
++
++            long usual = pacer.DrawTime;
++
++            draw(1600_000);
++            Assert.That(pacer.DrawTime, Is.LessThanOrEqualTo(usual), "after one slow frame");
++
++            draw(ms);
++            Assert.That(pacer.DrawTime, Is.LessThanOrEqualTo(usual), "after the next usual frame");
++
++            draw(1600_000);
++            draw(1400_000);
++            Assert.That(pacer.DrawTime, Is.EqualTo(1400_000).Within(20_000), "after two slow frames");
++
++            void draw(long time)
++            {
++                pacer.Presented(shown, vblank, refresh, true);
++                long start = pacer.NextFrameStart(vblank + ms / 10);
++                pacer.BeginFrame(start);
++                shown = pacer.BeforeSwap();
++                pacer.AfterSwap(shown, start + ms / 2);
++                pacer.FrameReady(shown, start + time);
++                vblank += refresh;
++            }
++        }
++
+         [Test]
+         public void TestTooLongLeadComesDown()
+         {
+diff --git a/osu-framework/osu.Framework/Timing/FramePacer.cs b/osu-framework/osu.Framework/Timing/FramePacer.cs
+index 04a3f3129..77446e448 100644
+--- a/osu-framework/osu.Framework/Timing/FramePacer.cs
++++ b/osu-framework/osu.Framework/Timing/FramePacer.cs
+@@ -21,8 +21,9 @@ namespace osu.Framework.Timing
+     ///
+     /// A frame is planned to take <see cref="DrawTime"/>, from when it was planned to start until the GPU finished it, so that it also covers
+     /// how late the draw thread wakes up: a peak follower of the recent frames,
+-    /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
+-    /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
++    /// which rises with two slower frames in a row, to the faster of them (by at most <see cref="max_draw_time_rise"/> per frame),
++    /// and comes down slowly, so that the age of the shown frames does not jump. A single slow frame does not move it, as the next ones
++    /// are mostly as fast as before: starting them earlier would only make them older.
+     /// While it is far above the slowest frame of the last <see cref="draw_time_window"/>, as after loading, it comes down quickly.
+     /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
+     /// The margin is learned like the lead, aiming at one late frame per <see cref="target_late_interval"/>: each slightly late frame
+@@ -69,7 +70,8 @@ namespace osu.Framework.Timing
+     /// The lead then learns from such misses too, until it came back down to the deadline without them.
+     ///
+     /// A frame can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
+-    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones.
++    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones,
++    /// and <see cref="update_wait_room"/>.
+     /// It is not part of the draw time, and no miss which it can have caused changes the lead or the margin,
+     /// as otherwise all frames would start earlier for the few which wait.
+     ///
+@@ -126,9 +128,10 @@ internal sealed class FramePacer
+         private const int max_draw_refreshes = 2;
+ 
+         /// <summary>
+-        /// The time constant of the draw time coming down (by 1/2000 of itself per millisecond), slow enough not to move the age visibly.
++        /// The time constant of the draw time coming down (by 1/10000 of itself per millisecond), slow enough that the age stays about the same
++        /// between slower frames, which can come several times per second.
+         /// </summary>
+-        private const long draw_time_decay = 2_000_000_000;
++        private const long draw_time_decay = 10_000_000_000;
+ 
+         private const long draw_time_window = 500_000_000;
+ 
+@@ -153,6 +156,12 @@ internal sealed class FramePacer
+         /// </summary>
+         private const long max_update_wait = 300_000;
+ 
++        /// <summary>
++        /// How much later than planned a frame can be ready because of that wait. Being slightly late rarely misses the vblank,
++        /// while without the update frame, its input is always shown a refresh later.
++        /// </summary>
++        private const long update_wait_room = 60_000;
++
+         /// <summary>
+         /// Frames which are ready later than planned by more than this are late; their misses do not raise the lead.
+         /// </summary>
+@@ -273,6 +282,7 @@ internal sealed class FramePacer
+ 
+         private long drawTime = -1;
+         private long drawTimeUpdated;
++        private long previousDrawTime = long.MaxValue;
+         private readonly Queue<(long At, long Time)> recentDrawTimes = new Queue<(long, long)>();
+ 
+         /// <summary>
+@@ -468,7 +478,7 @@ public long NextFrameStart(long now)
+         /// at <paramref name="now"/>. This is <paramref name="now"/> when it must not wait.
+         /// </summary>
+         public long UpdateWaitEnd(long now) =>
+-            planned != null && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
++            planned != null && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime + update_wait_room, now, now + max_update_wait) : now;
+ 
+         /// <summary>
+         /// The frame started drawing at <paramref name="now"/>, after it waited <paramref name="updateWait"/> for an update frame.
+@@ -997,6 +1007,8 @@ private void recordDrawTime(long time, long now, bool wasPaced)
+             // Frames which are not paced can queue for the GPU, so more than a refresh says nothing about paced ones.
+             long longest = refreshInterval > 0 ? (wasPaced ? max_draw_refreshes : 1) * refreshInterval : long.MaxValue;
+ 
++            (time, previousDrawTime) = (Math.Min(time, previousDrawTime), time);
++
+             recentDrawTimes.Enqueue((now, time));
+             while (now - recentDrawTimes.Peek().At > draw_time_window)
+                 recentDrawTimes.Dequeue();

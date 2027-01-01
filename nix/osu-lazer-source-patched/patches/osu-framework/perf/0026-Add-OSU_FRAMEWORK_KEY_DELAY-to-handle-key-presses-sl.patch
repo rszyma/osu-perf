@@ -1,0 +1,438 @@
+From 82b3dbf31a7acc57a3d38861782baadce9870abe Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 10:56:52 +0100
+Subject: [PATCH] Add OSU_FRAMEWORK_KEY_DELAY to handle key presses slightly
+ late
+
+osu!stable polls keys and the cursor together once per frame, so a key
+press is judged with the cursor position from after the press. A click
+slightly before the cursor arrives at a circle can still hit it. Here a
+button input starts an update frame at once, and the same click misses.
+
+With a delay in milliseconds (at most 20), key presses and releases wait
+that long, while the mouse does not. Fractions work, as stable delays
+clicks by about 0.5 ms on average at its default frame limit on displays
+with 120 Hz or more. An update frame starts when the delay ends, instead
+of up to one frame of the limiter later.
+
+It is off unless the variable is set, as it adds latency to each key
+press on purpose.
+---
+ .../Input/PendingInputQueueTest.cs            | 78 +++++++++++++++++++
+ .../Platform/WakeableNativeSleepTest.cs       | 60 ++++++++++++++
+ osu.Framework/Input/Handlers/InputHandler.cs  |  3 +-
+ .../Handlers/Keyboard/KeyboardHandler.cs      | 24 ++++++
+ .../Input/Handlers/PendingInputQueue.cs       | 26 +++++--
+ osu.Framework/Platform/GameHost.cs            |  4 +-
+ .../Linux/Native/WakeableNativeSleep.cs       | 62 +++++++++++++--
+ 7 files changed, 243 insertions(+), 14 deletions(-)
+ create mode 100644 osu.Framework.Tests/Input/PendingInputQueueTest.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs b/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs
+new file mode 100644
+index 000000000..543ad8f3f
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Input/PendingInputQueueTest.cs
+@@ -0,0 +1,78 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Diagnostics;
++using System.Threading;
++using NUnit.Framework;
++using osu.Framework.Input.Handlers;
++using osu.Framework.Input.StateChanges;
++using osuTK.Input;
++
++namespace osu.Framework.Tests.Input
++{
++    [TestFixture]
++    public class PendingInputQueueTest
++    {
++        [Test]
++        public void TestWithoutDelay()
++        {
++            int wakes = 0;
++            var queue = new PendingInputQueue { ButtonInputEnqueued = _ => wakes++ };
++            var press = new KeyboardKeyInput(Key.Z, true);
++
++            Assert.That(queue.TryDequeue(out _), Is.False);
++
++            queue.Enqueue(press);
++
++            Assert.That(wakes, Is.EqualTo(1));
++            Assert.That(queue.TryDequeue(out var input), Is.True);
++            Assert.That(input, Is.SameAs(press));
++            Assert.That(queue.TryDequeue(out _), Is.False);
++        }
++
++        [Test]
++        public void TestDelayHoldsInputsInOrder()
++        {
++            var delay = TimeSpan.FromMilliseconds(200);
++            var queue = new PendingInputQueue { Delay = delay };
++            var press = new KeyboardKeyInput(Key.Z, true);
++            var release = new KeyboardKeyInput(Key.Z, false);
++
++            long start = Stopwatch.GetTimestamp();
++            queue.Enqueue(press);
++            queue.Enqueue(release);
++
++            Assert.That(queue.TryDequeue(out _), Is.False);
++            Assert.That(queue.Count, Is.EqualTo(2));
++
++            Assert.That(dequeue(queue), Is.SameAs(press));
++            Assert.That(Stopwatch.GetElapsedTime(start), Is.GreaterThanOrEqualTo(delay));
++            Assert.That(dequeue(queue), Is.SameAs(release));
++            Assert.That(queue.IsEmpty, Is.True);
++        }
++
++        [Test]
++        public void TestDelayedInputCanBeDequeuedAtTheReportedTime()
++        {
++            var delay = TimeSpan.FromMilliseconds(50);
++            long dueTime = 0;
++            var queue = new PendingInputQueue { Delay = delay, ButtonInputEnqueued = time => dueTime = time };
++
++            long start = Stopwatch.GetTimestamp();
++            queue.Enqueue(new KeyboardKeyInput(Key.Z, true));
++
++            Assert.That(Stopwatch.GetElapsedTime(start, dueTime), Is.GreaterThanOrEqualTo(delay));
++
++            SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() >= dueTime);
++            Assert.That(queue.TryDequeue(out _), Is.True);
++        }
++
++        private static IInput? dequeue(PendingInputQueue queue)
++        {
++            IInput? input = null;
++            SpinWait.SpinUntil(() => queue.TryDequeue(out input), 5000);
++            return input;
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs b/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
+index d9fb6fea6..9ee587eb9 100644
+--- a/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
++++ b/osu-framework/osu.Framework.Tests/Platform/WakeableNativeSleepTest.cs
+@@ -59,6 +59,66 @@ public void TestWakeBeforeSleepEndsNextSleepOnly()
+             Assert.That(stopwatch.Elapsed.TotalMilliseconds, Is.GreaterThanOrEqualTo(20));
+         }
+ 
++        [Test]
++        public void TestWakeAtEndsSleepAtThatTime([Values] bool whileSleeping)
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            long due = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 5;
++            var wake = Task.Delay(whileSleeping ? 50 : 0).ContinueWith(_ => sleep!.WakeAt(due));
++
++            if (!whileSleeping)
++                wake.WaitSafely();
++
++            var stopwatch = Stopwatch.StartNew();
++            Assert.That(sleep!.Sleep(TimeSpan.FromSeconds(10)), Is.True);
++
++            Assert.That(Stopwatch.GetTimestamp(), Is.GreaterThanOrEqualTo(due));
++            Assert.That(stopwatch.Elapsed.TotalSeconds, Is.LessThan(5));
++            Assert.That(sleep.LastSleepWoken, Is.True);
++
++            wake.WaitSafely();
++        }
++
++        [Test]
++        public void TestEachWakeAtEndsASleep()
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            long first = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
++            long second = first + Stopwatch.Frequency / 10;
++
++            sleep!.WakeAt(first);
++            sleep.WakeAt(second);
++
++            foreach (long due in new[] { first, second })
++            {
++                sleep.Sleep(TimeSpan.FromSeconds(10));
++                Assert.That(Stopwatch.GetTimestamp(), Is.GreaterThanOrEqualTo(due));
++                Assert.That(sleep.LastSleepWoken, Is.True);
++            }
++
++            sleep.Sleep(TimeSpan.FromMilliseconds(20));
++            Assert.That(sleep.LastSleepWoken, Is.False);
++        }
++
++        [Test]
++        public void TestWakeAtAfterTheSleepDoesNotEndItEarly()
++        {
++            using var sleep = WakeableNativeSleep.Create();
++            Assert.That(sleep, Is.Not.Null);
++
++            sleep!.WakeAt(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10);
++
++            var stopwatch = Stopwatch.StartNew();
++            sleep.Sleep(TimeSpan.FromMilliseconds(20));
++
++            Assert.That(stopwatch.Elapsed.TotalMilliseconds, Is.GreaterThanOrEqualTo(20));
++            Assert.That(sleep.LastSleepWoken, Is.False);
++        }
++
+         [Test]
+         public void TestWakeAfterDisposeDoesNothing()
+         {
+diff --git a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+index 38c832427..33ca22a8c 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/InputHandler.cs
+@@ -60,8 +60,9 @@ public virtual void Reset()
+ 
+         /// <summary>
+         /// Invoked after this handler received a button input (such as a key or a mouse button), on the thread which received it.
++        /// Receives the <see cref="System.Diagnostics.Stopwatch"/> timestamp from which on <see cref="CollectPendingInputs"/> returns the input.
+         /// </summary>
+-        internal Action ButtonInputReceived
++        internal Action<long> ButtonInputReceived
+         {
+             set => PendingInputs.ButtonInputEnqueued = value;
+         }
+diff --git a/osu-framework/osu.Framework/Input/Handlers/Keyboard/KeyboardHandler.cs b/osu-framework/osu.Framework/Input/Handlers/Keyboard/KeyboardHandler.cs
+index 7b8afb4da..72d899fa2 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/Keyboard/KeyboardHandler.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/Keyboard/KeyboardHandler.cs
+@@ -1,6 +1,8 @@
+ ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
++using System.Globalization;
+ using osu.Framework.Input.StateChanges;
+ using osu.Framework.Platform;
+ using osu.Framework.Statistics;
+@@ -12,6 +14,28 @@ public class KeyboardHandler : InputHandler
+     {
+         private static readonly GlobalStatistic<ulong> statistic_total_events = GlobalStatistics.Get<ulong>(StatisticGroupFor<KeyboardHandler>(), "Total events");
+ 
++        /// <summary>
++        /// The longest delay which can be asked for, in milliseconds.
++        /// </summary>
++        private const double max_delay = 20;
++
++        /// <summary>
++        /// How long key presses and releases wait before they are handled, in milliseconds. Set with OSU_FRAMEWORK_KEY_DELAY, e.g. to 0.5.
++        /// </summary>
++        /// <remarks>
++        /// The mouse is not delayed, so a key press happens at the cursor position from this long after the press.
++        /// osu!stable does the same without a set time: it polls keys and the cursor together once per frame.
++        /// </remarks>
++        private static readonly double delay =
++            double.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_KEY_DELAY"), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double ms) && ms >= 0
++                ? Math.Min(ms, max_delay)
++                : 0;
++
++        public KeyboardHandler()
++        {
++            PendingInputs = new PendingInputQueue { Delay = TimeSpan.FromMilliseconds(delay) };
++        }
++
+         public override string Description => "Keyboard";
+ 
+         public override bool IsActive => true;
+diff --git a/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+index 6ed989901..632fba9e8 100644
+--- a/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
++++ b/osu-framework/osu.Framework/Input/Handlers/PendingInputQueue.cs
+@@ -14,12 +14,18 @@ namespace osu.Framework.Input.Handlers
+     /// </summary>
+     public class PendingInputQueue
+     {
+-        private readonly ConcurrentQueue<(IInput input, long time)> queue = new ConcurrentQueue<(IInput input, long time)>();
++        private readonly ConcurrentQueue<(IInput input, long dueTime)> queue = new ConcurrentQueue<(IInput input, long dueTime)>();
++
++        /// <summary>
++        /// The least time between enqueueing an input and dequeueing it.
++        /// </summary>
++        public TimeSpan Delay { get; init; }
+ 
+         /// <summary>
+         /// Invoked after a button input (such as a key or a mouse button) is enqueued, on the thread which enqueued it.
++        /// Receives the <see cref="Stopwatch"/> timestamp from which on the input can be dequeued.
+         /// </summary>
+-        internal Action? ButtonInputEnqueued;
++        internal Action<long>? ButtonInputEnqueued;
+ 
+         /// <summary>
+         /// Invoked after a button press is dequeued, on the thread which dequeued it.
+@@ -27,25 +33,35 @@ public class PendingInputQueue
+         /// </summary>
+         internal Action<long>? ButtonPressDequeued;
+ 
++        private long delayTicks => (long)(Delay.TotalSeconds * Stopwatch.Frequency);
++
+         public int Count => queue.Count;
+ 
+         public bool IsEmpty => queue.IsEmpty;
+ 
+         public void Enqueue(IInput input)
+         {
+-            queue.Enqueue((input, Stopwatch.GetTimestamp()));
++            long dueTime = Stopwatch.GetTimestamp() + delayTicks;
++
++            queue.Enqueue((input, dueTime));
+ 
+             if (input is IButtonInput)
+-                ButtonInputEnqueued?.Invoke();
++                ButtonInputEnqueued?.Invoke(dueTime);
+         }
+ 
+         public bool TryDequeue([MaybeNullWhen(false)] out IInput input)
+         {
++            if (Delay > TimeSpan.Zero && (!queue.TryPeek(out var next) || Stopwatch.GetTimestamp() < next.dueTime))
++            {
++                input = null;
++                return false;
++            }
++
+             bool dequeued = queue.TryDequeue(out var item);
+             input = item.input;
+ 
+             if (ButtonPressDequeued != null && input is IButtonInput { HasPress: true })
+-                ButtonPressDequeued(item.time);
++                ButtonPressDequeued(item.dueTime - delayTicks);
+ 
+             return dequeued;
+         }
+diff --git a/osu-framework/osu.Framework/Platform/GameHost.cs b/osu-framework/osu.Framework/Platform/GameHost.cs
+index cce936b99..676255498 100644
+--- a/osu-framework/osu.Framework/Platform/GameHost.cs
++++ b/osu-framework/osu.Framework/Platform/GameHost.cs
+@@ -895,14 +895,14 @@ public void Run(Game game)
+                 if (Window is SDL3Window sdlWindow)
+                     InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
+ 
+-                // Start an update frame as soon as a button input arrives, instead of at the next frame of the limiter.
++                // Start an update frame as soon as a button input can be handled, instead of at the next frame of the limiter.
+                 // Hits are judged at the time of the frame which handles them, so this also makes their timing more accurate.
+                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep updateSleep)
+                 {
+                     UpdateThread.Clock.CustomSleep = updateSleep;
+ 
+                     foreach (var handler in AvailableInputHandlers)
+-                        handler.ButtonInputReceived = updateSleep.Wake;
++                        handler.ButtonInputReceived = updateSleep.WakeAt;
+                 }
+ 
+                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
+diff --git a/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs b/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
+index 2a00c40c0..c65a178f3 100644
+--- a/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
++++ b/osu-framework/osu.Framework/Platform/Linux/Native/WakeableNativeSleep.cs
+@@ -2,13 +2,15 @@
+ // See the LICENCE file in the repository root for full licence text.
+ 
+ using System;
++using System.Collections.Concurrent;
+ using System.Diagnostics;
+ using System.Runtime.InteropServices;
++using System.Threading;
+ 
+ namespace osu.Framework.Platform.Linux.Native
+ {
+     /// <summary>
+-    /// Sleeps by waiting on an eventfd with a nanosecond timeout, so that <see cref="Wake"/> can end the sleep early.
++    /// Sleeps by waiting on an eventfd with a nanosecond timeout, so that <see cref="Wake"/> and <see cref="WakeAt"/> can end the sleep early.
+     /// </summary>
+     internal sealed unsafe class WakeableNativeSleep : IWakeableSleep
+     {
+@@ -46,6 +48,13 @@ private struct PollFd
+         private readonly object fdLock = new object();
+         private bool disposed;
+ 
++        private int wakeRequested;
++
++        /// <summary>
++        /// The times passed to <see cref="WakeAt"/> which have not come yet, earliest first.
++        /// </summary>
++        private readonly ConcurrentQueue<long> wakeTimes = new ConcurrentQueue<long>();
++
+         private WakeableNativeSleep(int fd)
+         {
+             this.fd = fd;
+@@ -80,9 +89,21 @@ public bool Sleep(TimeSpan duration)
+ 
+             while (true)
+             {
+-                long remaining = (long)((end - Stopwatch.GetTimestamp()) * (ns_per_second / (double)Stopwatch.Frequency));
++                long now = Stopwatch.GetTimestamp();
++
++                while (wakeTimes.TryPeek(out long due) && due <= now)
++                {
++                    wakeTimes.TryDequeue(out _);
++                    LastSleepWoken = true;
++                }
++
++                if (LastSleepWoken)
++                    return true;
++
++                long wakeUp = wakeTimes.TryPeek(out long next) ? Math.Min(end, next) : end;
++                long remaining = (long)Math.Ceiling((wakeUp - now) * (ns_per_second / (double)Stopwatch.Frequency));
+ 
+-                if (remaining <= 0)
++                if (now >= end)
+                     return true;
+ 
+                 var timeout = new UnixNativeSleep.TimeSpec
+@@ -98,12 +119,19 @@ public bool Sleep(TimeSpan duration)
+                     // Reset the counter, so that the next sleep waits again.
+                     ulong value;
+                     read(fd, &value, sizeof(ulong));
+-                    LastSleepWoken = true;
+-                    return true;
++
++                    if (Interlocked.Exchange(ref wakeRequested, 0) == 1)
++                    {
++                        LastSleepWoken = true;
++                        return true;
++                    }
++
++                    // Only a new wake time was added, which may come before the end of this sleep.
++                    continue;
+                 }
+ 
+                 if (ret == 0)
+-                    return true;
++                    continue;
+ 
+                 if (Marshal.GetLastPInvokeError() != eintr)
+                     return false;
+@@ -111,6 +139,28 @@ public bool Sleep(TimeSpan duration)
+         }
+ 
+         public void Wake()
++        {
++            Volatile.Write(ref wakeRequested, 1);
++            signal();
++        }
++
++        /// <summary>
++        /// Ends the sleep which is in progress at the given time, or the next one if there is none then.
++        /// </summary>
++        /// <param name="timestamp">The <see cref="Stopwatch"/> timestamp. Must not be earlier than the ones of previous calls.</param>
++        public void WakeAt(long timestamp)
++        {
++            if (timestamp <= Stopwatch.GetTimestamp())
++            {
++                Wake();
++                return;
++            }
++
++            wakeTimes.Enqueue(timestamp);
++            signal();
++        }
++
++        private void signal()
+         {
+             lock (fdLock)
+             {

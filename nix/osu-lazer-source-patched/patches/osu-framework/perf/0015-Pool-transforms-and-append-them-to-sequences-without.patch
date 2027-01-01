@@ -1,0 +1,1242 @@
+From 03a27579e79760421fba08446cff004f6c6eb5ce Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 07:40:37 +0000
+Subject: [PATCH] Pool transforms and append them to sequences without child
+ sequences
+
+Each transform allocated its TransformCustom. Appending to a sequence
+(such as FadeIn() after Then()) also allocated a closure, a child
+sequence with a list, and merged the child into the parent. Transforms
+made up about a third of the garbage during gameplay.
+
+Transforms made by the TransformTo extensions now come from a per-thread
+pool and go back once their target removes them. Nothing outside the
+framework sees those, apart from Transformable.Transforms. A sequence
+records the generation of each transform it adds, and skips transforms
+which went back to the pool, so an old sequence cannot affect a reused
+transform.
+
+The sequence extensions append to the parent sequence directly, and a
+sequence keeps its first transform outside of a list.
+
+Garbage in an osu! autoplay test at 1000 Hz: 189 -> 127 KB/s.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ .../Drawables/TestSceneTransformPooling.cs    |  98 ++++++++
+ .../Graphics/TransformSequenceExtensions.cs   | 224 +++++++++++++++---
+ .../Graphics/TransformableExtensions.cs       |   7 +-
+ .../TargetGroupingTransformTracker.cs         |  61 ++++-
+ .../Graphics/Transforms/Transform.cs          |  49 ++++
+ .../Graphics/Transforms/TransformCustom.cs    |  61 ++++-
+ .../Graphics/Transforms/TransformSequence.cs  | 200 ++++++++++++++--
+ .../TransformSequenceAppendTarget.cs          |  16 ++
+ .../Graphics/Transforms/Transformable.cs      |   1 +
+ 9 files changed, 641 insertions(+), 76 deletions(-)
+ create mode 100644 osu.Framework.Tests/Visual/Drawables/TestSceneTransformPooling.cs
+ create mode 100644 osu.Framework/Graphics/Transforms/TransformSequenceAppendTarget.cs
+
+diff --git a/osu-framework/osu.Framework.Tests/Visual/Drawables/TestSceneTransformPooling.cs b/osu-framework/osu.Framework.Tests/Visual/Drawables/TestSceneTransformPooling.cs
+new file mode 100644
+index 000000000..7e65e0f82
+--- /dev/null
++++ b/osu-framework/osu.Framework.Tests/Visual/Drawables/TestSceneTransformPooling.cs
+@@ -0,0 +1,98 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Linq;
++using NUnit.Framework;
++using osu.Framework.Graphics;
++using osu.Framework.Graphics.Shapes;
++using osu.Framework.Graphics.Transforms;
++using osu.Framework.Testing;
++
++namespace osu.Framework.Tests.Visual.Drawables
++{
++    [HeadlessTest]
++    public partial class TestSceneTransformPooling : FrameworkTestScene
++    {
++        private Box first = null!;
++        private Box second = null!;
++
++        [SetUpSteps]
++        public void SetUpSteps()
++        {
++            AddStep("add boxes", () => Children = new Drawable[]
++            {
++                first = new Box { Size = new osuTK.Vector2(100) },
++                second = new Box { Size = new osuTK.Vector2(100) },
++            });
++        }
++
++        [Test]
++        public void TestOldSequenceDoesNotAffectReusedTransform()
++        {
++            TransformSequence<Box> finished = null!;
++
++            AddStep("fade out instantly", () => finished = first.FadeOut());
++            AddStep("fade in other box", () => second.FadeOut().Then().FadeIn(10000));
++            AddAssert("other box has its transform", () => second.Transforms.Count(), () => Is.EqualTo(1));
++
++            AddStep("loop old sequence", () => finished.Loop());
++            AddAssert("other box keeps its transform", () => second.Transforms.Count(), () => Is.EqualTo(1));
++            AddAssert("other box still fades in", () => second.Transforms.Single().EndTime, () => Is.GreaterThan(second.Time.Current));
++
++            AddStep("clear transforms of first box", () => first.ClearTransforms());
++            AddAssert("other box keeps its transform", () => second.Transforms.Count(), () => Is.EqualTo(1));
++        }
++
++        [Test]
++        public void TestOldSequenceContinuesAtItsEndTime()
++        {
++            double endTime = 0;
++
++            AddStep("chain after instant transform", () =>
++            {
++                var sequence = first.Delay(-500).FadeOut(100);
++                endTime = first.Time.Current - 400;
++                sequence.Then().FadeIn(1000);
++            });
++            AddAssert("fade in starts after fade out", () => first.Transforms.Single().StartTime, () => Is.EqualTo(endTime).Within(0.1));
++        }
++
++        [Test]
++        public void TestCompletionOfSequenceWithRecycledTransforms()
++        {
++            int completed = 0;
++
++            AddStep("finish sequence instantly", () => first.FadeOut().Then().FadeIn().OnComplete(_ => completed++));
++            AddAssert("completed once", () => completed, () => Is.EqualTo(1));
++
++            AddStep("finish longer sequence", () => first.FadeOut(50).Then().FadeIn(50).OnComplete(_ => completed++));
++            AddUntilStep("completed twice", () => completed, () => Is.EqualTo(2));
++        }
++
++        [Test]
++        public void TestChainedTransformsOnlyAllocateSequence()
++        {
++            long allocated = 0;
++
++            AddStep("warm up", () =>
++            {
++                for (int i = 0; i < 10; i++)
++                    first.FadeOut().Then().FadeIn().ScaleTo(1).MoveTo(osuTK.Vector2.Zero);
++            });
++
++            AddStep("chain transforms", () =>
++            {
++                long before = GC.GetAllocatedBytesForCurrentThread();
++
++                for (int i = 0; i < 100; i++)
++                    first.FadeOut().Then().FadeIn().ScaleTo(1).MoveTo(osuTK.Vector2.Zero);
++
++                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
++            });
++
++            // Only the sequence which FadeOut returns and its list of transforms, for each chain.
++            AddAssert("allocated at most one sequence per chain", () => allocated / 100, () => Is.LessThanOrEqualTo(256));
++        }
++    }
++}
+diff --git a/osu-framework/osu.Framework/Graphics/TransformSequenceExtensions.cs b/osu-framework/osu.Framework/Graphics/TransformSequenceExtensions.cs
+index a09b1d0fc..b02c50296 100644
+--- a/osu-framework/osu.Framework/Graphics/TransformSequenceExtensions.cs
++++ b/osu-framework/osu.Framework/Graphics/TransformSequenceExtensions.cs
+@@ -16,23 +16,48 @@ public static class TransformSequenceExtensions
+     {
+         public static TransformSequence<T> Expire<T>(this TransformSequence<T> t, bool calculateLifetimeStart = false)
+             where T : Drawable
+-            => t.Append(o => o.Expire(calculateLifetimeStart));
++        {
++            using (t.BeginAppend())
++                t.Origin.Expire(calculateLifetimeStart);
++
++            return t;
++        }
+ 
+         public static TransformSequence<T> Schedule<T, TData>(this TransformSequence<T> t, Action<TData> scheduledAction, TData data)
+             where T : Drawable
+-            => t.Append(o => o.Schedule(scheduledAction, data));
++        {
++            using (t.BeginAppend())
++                t.Origin.Schedule(scheduledAction, data);
++
++            return t;
++        }
+ 
+         public static TransformSequence<T> Schedule<T>(this TransformSequence<T> t, Action scheduledAction)
+             where T : Drawable
+-            => t.Append(o => o.Schedule(scheduledAction));
++        {
++            using (t.BeginAppend())
++                t.Origin.Schedule(scheduledAction);
++
++            return t;
++        }
+ 
+         public static TransformSequence<T> Schedule<T, TData>(this TransformSequence<T> t, Action<TData> scheduledAction, TData data, out ScheduledDelegate scheduledDelegate)
+             where T : Drawable
+-            => t.Append(o => o.Schedule(scheduledAction, data), out scheduledDelegate);
++        {
++            using (t.BeginAppend())
++                scheduledDelegate = t.Origin.Schedule(scheduledAction, data);
++
++            return t;
++        }
+ 
+         public static TransformSequence<T> Schedule<T>(this TransformSequence<T> t, Action scheduledAction, out ScheduledDelegate scheduledDelegate)
+             where T : Drawable
+-            => t.Append(o => o.Schedule(scheduledAction), out scheduledDelegate);
++        {
++            using (t.BeginAppend())
++                scheduledDelegate = t.Origin.Schedule(scheduledAction);
++
++            return t;
++        }
+ 
+         public static TransformSequence<T> Spin<T>(this TransformSequence<T> t, double revolutionDuration, RotationDirection direction, float startRotation = 0)
+             where T : Drawable
+@@ -272,7 +297,12 @@ public static TransformSequence<T> TransformBindableTo<T, TValue>(this Transform
+         public static TransformSequence<T> FadeIn<T, TEasing>(this TransformSequence<T> t, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeIn(duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeIn(duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Alpha"/> from 0 to 1 over time.
+@@ -281,7 +311,12 @@ public static TransformSequence<T> FadeIn<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> FadeInFromZero<T, TEasing>(this TransformSequence<T> t, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeInFromZero(duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeInFromZero(duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Alpha"/> to 0 over time.
+@@ -290,7 +325,12 @@ public static TransformSequence<T> FadeInFromZero<T, TEasing>(this TransformSequ
+         public static TransformSequence<T> FadeOut<T, TEasing>(this TransformSequence<T> t, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeOut(duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeOut(duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Alpha"/> from 1 to 0 over time.
+@@ -299,7 +339,12 @@ public static TransformSequence<T> FadeOut<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> FadeOutFromOne<T, TEasing>(this TransformSequence<T> t, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeOutFromOne(duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeOutFromOne(duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Alpha"/> over time.
+@@ -308,7 +353,12 @@ public static TransformSequence<T> FadeOutFromOne<T, TEasing>(this TransformSequ
+         public static TransformSequence<T> FadeTo<T, TEasing>(this TransformSequence<T> t, float newAlpha, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeTo(newAlpha, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeTo(newAlpha, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Colour"/> over time.
+@@ -317,7 +367,12 @@ public static TransformSequence<T> FadeTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> FadeColour<T, TEasing>(this TransformSequence<T> t, ColourInfo newColour, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeColour(newColour, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeColour(newColour, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Instantaneously flashes <see cref="Drawable.Colour"/>, then smoothly changes it back over time.
+@@ -326,7 +381,12 @@ public static TransformSequence<T> FadeColour<T, TEasing>(this TransformSequence
+         public static TransformSequence<T> FlashColour<T, TEasing>(this TransformSequence<T> t, ColourInfo flashColour, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FlashColour(flashColour, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FlashColour(flashColour, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Rotation"/> over time.
+@@ -335,7 +395,12 @@ public static TransformSequence<T> FlashColour<T, TEasing>(this TransformSequenc
+         public static TransformSequence<T> RotateTo<T, TEasing>(this TransformSequence<T> t, float newRotation, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.RotateTo(newRotation, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.RotateTo(newRotation, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Scale"/> over time.
+@@ -344,7 +409,12 @@ public static TransformSequence<T> RotateTo<T, TEasing>(this TransformSequence<T
+         public static TransformSequence<T> ScaleTo<T, TEasing>(this TransformSequence<T> t, float newScale, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ScaleTo(newScale, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ScaleTo(newScale, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Scale"/> over time.
+@@ -353,7 +423,12 @@ public static TransformSequence<T> ScaleTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> ScaleTo<T, TEasing>(this TransformSequence<T> t, Vector2 newScale, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ScaleTo(newScale, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ScaleTo(newScale, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Size"/> over time.
+@@ -362,7 +437,12 @@ public static TransformSequence<T> ScaleTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> ResizeTo<T, TEasing>(this TransformSequence<T> t, float newSize, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ResizeTo(newSize, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ResizeTo(newSize, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Size"/> over time.
+@@ -371,7 +451,12 @@ public static TransformSequence<T> ResizeTo<T, TEasing>(this TransformSequence<T
+         public static TransformSequence<T> ResizeTo<T, TEasing>(this TransformSequence<T> t, Vector2 newSize, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ResizeTo(newSize, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ResizeTo(newSize, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Width"/> over time.
+@@ -380,7 +465,12 @@ public static TransformSequence<T> ResizeTo<T, TEasing>(this TransformSequence<T
+         public static TransformSequence<T> ResizeWidthTo<T, TEasing>(this TransformSequence<T> t, float newWidth, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ResizeWidthTo(newWidth, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ResizeWidthTo(newWidth, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Height"/> over time.
+@@ -389,7 +479,12 @@ public static TransformSequence<T> ResizeWidthTo<T, TEasing>(this TransformSeque
+         public static TransformSequence<T> ResizeHeightTo<T, TEasing>(this TransformSequence<T> t, float newHeight, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.ResizeHeightTo(newHeight, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.ResizeHeightTo(newHeight, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Position"/> over time.
+@@ -398,7 +493,12 @@ public static TransformSequence<T> ResizeHeightTo<T, TEasing>(this TransformSequ
+         public static TransformSequence<T> MoveTo<T, TEasing>(this TransformSequence<T> t, Vector2 newPosition, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.MoveTo(newPosition, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.MoveTo(newPosition, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.X"/> or <see cref="Drawable.Y"/> over time.
+@@ -407,7 +507,12 @@ public static TransformSequence<T> MoveTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> MoveTo<T, TEasing>(this TransformSequence<T> t, Direction direction, float destination, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.MoveTo(direction, destination, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.MoveTo(direction, destination, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.X"/> over time.
+@@ -416,7 +521,12 @@ public static TransformSequence<T> MoveTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> MoveToX<T, TEasing>(this TransformSequence<T> t, float destination, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.MoveToX(destination, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.MoveToX(destination, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Y"/> over time.
+@@ -425,7 +535,12 @@ public static TransformSequence<T> MoveToX<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> MoveToY<T, TEasing>(this TransformSequence<T> t, float destination, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.MoveToY(destination, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.MoveToY(destination, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="Drawable.Position"/> by an offset to its final value over time.
+@@ -434,7 +549,12 @@ public static TransformSequence<T> MoveToY<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> MoveToOffset<T, TEasing>(this TransformSequence<T> t, Vector2 offset, double duration, TEasing easing)
+             where T : Drawable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.MoveToOffset(offset, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.MoveToOffset(offset, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts the alpha channel of the colour of <see cref="IContainer.EdgeEffect"/> over time.
+@@ -443,7 +563,12 @@ public static TransformSequence<T> MoveToOffset<T, TEasing>(this TransformSequen
+         public static TransformSequence<T> FadeEdgeEffectTo<T, TEasing>(this TransformSequence<T> t, float newAlpha, double duration, TEasing easing)
+             where T : class, IContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeEdgeEffectTo(newAlpha, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeEdgeEffectTo(newAlpha, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts the colour of <see cref="IContainer.EdgeEffect"/> over time.
+@@ -452,7 +577,12 @@ public static TransformSequence<T> FadeEdgeEffectTo<T, TEasing>(this TransformSe
+         public static TransformSequence<T> FadeEdgeEffectTo<T, TEasing>(this TransformSequence<T> t, Color4 newColour, double duration, TEasing easing)
+             where T : class, IContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.FadeEdgeEffectTo(newColour, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.FadeEdgeEffectTo(newColour, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="IContainer.RelativeChildSize"/> over time.
+@@ -461,7 +591,12 @@ public static TransformSequence<T> FadeEdgeEffectTo<T, TEasing>(this TransformSe
+         public static TransformSequence<T> TransformRelativeChildSizeTo<T, TEasing>(this TransformSequence<T> t, Vector2 newSize, double duration, TEasing easing)
+             where T : class, IContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.TransformRelativeChildSizeTo(newSize, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.TransformRelativeChildSizeTo(newSize, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="IContainer.RelativeChildOffset"/> over time.
+@@ -470,7 +605,12 @@ public static TransformSequence<T> TransformRelativeChildSizeTo<T, TEasing>(this
+         public static TransformSequence<T> TransformRelativeChildOffsetTo<T, TEasing>(this TransformSequence<T> t, Vector2 newOffset, double duration, TEasing easing)
+             where T : class, IContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.TransformRelativeChildOffsetTo(newOffset, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.TransformRelativeChildOffsetTo(newOffset, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="IBufferedContainer.BlurSigma"/> over time.
+@@ -479,7 +619,12 @@ public static TransformSequence<T> TransformRelativeChildOffsetTo<T, TEasing>(th
+         public static TransformSequence<T> BlurTo<T, TEasing>(this TransformSequence<T> t, Vector2 newBlurSigma, double duration, TEasing easing)
+             where T : class, IBufferedContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.BlurTo(newBlurSigma, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.BlurTo(newBlurSigma, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="IBufferedContainer.GrayscaleStrength"/> over time.
+@@ -488,7 +633,12 @@ public static TransformSequence<T> BlurTo<T, TEasing>(this TransformSequence<T>
+         public static TransformSequence<T> GrayscaleTo<T, TEasing>(this TransformSequence<T> t, float newStrength, double duration, TEasing easing)
+             where T : class, IBufferedContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.GrayscaleTo(newStrength, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.GrayscaleTo(newStrength, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts <see cref="IFillFlowContainer.Spacing"/> over time.
+@@ -497,7 +647,12 @@ public static TransformSequence<T> GrayscaleTo<T, TEasing>(this TransformSequenc
+         public static TransformSequence<T> TransformSpacingTo<T, TEasing>(this TransformSequence<T> t, Vector2 newSpacing, double duration, TEasing easing)
+             where T : class, IFillFlowContainer
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.TransformSpacingTo(newSpacing, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.TransformSpacingTo(newSpacing, duration, easing);
++
++            return t;
++        }
+ 
+         /// <summary>
+         /// Smoothly adjusts the value of a <see cref="Bindable{TValue}"/> over time.
+@@ -506,7 +661,12 @@ public static TransformSequence<T> TransformSpacingTo<T, TEasing>(this Transform
+         public static TransformSequence<T> TransformBindableTo<T, TValue, TEasing>(this TransformSequence<T> t, Bindable<TValue> bindable, TValue newValue, double duration, TEasing easing)
+             where T : class, ITransformable
+             where TEasing : IEasingFunction
+-            => t.Append(o => o.TransformBindableTo(bindable, newValue, duration, easing));
++        {
++            using (t.BeginAppend())
++                t.Origin.TransformBindableTo(bindable, newValue, duration, easing);
++
++            return t;
++        }
+ 
+         #endregion
+     }
+diff --git a/osu-framework/osu.Framework/Graphics/TransformableExtensions.cs b/osu-framework/osu.Framework/Graphics/TransformableExtensions.cs
+index ea8a446ac..30165af0a 100644
+--- a/osu-framework/osu.Framework/Graphics/TransformableExtensions.cs
++++ b/osu-framework/osu.Framework/Graphics/TransformableExtensions.cs
+@@ -33,7 +33,7 @@ public static class TransformableExtensions
+         /// <returns>A <see cref="TransformSequence{T}"/> to which further transforms can be added.</returns>
+         public static TransformSequence<TThis> TransformTo<TThis, TValue>(this TThis t, string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None)
+             where TThis : class, ITransformable
+-            => t.TransformTo(t.MakeTransform(propertyOrFieldName, newValue, duration, new DefaultEasingFunction(easing)));
++            => t.TransformTo(propertyOrFieldName, newValue, duration, new DefaultEasingFunction(easing));
+ 
+         /// <summary>
+         /// Transforms a given property or field member of a given <see cref="ITransformable"/> <typeparamref name="TThis"/> to <paramref name="newValue"/>.
+@@ -53,7 +53,8 @@ public static TransformSequence<TThis> TransformTo<TThis, TValue, TEasing>(this
+                                                                                    string grouping = null)
+             where TThis : class, ITransformable
+             where TEasing : IEasingFunction
+-            => t.TransformTo(t.MakeTransform(propertyOrFieldName, newValue, duration, easing, grouping));
++            // Nothing outside the framework sees this transform, so it can go back to a pool once its target removed it.
++            => t.TransformTo(t.PopulateTransform(TransformCustom<TValue, TEasing, TThis>.Rent(propertyOrFieldName, grouping), newValue, duration, easing));
+ 
+         /// <summary>
+         /// Applies a <see cref="Transform"/> to a given <see cref="ITransformable"/>.
+@@ -64,7 +65,7 @@ public static TransformSequence<TThis> TransformTo<TThis, TValue, TEasing>(this
+         /// <returns>A <see cref="TransformSequence{T}"/> to which further transforms can be added.</returns>
+         public static TransformSequence<TThis> TransformTo<TThis>(this TThis t, Transform transform) where TThis : class, ITransformable
+         {
+-            var result = new TransformSequence<TThis>(t);
++            var result = TransformSequence<TThis>.TakeAppendTarget(t) ?? new TransformSequence<TThis>(t);
+             result.Add(transform);
+             t.AddTransform(transform);
+             return result;
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/TargetGroupingTransformTracker.cs b/osu-framework/osu.Framework/Graphics/Transforms/TargetGroupingTransformTracker.cs
+index 235c80288..474b4ad33 100644
+--- a/osu-framework/osu.Framework/Graphics/Transforms/TargetGroupingTransformTracker.cs
++++ b/osu-framework/osu.Framework/Graphics/Transforms/TargetGroupingTransformTracker.cs
+@@ -144,6 +144,8 @@ public void UpdateTransforms(in double time, bool rewinding)
+ 
+                             if (u.AbortTargetSequence != null)
+                                 removalActions.Enqueue((u.AbortTargetSequence, s => s.TransformAborted()));
++
++                            removedTransforms.Add(u);
+                         }
+                         else
+                             u.AppliedToEnd = true;
+@@ -198,8 +200,14 @@ public void UpdateTransforms(in double time, bool rewinding)
+                             transforms.Add(t);
+                             flushAppliedCache = true;
+                         }
+-                        else if (t.CompletionTargetSequence != null)
+-                            removalActions.Enqueue((t.CompletionTargetSequence, s => s.TransformCompleted()));
++                        else
++                        {
++                            if (t.CompletionTargetSequence != null)
++                                removalActions.Enqueue((t.CompletionTargetSequence, s => s.TransformCompleted()));
++
++                            if (!tCanRewind)
++                                removedTransforms.Add(t);
++                        }
+                     }
+                 }
+ 
+@@ -249,6 +257,8 @@ public void AddTransform(Transform transform, ulong? customTransformID = null)
+                     transforms.RemoveAt(i--);
+                     if (t.AbortTargetSequence != null)
+                         removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
++
++                    removedTransforms.Add(t);
+                 }
+             }
+ 
+@@ -288,6 +298,8 @@ public virtual void ClearTransformsAfter(double time, string targetMember = null
+                         transforms.RemoveAt(i--);
+                         if (t.AbortTargetSequence != null)
+                             removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
++
++                        removedTransforms.Add(t);
+                     }
+                 }
+             }
+@@ -302,6 +314,8 @@ public virtual void ClearTransformsAfter(double time, string targetMember = null
+                         transforms.RemoveAt(i--);
+                         if (t.AbortTargetSequence != null)
+                             removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
++
++                        removedTransforms.Add(t);
+                     }
+                 }
+             }
+@@ -318,20 +332,27 @@ public virtual void ClearTransformsAfter(double time, string targetMember = null
+         /// </param>
+         public virtual void FinishTransforms(string targetMember = null)
+         {
+-            Func<Transform, bool> toFlushPredicate;
+-            if (targetMember == null)
+-                toFlushPredicate = t => !t.IsLooping;
+-            else
+-                toFlushPredicate = t => !t.IsLooping && t.TargetMember == targetMember;
+-
+             // Flush is undefined for endlessly looping transforms
+-            var toFlush = transforms.Where(toFlushPredicate).ToArray();
++            int start = transformsToFlush.Count;
++
++            for (int i = 0; i < transforms.Count; i++)
++            {
++                var t = transforms[i];
++
++                if (!t.IsLooping && (targetMember == null || t.TargetMember == targetMember))
++                {
++                    transformsToFlush.Add(t);
++                    transforms.RemoveAt(i--);
++                }
++            }
+ 
+-            transforms.RemoveAll(t => toFlushPredicate(t));
+             resetLastAppliedCache();
+ 
+-            foreach (Transform t in toFlush)
++            // Completion callbacks may finish transforms of this tracker again, which adds to the end of the list.
++            for (int i = start; i < transformsToFlush.Count; i++)
+             {
++                var t = transformsToFlush[i];
++
+                 if (!t.HasStartValue)
+                 {
+                     t.ReadIntoStartValue();
+@@ -341,12 +362,30 @@ public virtual void FinishTransforms(string targetMember = null)
+                 t.Apply(t.EndTime);
+                 t.TriggerComplete();
+             }
++
++            for (int i = start; i < transformsToFlush.Count; i++)
++                transformsToFlush[i].Recycle();
++
++            transformsToFlush.RemoveRange(start, transformsToFlush.Count - start);
+         }
+ 
++        private readonly List<Transform> transformsToFlush = new List<Transform>();
++
++        /// <summary>
++        /// Transforms which were removed while updating, and go back to their pool once the removal actions ran.
++        /// </summary>
++        private readonly List<Transform> removedTransforms = new List<Transform>();
++
+         private void invokePendingRemovalActions()
+         {
+             while (removalActions.TryDequeue(out var item))
+                 item.action(item.sequence);
++
++            // Removal actions may remove more transforms, which adds to the end of the list.
++            for (int i = 0; i < removedTransforms.Count; i++)
++                removedTransforms[i].Recycle();
++
++            removedTransforms.Clear();
+         }
+ 
+         /// <summary>
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/Transform.cs b/osu-framework/osu.Framework/Graphics/Transforms/Transform.cs
+index 066f8f4e3..ce1d9fe7c 100644
+--- a/osu-framework/osu.Framework/Graphics/Transforms/Transform.cs
++++ b/osu-framework/osu.Framework/Graphics/Transforms/Transform.cs
+@@ -88,12 +88,53 @@ public int Compare(Transform x, Transform y)
+         internal void TriggerComplete() => CompletionTargetSequence?.TransformCompleted();
+ 
+         internal void TriggerAbort() => AbortTargetSequence?.TransformAborted();
++
++        /// <summary>
++        /// Incremented each time this <see cref="Transform"/> goes back to its pool.
++        /// A <see cref="TransformSequence{T}"/> which saw an older value no longer owns this transform.
++        /// </summary>
++        internal int Generation;
++
++        /// <summary>
++        /// Returns this <see cref="Transform"/> to its pool, if it came from one.
++        /// Called once its target removed it and no longer uses it.
++        /// </summary>
++        internal virtual void Recycle()
++        {
++        }
++
++        /// <summary>
++        /// Resets the state of <see cref="Transform"/> for <see cref="Recycle"/>.
++        /// </summary>
++        protected virtual void ResetState()
++        {
++            Generation++;
++            TransformID = 0;
++            Applied = false;
++            AppliedToEnd = false;
++            Rewindable = true;
++            StartTime = 0;
++            EndTime = 0;
++            LoopDelay = 0;
++            LoopCount = 0;
++            HasStartValue = false;
++            CompletionTargetSequence = null;
++            AbortTargetSequence = null;
++        }
+     }
+ 
+     public abstract class Transform<TValue> : Transform
+     {
+         public TValue StartValue { get; protected set; }
+         public TValue EndValue { get; protected internal set; }
++
++        protected override void ResetState()
++        {
++            base.ResetState();
++
++            StartValue = default;
++            EndValue = default;
++        }
+     }
+ 
+     public abstract class Transform<TValue, TEasing, T> : Transform<TValue>
+@@ -106,6 +147,14 @@ public abstract class Transform<TValue, TEasing, T> : Transform<TValue>
+ 
+         public TEasing Easing { get; internal set; }
+ 
++        protected override void ResetState()
++        {
++            base.ResetState();
++
++            Target = null;
++            Easing = default;
++        }
++
+         public sealed override void Apply(double time)
+         {
+             Apply(Target, time);
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/TransformCustom.cs b/osu-framework/osu.Framework/Graphics/Transforms/TransformCustom.cs
+index 5208e7328..6ee329a47 100644
+--- a/osu-framework/osu.Framework/Graphics/Transforms/TransformCustom.cs
++++ b/osu-framework/osu.Framework/Graphics/Transforms/TransformCustom.cs
+@@ -6,6 +6,7 @@
+ using osu.Framework.Utils;
+ using System;
+ using System.Collections.Concurrent;
++using System.Collections.Generic;
+ using System.Reflection.Emit;
+ using osu.Framework.Extensions.TypeExtensions;
+ using System.Reflection;
+@@ -26,7 +27,7 @@ internal class TransformCustom<TValue, TEasing, T> : Transform<TValue, TEasing,
+     {
+         public override string TargetGrouping => targetGrouping ?? TargetMember;
+ 
+-        private readonly string targetGrouping;
++        private string targetGrouping;
+ 
+         private delegate TValue ReadFunc(T transformable);
+ 
+@@ -150,7 +151,7 @@ private static Accessor findAccessor(Type type, string propertyOrFieldName)
+ 
+         private static Accessor getAccessor(string propertyOrFieldName) => accessors.GetOrAdd(propertyOrFieldName, key => findAccessor(typeof(T), key));
+ 
+-        private readonly Accessor accessor;
++        private Accessor accessor;
+ 
+         /// <summary>
+         /// Creates a new instance operating on a property or field of <typeparamref name="T"/>. The property or field is
+@@ -164,13 +165,63 @@ private static Accessor findAccessor(Type type, string propertyOrFieldName)
+         /// <param name="grouping">An optional grouping, for a case where the target property can potentially conflict with others.</param>
+         public TransformCustom(string propertyOrFieldName, string grouping = null)
+         {
+-            TargetMember = propertyOrFieldName;
++            initialise(propertyOrFieldName, grouping);
++        }
++
++        private void initialise(string propertyOrFieldName, string grouping)
++        {
++            targetMember = propertyOrFieldName;
+             targetGrouping = grouping;
+ 
+             accessor = getAccessor(propertyOrFieldName);
+             Trace.Assert(accessor.Read != null && accessor.Write != null, $"Failed to populate {nameof(accessor)}.");
+         }
+ 
++        #region Pooling
++
++        /// <summary>
++        /// The most transforms of this type which each thread keeps for reuse.
++        /// </summary>
++        private const int max_pooled = 256;
++
++        // Transforms are made on the update thread and on threads which load drawables, and recycled on the update thread.
++        [ThreadStatic]
++        private static Stack<TransformCustom<TValue, TEasing, T>> pool;
++
++        private bool isPooled;
++        private bool isInPool;
++
++        /// <summary>
++        /// Retrieves a transform from the pool of the current thread.
++        /// It goes back to the pool once its target removed it.
++        /// </summary>
++        internal static TransformCustom<TValue, TEasing, T> Rent(string propertyOrFieldName, string grouping = null)
++        {
++            if (pool == null || !pool.TryPop(out var transform))
++                return new TransformCustom<TValue, TEasing, T>(propertyOrFieldName, grouping) { isPooled = true };
++
++            transform.isInPool = false;
++            transform.initialise(propertyOrFieldName, grouping);
++            return transform;
++        }
++
++        internal override void Recycle()
++        {
++            if (!isPooled || isInPool)
++                return;
++
++            pool ??= new Stack<TransformCustom<TValue, TEasing, T>>();
++
++            if (pool.Count >= max_pooled)
++                return;
++
++            ResetState();
++            isInPool = true;
++            pool.Push(this);
++        }
++
++        #endregion
++
+         private TValue valueAt(double time)
+         {
+             if (time < StartTime) return StartValue;
+@@ -179,7 +230,9 @@ private TValue valueAt(double time)
+             return Interpolation.ValueAt(time, StartValue, EndValue, StartTime, EndTime, Easing);
+         }
+ 
+-        public override string TargetMember { get; }
++        public override string TargetMember => targetMember;
++
++        private string targetMember;
+ 
+         protected override void Apply(T d, double time) => accessor.Write(d, valueAt(time));
+ 
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/TransformSequence.cs b/osu-framework/osu.Framework/Graphics/Transforms/TransformSequence.cs
+index 80ae61b97..7c25e0836 100644
+--- a/osu-framework/osu.Framework/Graphics/Transforms/TransformSequence.cs
++++ b/osu-framework/osu.Framework/Graphics/Transforms/TransformSequence.cs
+@@ -28,7 +28,15 @@ public class TransformSequence<T> : ITransformSequence where T : class, ITransfo
+ 
+         private readonly T origin;
+ 
+-        private readonly List<Transform> transforms = new List<Transform>(1); // the most common usage of transforms sees one transform being added.
++        /// <summary>
++        /// The <see cref="ITransformable"/> which this sequence operates on.
++        /// </summary>
++        internal T Origin => origin;
++
++        // The most common usage of transforms sees one transform being added, so the first is not in a list.
++        private TransformEntry firstTransform;
++        private List<TransformEntry> moreTransforms;
++        private int transformCount;
+ 
+         private bool hasCompleted = true;
+ 
+@@ -36,7 +44,7 @@ public class TransformSequence<T> : ITransformSequence where T : class, ITransfo
+         private double currentTime;
+         private double endTime => Math.Max(currentTime, lastEndTime);
+ 
+-        private Transform last;
++        private TransformEntry last;
+         private double lastEndTime;
+ 
+         private bool hasEnd => lastEndTime != double.PositiveInfinity;
+@@ -58,19 +66,30 @@ private void onLoopingTransform()
+         {
+             // As soon as we have an infinitely looping transform,
+             // completion no longer makes sense.
+-            last?.CompletionTargetSequence = null;
++            if (last.IsValid)
++                last.Transform.CompletionTargetSequence = null;
+ 
+-            last = null;
++            last = default;
+             lastEndTime = double.PositiveInfinity;
+             hasCompleted = false;
+         }
+ 
+-        public TransformSequence<T> TransformTo<TValue>(string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None) =>
+-            Append(o => o.TransformTo(propertyOrFieldName, newValue, duration, easing));
++        public TransformSequence<T> TransformTo<TValue>(string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None)
++        {
++            using (BeginAppend())
++                origin.TransformTo(propertyOrFieldName, newValue, duration, easing);
++
++            return this;
++        }
+ 
+         public TransformSequence<T> TransformTo<TValue, TEasing>(string propertyOrFieldName, TValue newValue, double duration, TEasing easing)
+             where TEasing : IEasingFunction
+-            => Append(o => o.TransformTo(propertyOrFieldName, newValue, duration, easing));
++        {
++            using (BeginAppend())
++                origin.TransformTo(propertyOrFieldName, newValue, duration, easing);
++
++            return this;
++        }
+ 
+         /// <summary>
+         /// Adds an existing <see cref="Transform"/> operating on <see cref="origin"/> to this <see cref="TransformSequence{T}"/>.
+@@ -84,26 +103,126 @@ internal void Add(Transform transform)
+                     $"{nameof(transform)} must operate upon {nameof(origin)}={origin}, but operates upon {transform.TargetTransformable}.");
+             }
+ 
+-            transforms.Add(transform);
++            add(new TransformEntry(transform), transform.EndTime);
++        }
++
++        private void add(TransformEntry entry, double entryEndTime)
++        {
++            if (transformCount == 0)
++                firstTransform = entry;
++            else
++                (moreTransforms ??= new List<TransformEntry>()).Add(entry);
++
++            transformCount++;
+ 
+-            transform.CompletionTargetSequence = null;
+-            transform.AbortTargetSequence = this;
++            // A transform which went back to its pool after it was removed (see Transform.Recycle) only keeps its place in time.
++            bool valid = entry.IsValid;
++
++            if (valid)
++            {
++                entry.Transform.CompletionTargetSequence = null;
++                entry.Transform.AbortTargetSequence = this;
+ 
+-            if (transform.IsLooping)
+-                onLoopingTransform();
++                if (entry.Transform.IsLooping)
++                    onLoopingTransform();
++            }
+ 
+             // Update last transform for completion callback
+-            if (last == null || transform.EndTime > lastEndTime)
++            if (last.Transform == null || entryEndTime > lastEndTime)
+             {
+-                last?.CompletionTargetSequence = null;
++                if (last.IsValid)
++                    last.Transform.CompletionTargetSequence = null;
++
++                last = entry;
++
++                if (valid)
++                    last.Transform.CompletionTargetSequence = this;
+ 
+-                last = transform;
+-                last.CompletionTargetSequence = this;
+-                lastEndTime = last.EndTime;
++                lastEndTime = entryEndTime;
+                 hasCompleted = false;
+             }
+         }
+ 
++        private TransformEntry entryAt(int index) => index == 0 ? firstTransform : moreTransforms[index - 1];
++
++        private void clearTransforms()
++        {
++            firstTransform = default;
++            moreTransforms?.Clear();
++            transformCount = 0;
++        }
++
++        /// <summary>
++        /// Starts appending a transform to this sequence, as <see cref="Append(Generator)"/> does.
++        /// Until the returned scope is disposed, the first transform which a <see cref="TransformableExtensions"/> method adds
++        /// to <see cref="origin"/> goes into this sequence, and that method returns this sequence.
++        /// </summary>
++        /// <remarks>
++        /// This avoids the child sequence and the closure of a <see cref="Generator"/>.
++        /// Only use it around one method call, as further calls on the returned sequence operate on this sequence.
++        /// </remarks>
++        internal AppendScope BeginAppend()
++        {
++            var scope = origin.BeginAbsoluteSequence(currentTime, false);
++            var previousTarget = TransformSequenceAppendTarget.Current;
++            TransformSequenceAppendTarget.Current = this;
++            return new AppendScope(scope, previousTarget);
++        }
++
++        /// <summary>
++        /// Takes this sequence as the target of a <see cref="BeginAppend"/>, if it is the current one and operates on <paramref name="target"/>.
++        /// </summary>
++        internal static TransformSequence<T> TakeAppendTarget(T target)
++        {
++            if (TransformSequenceAppendTarget.Current is TransformSequence<T> sequence && ReferenceEquals(sequence.origin, target))
++            {
++                TransformSequenceAppendTarget.Current = null;
++                return sequence;
++            }
++
++            return null;
++        }
++
++        internal readonly struct AppendScope : IDisposable
++        {
++            private readonly TransformSequenceScope scope;
++            private readonly ITransformSequence previousTarget;
++
++            public AppendScope(TransformSequenceScope scope, ITransformSequence previousTarget)
++            {
++                this.scope = scope;
++                this.previousTarget = previousTarget;
++            }
++
++            public void Dispose()
++            {
++                TransformSequenceAppendTarget.Current = previousTarget;
++                scope.Dispose();
++            }
++        }
++
++        /// <summary>
++        /// A transform of this sequence, with the <see cref="Transform.Generation"/> at which it was added.
++        /// </summary>
++        private readonly struct TransformEntry
++        {
++            public readonly Transform Transform;
++            public readonly int Generation;
++
++            public TransformEntry(Transform transform)
++            {
++                Transform = transform;
++                Generation = transform.Generation;
++            }
++
++            /// <summary>
++            /// Whether the transform is still the one which was added, and did not go back to its pool.
++            /// </summary>
++            public bool IsValid => Transform != null && Transform.Generation == Generation;
++
++            public bool Is(in TransformEntry other) => ReferenceEquals(Transform, other.Transform) && Generation == other.Generation;
++        }
++
+         /// <summary>
+         /// Appends multiple <see cref="Generator"/>s to this <see cref="TransformSequence{T}"/>.
+         /// </summary>
+@@ -134,14 +253,28 @@ public TransformSequence<T> Append(Generator childGenerator)
+             if (!ReferenceEquals(child.origin, origin))
+                 throw new InvalidOperationException($"May not append {nameof(TransformSequence<>)} with different origin.");
+ 
++            if (ReferenceEquals(child, this))
++                return this;
++
+             var oldLast = last;
+-            foreach (var t in child.transforms)
+-                Add(t);
++
++            for (int i = 0; i < child.transformCount; i++)
++            {
++                var entry = child.entryAt(i);
++
++                // A recycled transform no longer has its end time, but only the last one of the child can become the last one here.
++                if (entry.IsValid)
++                    add(entry, entry.Transform.EndTime);
++                else if (entry.Is(child.last))
++                    add(entry, child.lastEndTime);
++                else
++                    add(entry, double.NegativeInfinity);
++            }
+ 
+             // If we flatten a child into ourselves that already completed, then
+             // we need to make sure to update the hasCompleted value, too, since
+             // the already completed final transform will no longer fire any events.
+-            if (oldLast != last)
++            if (!oldLast.Is(last))
+                 hasCompleted = child.hasCompleted;
+ 
+             return this;
+@@ -305,7 +438,16 @@ private void makeTransformsLooping(double pause, int numIters = -1)
+         {
+             double iterDuration = endTime - startTime + pause;
+ 
+-            foreach (var t in transforms)
++            var sortedTransforms = new List<Transform>(transformCount);
++
++            for (int i = 0; i < transformCount; i++)
++            {
++                var entry = entryAt(i);
++                if (entry.IsValid)
++                    sortedTransforms.Add(entry.Transform);
++            }
++
++            foreach (var t in sortedTransforms)
+             {
+                 var tmpOnAbort = t.AbortTargetSequence;
+                 t.AbortTargetSequence = null;
+@@ -333,7 +475,6 @@ private void makeTransformsLooping(double pause, int numIters = -1)
+             }
+ 
+             // This sort is required such that no abortions happen.
+-            var sortedTransforms = new List<Transform>(transforms);
+             sortedTransforms.Sort(Transform.COMPARER);
+ 
+             foreach (var t in sortedTransforms)
+@@ -429,13 +570,20 @@ public void Finally(Action<T> function)
+ 
+         void ITransformSequence.TransformAborted()
+         {
+-            if (transforms.Count == 0)
++            if (transformCount == 0)
+                 return;
+ 
+             // No need for OnAbort events to trigger anymore, since
+             // we are already aware of the abortion.
+-            foreach (var t in transforms)
++            for (int i = 0; i < transformCount; i++)
+             {
++                var entry = entryAt(i);
++
++                if (!entry.IsValid)
++                    continue;
++
++                var t = entry.Transform;
++
+                 t.AbortTargetSequence = null;
+                 t.CompletionTargetSequence = null;
+ 
+@@ -443,8 +591,8 @@ void ITransformSequence.TransformAborted()
+                     t.TargetTransformable.RemoveTransform(t);
+             }
+ 
+-            transforms.Clear();
+-            last = null;
++            clearTransforms();
++            last = default;
+ 
+             onAbort?.Invoke();
+         }
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/TransformSequenceAppendTarget.cs b/osu-framework/osu.Framework/Graphics/Transforms/TransformSequenceAppendTarget.cs
+new file mode 100644
+index 000000000..1e1794272
+--- /dev/null
++++ b/osu-framework/osu.Framework/Graphics/Transforms/TransformSequenceAppendTarget.cs
+@@ -0,0 +1,16 @@
++﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++
++namespace osu.Framework.Graphics.Transforms
++{
++    /// <summary>
++    /// The sequence which the next transform goes into, set by <see cref="TransformSequence{T}.BeginAppend"/>.
++    /// </summary>
++    internal static class TransformSequenceAppendTarget
++    {
++        [ThreadStatic]
++        internal static ITransformSequence? Current;
++    }
++}
+diff --git a/osu-framework/osu.Framework/Graphics/Transforms/Transformable.cs b/osu-framework/osu.Framework/Graphics/Transforms/Transformable.cs
+index d82954f9d..d50e72a84 100644
+--- a/osu-framework/osu.Framework/Graphics/Transforms/Transformable.cs
++++ b/osu-framework/osu.Framework/Graphics/Transforms/Transformable.cs
+@@ -373,6 +373,7 @@ public void AddTransform(Transform transform, ulong? customTransformID = null)
+ 
+                 transform.Apply(transform.EndTime);
+                 transform.TriggerComplete();
++                transform.Recycle();
+ 
+                 return;
+             }

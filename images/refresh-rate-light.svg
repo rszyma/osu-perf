@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 368" width="760" height="368" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Tearing and JIT VSync by the refresh rate</title>
+<desc>RTX 5050 at 1000 fps: tearing is always ahead, 8.4 ms at 60 Hz and 1.4 ms at 500 Hz. iGPU at 718 fps: tearing is 6.7 ms ahead at 60 Hz and 1.3 ms at 180 Hz, both are equal at about 360 Hz.</desc>
+<rect width="760" height="368" rx="8" fill="#ffffff"/>
+<text x="20.0" y="28.0" fill="#191919" font-size="16" font-weight="600" text-anchor="start">Tearing and JIT VSync by the refresh rate</text>
+<text x="20.0" y="47.0" fill="#666666" font-size="12" font-weight="400" text-anchor="start">average time until visible, in ms. Dots: from measured frames, dashed: calculated</text>
+<line x1="50.0" y1="70.0" x2="57.0" y2="70.0" stroke="#2a78d6" stroke-width="2" stroke-linecap="butt"/>
+<line x1="61.0" y1="70.0" x2="68.0" y2="70.0" stroke="#2a78d6" stroke-width="2" stroke-linecap="butt"/>
+<text x="76.0" y="74.0" fill="#191919" font-size="12" font-weight="400" text-anchor="start">JIT VSync</text>
+<line x1="150.0" y1="70.0" x2="157.0" y2="70.0" stroke="#eb6834" stroke-width="2" stroke-linecap="butt"/>
+<line x1="161.0" y1="70.0" x2="168.0" y2="70.0" stroke="#eb6834" stroke-width="2" stroke-linecap="butt"/>
+<text x="176.0" y="74.0" fill="#191919" font-size="12" font-weight="400" text-anchor="start">tearing</text>
+<text x="50.0" y="98.0" fill="#191919" font-size="14" font-weight="600" text-anchor="start">RTX 5050, 1000 fps</text>
+<line x1="50.0" y1="312.0" x2="372.0" y2="312.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
+<text x="41.0" y="316.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">0</text>
+<line x1="50.0" y1="262.0" x2="372.0" y2="262.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="41.0" y="266.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">5</text>
+<line x1="50.0" y1="212.0" x2="372.0" y2="212.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="41.0" y="216.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">10</text>
+<line x1="50.0" y1="162.0" x2="372.0" y2="162.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="41.0" y="166.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">15</text>
+<line x1="50.0" y1="112.0" x2="372.0" y2="112.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="41.0" y="116.0" fill="#666666" font-size="12" font-weight="400" text-anchor="end">20</text>
+<text x="50.0" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">60</text>
+<text x="107.7" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">144</text>
+<text x="132.4" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">180</text>
+<text x="173.5" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">240</text>
+<text x="255.9" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">360</text>
+<text x="352.0" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">500</text>
+<path d="M50.0 132.5 L52.7 142.9 L55.5 152.0 L58.2 160.1 L61.0 167.3 L63.7 173.8 L66.5 179.7 L69.2 185.1 L72.0 190.0 L74.7 194.5 L77.5 198.6 L80.2 202.4 L82.9 205.9 L85.7 209.2 L88.4 212.3 L91.2 215.1 L93.9 217.8 L96.7 220.3 L99.4 222.6 L102.2 224.8 L104.9 226.9 L107.7 228.9 L110.4 230.7 L113.1 232.5 L115.9 234.2 L118.6 235.8 L121.4 237.3 L124.1 238.7 L126.9 240.1 L129.6 241.4 L132.4 242.6 L135.1 243.8 L137.9 245.0 L140.6 246.1 L143.3 247.1 L146.1 248.2 L148.8 249.1 L151.6 250.1 L154.3 251.0 L157.1 251.8 L159.8 252.7 L162.6 253.5 L165.3 254.2 L168.1 255.0 L170.8 255.7 L173.5 256.4 L176.3 257.1 L179.0 257.7 L181.8 258.4 L184.5 259.0 L187.3 259.6 L190.0 260.2 L192.8 260.7 L195.5 261.3 L198.3 261.8 L201.0 262.3 L203.7 262.8 L206.5 263.3 L209.2 263.8 L212.0 264.2 L214.7 264.7 L217.5 265.1 L220.2 265.5 L223.0 265.9 L225.7 266.3 L228.5 266.7 L231.2 267.1 L233.9 267.5 L236.7 267.9 L239.4 268.2 L242.2 268.6 L244.9 268.9 L247.7 269.2 L250.4 269.5 L253.2 269.9 L255.9 270.2 L258.7 270.5 L261.4 270.8 L264.1 271.1 L266.9 271.3 L269.6 271.6 L272.4 271.9 L275.1 272.2 L277.9 272.4 L280.6 272.7 L283.4 272.9 L286.1 273.2 L288.9 273.4 L291.6 273.6 L294.3 273.9 L297.1 274.1 L299.8 274.3 L302.6 274.5 L305.3 274.8 L308.1 275.0 L310.8 275.2 L313.6 275.4 L316.3 275.6 L319.1 275.8 L321.8 276.0 L324.5 276.2 L327.3 276.3 L330.0 276.5 L332.8 276.7 L335.5 276.9 L338.3 277.1 L341.0 277.2 L343.8 277.4 L346.5 277.6 L349.3 277.7 L352.0 277.9" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<path d="M50.0 218.3 L52.7 223.5 L55.5 228.1 L58.2 232.2 L61.0 235.8 L63.7 239.1 L66.5 242.1 L69.2 244.8 L72.0 247.3 L74.7 249.5 L77.5 251.6 L80.2 253.5 L82.9 255.3 L85.7 257.0 L88.4 258.5 L91.2 259.9 L93.9 261.3 L96.7 262.5 L99.4 263.7 L102.2 264.8 L104.9 265.9 L107.7 266.9 L110.4 267.8 L113.1 268.7 L115.9 269.5 L118.6 270.4 L121.4 271.1 L124.1 271.8 L126.9 272.5 L129.6 273.2 L132.4 273.8 L135.1 274.4 L137.9 275.0 L140.6 275.6 L143.3 276.1 L146.1 276.6 L148.8 277.1 L151.6 277.6 L154.3 278.0 L157.1 278.5 L159.8 278.9 L162.6 279.3 L165.3 279.7 L168.1 280.0 L170.8 280.4 L173.5 280.8 L176.3 281.1 L179.0 281.4 L181.8 281.8 L184.5 282.1 L187.3 282.4 L190.0 282.7 L192.8 282.9 L195.5 283.2 L198.3 283.5 L201.0 283.7 L203.7 284.0 L206.5 284.2 L209.2 284.5 L212.0 284.7 L214.7 284.9 L217.5 285.2 L220.2 285.4 L223.0 285.6 L225.7 285.8 L228.5 286.0 L231.2 286.2 L233.9 286.4 L236.7 286.5 L239.4 286.7 L242.2 286.9 L244.9 287.1 L247.7 287.2 L250.4 287.4 L253.2 287.6 L255.9 287.7 L258.7 287.9 L261.4 288.0 L264.1 288.2 L266.9 288.3 L269.6 288.4 L272.4 288.6 L275.1 288.7 L277.9 288.8 L280.6 289.0 L283.4 289.1 L286.1 289.2 L288.9 289.3 L291.6 289.5 L294.3 289.6 L297.1 289.7 L299.8 289.8 L302.6 289.9 L305.3 290.0 L308.1 290.1 L310.8 290.2 L313.6 290.3 L316.3 290.4 L319.1 290.5 L321.8 290.6 L324.5 290.7 L327.3 290.8 L330.0 290.9 L332.8 291.0 L335.5 291.1 L338.3 291.2 L341.0 291.3 L343.8 291.4 L346.5 291.4 L349.3 291.5 L352.0 291.6" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<circle cx="132.4" cy="273.8" r="5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<text x="132.4" y="294.8" fill="#191919" font-size="12" font-weight="400" text-anchor="middle">3.8</text>
+<text x="138.4" y="233.6" fill="#191919" font-size="12" font-weight="400" text-anchor="start">6.9</text>
+<text x="60.0" y="134.5" fill="#191919" font-size="12" font-weight="400" text-anchor="start">17.8</text>
+<text x="62.0" y="222.3" fill="#191919" font-size="12" font-weight="400" text-anchor="start">9.4</text>
+<text x="416.0" y="98.0" fill="#191919" font-size="14" font-weight="600" text-anchor="start">iGPU, 718 fps</text>
+<line x1="416.0" y1="312.0" x2="738.0" y2="312.0" stroke="#c2c2c2" stroke-width="1" stroke-linecap="butt"/>
+<line x1="416.0" y1="262.0" x2="738.0" y2="262.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<line x1="416.0" y1="212.0" x2="738.0" y2="212.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<line x1="416.0" y1="162.0" x2="738.0" y2="162.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<line x1="416.0" y1="112.0" x2="738.0" y2="112.0" stroke="#e7e7e7" stroke-width="1" stroke-linecap="butt"/>
+<text x="416.0" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">60</text>
+<text x="473.7" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">144</text>
+<text x="498.4" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">180</text>
+<text x="539.5" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">240</text>
+<text x="621.9" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">360</text>
+<text x="718.0" y="330.0" fill="#666666" font-size="11" font-weight="400" text-anchor="middle">500</text>
+<path d="M416.0 118.7 L418.7 129.1 L421.5 138.2 L424.2 146.3 L427.0 153.5 L429.7 160.0 L432.5 165.9 L435.2 171.3 L438.0 176.2 L440.7 180.7 L443.5 184.8 L446.2 188.6 L448.9 192.1 L451.7 195.4 L454.4 198.5 L457.2 201.3 L459.9 204.0 L462.7 206.5 L465.4 208.8 L468.2 211.0 L470.9 213.1 L473.7 215.1 L476.4 216.9 L479.1 218.7 L481.9 220.4 L484.6 222.0 L487.4 223.5 L490.1 224.9 L492.9 226.3 L495.6 227.6 L498.4 228.8 L501.1 230.0 L503.9 231.2 L506.6 232.3 L509.3 233.3 L512.1 234.4 L514.8 235.3 L517.6 236.3 L520.3 237.2 L523.1 238.0 L525.8 238.9 L528.6 239.7 L531.3 240.4 L534.1 241.2 L536.8 241.9 L539.5 242.6 L542.3 243.3 L545.0 243.9 L547.8 244.6 L550.5 245.2 L553.3 245.8 L556.0 246.4 L558.8 246.9 L561.5 247.5 L564.3 248.0 L567.0 248.5 L569.7 249.0 L572.5 249.5 L575.2 250.0 L578.0 250.4 L580.7 250.9 L583.5 251.3 L586.2 251.7 L589.0 252.1 L591.7 252.5 L594.5 252.9 L597.2 253.3 L599.9 253.7 L602.7 254.1 L605.4 254.4 L608.2 254.8 L610.9 255.1 L613.7 255.4 L616.4 255.7 L619.2 256.1 L621.9 256.4 L624.7 256.7 L627.4 257.0 L630.1 257.3 L632.9 257.5 L635.6 257.8 L638.4 258.1 L641.1 258.4 L643.9 258.6 L646.6 258.9 L649.4 259.1 L652.1 259.4 L654.9 259.6 L657.6 259.8 L660.3 260.1 L663.1 260.3 L665.8 260.5 L668.6 260.7 L671.3 261.0 L674.1 261.2 L676.8 261.4 L679.6 261.6 L682.3 261.8 L685.1 262.0 L687.8 262.2 L690.5 262.4 L693.3 262.5 L696.0 262.7 L698.8 262.9 L701.5 263.1 L704.3 263.3 L707.0 263.4 L709.8 263.6 L712.5 263.8 L715.3 263.9 L718.0 264.1" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<path d="M416.0 186.9 L418.7 192.1 L421.5 196.7 L424.2 200.8 L427.0 204.4 L429.7 207.7 L432.5 210.7 L435.2 213.4 L438.0 215.9 L440.7 218.1 L443.5 220.2 L446.2 222.1 L448.9 223.9 L451.7 225.6 L454.4 227.1 L457.2 228.5 L459.9 229.9 L462.7 231.1 L465.4 232.3 L468.2 233.4 L470.9 234.5 L473.7 235.5 L476.4 236.4 L479.1 237.3 L481.9 238.1 L484.6 238.9 L487.4 239.7 L490.1 240.4 L492.9 241.1 L495.6 241.8 L498.4 242.4 L501.1 243.0 L503.9 243.6 L506.6 244.2 L509.3 244.7 L512.1 245.2 L514.8 245.7 L517.6 246.2 L520.3 246.6 L523.1 247.1 L525.8 247.5 L528.6 247.9 L531.3 248.3 L534.1 248.6 L536.8 249.0 L539.5 249.4 L542.3 249.7 L545.0 250.0 L547.8 250.4 L550.5 250.7 L553.3 251.0 L556.0 251.3 L558.8 251.5 L561.5 251.8 L564.3 252.1 L567.0 252.3 L569.7 252.6 L572.5 252.8 L575.2 253.1 L578.0 253.3 L580.7 253.5 L583.5 253.8 L586.2 254.0 L589.0 254.2 L591.7 254.4 L594.5 254.6 L597.2 254.8 L599.9 255.0 L602.7 255.1 L605.4 255.3 L608.2 255.5 L610.9 255.7 L613.7 255.8 L616.4 256.0 L619.2 256.2 L621.9 256.3 L624.7 256.5 L627.4 256.6 L630.1 256.8 L632.9 256.9 L635.6 257.0 L638.4 257.2 L641.1 257.3 L643.9 257.4 L646.6 257.6 L649.4 257.7 L652.1 257.8 L654.9 257.9 L657.6 258.1 L660.3 258.2 L663.1 258.3 L665.8 258.4 L668.6 258.5 L671.3 258.6 L674.1 258.7 L676.8 258.8 L679.6 258.9 L682.3 259.0 L685.1 259.1 L687.8 259.2 L690.5 259.3 L693.3 259.4 L696.0 259.5 L698.8 259.6 L701.5 259.7 L704.3 259.8 L707.0 259.9 L709.8 260.0 L712.5 260.0 L715.3 260.1 L718.0 260.2" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-dasharray="7 4"/>
+<circle cx="498.4" cy="242.4" r="5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<circle cx="498.4" cy="228.8" r="5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<circle cx="416.0" cy="118.7" r="5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<text x="498.4" y="263.4" fill="#191919" font-size="12" font-weight="400" text-anchor="middle">7.0</text>
+<text x="504.4" y="219.8" fill="#191919" font-size="12" font-weight="400" text-anchor="start">8.3</text>
+<text x="426.0" y="120.7" fill="#191919" font-size="12" font-weight="400" text-anchor="start">19.2</text>
+<text x="407.0" y="190.9" fill="#191919" font-size="12" font-weight="400" text-anchor="end">12.5</text>
+<line x1="621.9" y1="246.0" x2="621.9" y2="216.0" stroke="#666666" stroke-width="1" stroke-linecap="butt"/>
+<text x="621.9" y="212.0" fill="#191919" font-size="12" font-weight="400" text-anchor="middle">equal at about 360 Hz</text>
+<text x="394.0" y="352.0" fill="#666666" font-size="12" font-weight="400" text-anchor="middle">refresh rate of the monitor, in Hz</text>
+</svg>

@@ -1,0 +1,132 @@
+From e84a9b0ce757b5bf9e1bccca93264cd369975e06 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Sat, 26 Dec 2026 10:29:27 +0100
+Subject: [PATCH] Lock the frame limiter setting while frame pacing is active
+
+The limiter has no effect then. The setting is greyed out, says that frame
+pacing sets the frame rate, and keeps its saved value.
+---
+ .../Localisation/GraphicsSettingsStrings.cs   | 10 +++++
+ .../Sections/Graphics/RendererSettings.cs     | 45 ++++++++++++++++++-
+ 2 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/osu/osu.Game/Localisation/GraphicsSettingsStrings.cs b/osu/osu.Game/Localisation/GraphicsSettingsStrings.cs
+index 99cebeff6b..8431189b6e 100644
+--- a/osu/osu.Game/Localisation/GraphicsSettingsStrings.cs
++++ b/osu/osu.Game/Localisation/GraphicsSettingsStrings.cs
+@@ -29,6 +29,16 @@ public static class GraphicsSettingsStrings
+         /// </summary>
+         public static LocalisableString FrameLimiter => new TranslatableString(getKey(@"frame_limiter"), @"Frame limiter");
+ 
++        /// <summary>
++        /// "Set by frame pacing"
++        /// </summary>
++        public static LocalisableString FrameLimiterSetByFramePacing => new TranslatableString(getKey(@"frame_limiter_set_by_frame_pacing"), @"Set by frame pacing");
++
++        /// <summary>
++        /// "Frame pacing draws each frame just in time for the display. More frames would not lower the latency."
++        /// </summary>
++        public static LocalisableString FramePacingNote => new TranslatableString(getKey(@"frame_pacing_note"), @"Frame pacing draws each frame just in time for the display. More frames would not lower the latency.");
++
+         /// <summary>
+         /// "Threading mode"
+         /// </summary>
+diff --git a/osu/osu.Game/Overlays/Settings/Sections/Graphics/RendererSettings.cs b/osu/osu.Game/Overlays/Settings/Sections/Graphics/RendererSettings.cs
+index 521ddc583c..2d24241472 100644
+--- a/osu/osu.Game/Overlays/Settings/Sections/Graphics/RendererSettings.cs
++++ b/osu/osu.Game/Overlays/Settings/Sections/Graphics/RendererSettings.cs
+@@ -1,9 +1,11 @@
+ ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+ // See the LICENCE file in the repository root for full licence text.
+ 
++using System;
+ using System.Collections.Generic;
+ using System.Linq;
+ using osu.Framework.Allocation;
++using osu.Framework.Bindables;
+ using osu.Framework.Configuration;
+ using osu.Framework.Extensions;
+ using osu.Framework.Graphics;
+@@ -22,6 +24,12 @@ public partial class RendererSettings : SettingsSubsection
+ 
+         private bool automaticRendererInUse;
+ 
++        private Bindable<FrameSync> frameSync = null!;
++        private IBindable<bool> framePacingActive = null!;
++
++        private readonly Bindable<FrameSync> frameLimiter = new Bindable<FrameSync>();
++        private readonly Bindable<SettingsNote.Data?> frameLimiterNote = new Bindable<SettingsNote.Data?>();
++
+         [BackgroundDependencyLoader]
+         private void load(FrameworkConfigManager config, OsuConfigManager osuConfig, IDialogOverlay? dialogOverlay, OsuGame? game, GameHost host)
+         {
+@@ -37,6 +45,9 @@ private void load(FrameworkConfigManager config, OsuConfigManager osuConfig, IDi
+             if (renderer.Value != RendererType.Vulkan)
+                 availableRenderers = availableRenderers.Where(t => t != RendererType.Vulkan);
+ 
++            frameSync = config.GetBindable<FrameSync>(FrameworkSetting.FrameSync);
++            framePacingActive = host.FramePacingActive.GetBoundCopy();
++
+             Children = new Drawable[]
+             {
+                 new SettingsItemV2(new RendererDropdown
+@@ -49,13 +60,14 @@ private void load(FrameworkConfigManager config, OsuConfigManager osuConfig, IDi
+                     Keywords = new[] { @"compatibility", @"directx" },
+                 },
+                 // TODO: this needs to be a custom dropdown at some point
+-                new SettingsItemV2(new FormEnumDropdown<FrameSync>
++                new SettingsItemV2(new FrameLimiterDropdown
+                 {
+                     Caption = GraphicsSettingsStrings.FrameLimiter,
+-                    Current = config.GetBindable<FrameSync>(FrameworkSetting.FrameSync),
++                    Current = frameLimiter,
+                 })
+                 {
+                     Keywords = new[] { @"fps", @"framerate" },
++                    Note = { BindTarget = frameLimiterNote },
+                 },
+                 new SettingsItemV2(new FormEnumDropdown<ExecutionMode>
+                 {
+@@ -72,6 +84,20 @@ private void load(FrameworkConfigManager config, OsuConfigManager osuConfig, IDi
+                 },
+             };
+ 
++            framePacingActive.BindValueChanged(active =>
++            {
++                frameLimiter.Disabled = false;
++
++                // The setting itself stays enabled and keeps its value, for when osu! starts without frame pacing.
++                if (active.NewValue)
++                    frameLimiter.UnbindFrom(frameSync);
++                else
++                    frameLimiter.BindTo(frameSync);
++
++                frameLimiter.Disabled = active.NewValue;
++                frameLimiterNote.Value = active.NewValue ? new SettingsNote.Data(GraphicsSettingsStrings.FramePacingNote, SettingsNote.Type.Informational) : null;
++            }, true);
++
+             renderer.BindValueChanged(r =>
+             {
+                 if (r.NewValue == host.ResolvedRenderer)
+@@ -95,6 +121,21 @@ private void load(FrameworkConfigManager config, OsuConfigManager osuConfig, IDi
+             });
+         }
+ 
++        private partial class FrameLimiterDropdown : FormEnumDropdown<FrameSync>
++        {
++            private IBindable<bool> framePacingActive = null!;
++
++            [BackgroundDependencyLoader]
++            private void load(GameHost host)
++            {
++                framePacingActive = host.FramePacingActive.GetBoundCopy();
++                framePacingActive.BindValueChanged(_ => Items = Enum.GetValues<FrameSync>(), true);
++            }
++
++            protected override LocalisableString GenerateItemText(FrameSync item) =>
++                framePacingActive?.Value == true ? GraphicsSettingsStrings.FrameLimiterSetByFramePacing : base.GenerateItemText(item);
++        }
++
+         private partial class RendererDropdown : FormEnumDropdown<RendererType>
+         {
+             private RendererType hostResolvedRenderer;

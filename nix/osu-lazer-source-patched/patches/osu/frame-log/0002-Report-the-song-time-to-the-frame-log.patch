@@ -1,0 +1,30 @@
+From 2706035bd9acbf0994a1d27500257130b23faf07 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Mon, 28 Dec 2026 14:22:04 +0100
+Subject: [PATCH] Report the song time to the frame log
+
+So that tools can tell if the song time moves evenly from frame to frame. Does
+nothing without a frame log.
+---
+ osu.Game/Screens/Play/Player.cs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/osu/osu.Game/Screens/Play/Player.cs b/osu/osu.Game/Screens/Play/Player.cs
+index c400d71b72..266867b4b0 100644
+--- a/osu/osu.Game/Screens/Play/Player.cs
++++ b/osu/osu.Game/Screens/Play/Player.cs
+@@ -573,6 +573,14 @@ private void updateGameplayState()
+                 host.LogGameState(DrawableRuleset.IsPaused.Value ? "paused" : DrawableRuleset.HasReplayLoaded.Value ? "replay" : "playing");
+         }
+ 
++        protected override void UpdateAfterChildren()
++        {
++            base.UpdateAfterChildren();
++
++            if (LoadedBeatmapSuccessfully)
++                host.LogGameTime(DrawableRuleset.FrameStableClock.CurrentTime);
++        }
++
+         private void updateSampleDisabledState()
+         {
+             samplePlaybackDisabled.Value = DrawableRuleset.FrameStableClock.IsCatchingUp.Value || GameplayClockContainer.IsPaused.Value;

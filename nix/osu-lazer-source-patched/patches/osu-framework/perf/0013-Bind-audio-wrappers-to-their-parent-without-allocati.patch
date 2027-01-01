@@ -1,0 +1,139 @@
+From 3eaf5308a79b9a49464613745425c07353984f86 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 07:19:03 +0000
+Subject: [PATCH] Bind audio wrappers to their parent without allocating
+
+When an audio wrapper changed parent, as pooled hit sound drawables do
+for each hit object, it added the new parent's aggregates as sources.
+Each source made bound copies, weak references and delegates.
+
+The wrapper now has one adjustment source per property, which it binds
+to the parent's aggregate. Binding only adds entries to the existing
+lists of the two bindables.
+
+Garbage in an osu! autoplay test at 1000 Hz: 203 -> 196 KB/s.
+Less garbage means fewer collections, and each one pauses all threads.
+---
+ .../Audio/DrawableAudioWrapperTest.cs         | 36 ++++++++++++++++++
+ .../Graphics/Audio/DrawableAudioWrapper.cs    | 38 ++++++++++++++++++-
+ 2 files changed, 72 insertions(+), 2 deletions(-)
+
+diff --git a/osu-framework/osu.Framework.Tests/Audio/DrawableAudioWrapperTest.cs b/osu-framework/osu.Framework.Tests/Audio/DrawableAudioWrapperTest.cs
+index ae87f5ef4..d728f6229 100644
+--- a/osu-framework/osu.Framework.Tests/Audio/DrawableAudioWrapperTest.cs
++++ b/osu-framework/osu.Framework.Tests/Audio/DrawableAudioWrapperTest.cs
+@@ -6,7 +6,9 @@
+ using osu.Framework.Audio;
+ using osu.Framework.Audio.Track;
+ using osu.Framework.Bindables;
++using osu.Framework.Graphics;
+ using osu.Framework.Graphics.Audio;
++using osu.Framework.Graphics.Containers;
+ using osu.Framework.Testing;
+ using osu.Framework.Tests.Visual;
+ 
+@@ -43,6 +45,40 @@ public void TestAdjustmentsRevertedOnOwnedComponentAfterRemoval()
+             AddStep("allow disposal to complete", () => wrapper.AllowDisposal.Set());
+         }
+ 
++        [Test]
++        public void TestParentAdjustmentsFollowedAfterParentChange()
++        {
++            TrackVirtual track = null!;
++            DrawableTrack wrapper = null!;
++            AudioContainer first = null!;
++            AudioContainer second = null!;
++
++            AddStep("add containers", () =>
++            {
++                Children = new Drawable[]
++                {
++                    first = new AudioContainer { Volume = { Value = 0.5 } },
++                    second = new AudioContainer { Volume = { Value = 0.25 } },
++                };
++
++                first.Add(wrapper = new DrawableTrack(track = new TrackVirtual(1000)));
++            });
++            AddUntilStep("volume of first container", () => track.AggregateVolume.Value, () => Is.EqualTo(0.5));
++
++            AddStep("move to second container", () =>
++            {
++                first.Remove(wrapper, false);
++                second.Add(wrapper);
++            });
++            AddUntilStep("volume of second container", () => track.AggregateVolume.Value, () => Is.EqualTo(0.25));
++
++            AddStep("change volume of first container", () => first.Volume.Value = 0);
++            AddAssert("volume of second container", () => track.AggregateVolume.Value, () => Is.EqualTo(0.25));
++
++            AddStep("change volume of second container", () => second.Volume.Value = 0.75);
++            AddAssert("volume follows", () => track.AggregateVolume.Value, () => Is.EqualTo(0.75));
++        }
++
+         private partial class SlowDisposingDrawableAudioWrapper : DrawableAudioWrapper
+         {
+             public ManualResetEvent AllowDisposal { get; private set; } = new ManualResetEvent(false);
+diff --git a/osu-framework/osu.Framework/Graphics/Audio/DrawableAudioWrapper.cs b/osu-framework/osu.Framework/Graphics/Audio/DrawableAudioWrapper.cs
+index 86324b1c3..483354c80 100644
+--- a/osu-framework/osu.Framework/Graphics/Audio/DrawableAudioWrapper.cs
++++ b/osu-framework/osu.Framework/Graphics/Audio/DrawableAudioWrapper.cs
+@@ -50,6 +50,14 @@ public abstract partial class DrawableAudioWrapper : CompositeDrawable, IAdjusta
+ 
+         private readonly AudioAdjustments adjustments = new AudioAdjustments();
+ 
++        // The aggregate adjustments of the parent, as sources of adjustments.
++        // These are bound to the parent instead of adding the parent's aggregates as sources,
++        // so that a change of parent (as for pooled drawables) does not allocate.
++        private readonly BindableNumber<double> parentVolume = new BindableDouble(1);
++        private readonly BindableNumber<double> parentBalance = new BindableDouble();
++        private readonly BindableNumber<double> parentFrequency = new BindableDouble(1);
++        private readonly BindableNumber<double> parentTempo = new BindableDouble(1);
++
+         private IAggregateAudioAdjustment parentAdjustment;
+         private IAudioMixer parentMixer;
+ 
+@@ -58,6 +66,11 @@ public abstract partial class DrawableAudioWrapper : CompositeDrawable, IAdjusta
+         private DrawableAudioWrapper()
+         {
+             AddLayout(fromParentLayout);
++
++            adjustments.AddAdjustment(AdjustableProperty.Volume, parentVolume);
++            adjustments.AddAdjustment(AdjustableProperty.Balance, parentBalance);
++            adjustments.AddAdjustment(AdjustableProperty.Frequency, parentFrequency);
++            adjustments.AddAdjustment(AdjustableProperty.Tempo, parentTempo);
+         }
+ 
+         /// <summary>
+@@ -125,9 +138,30 @@ private void refreshLayoutFromParent()
+ 
+             if (newAdjustments != parentAdjustment)
+             {
+-                if (parentAdjustment != null) adjustments.UnbindAdjustments(parentAdjustment);
++                if (parentAdjustment != null)
++                {
++                    parentVolume.UnbindFrom(parentAdjustment.AggregateVolume);
++                    parentBalance.UnbindFrom(parentAdjustment.AggregateBalance);
++                    parentFrequency.UnbindFrom(parentAdjustment.AggregateFrequency);
++                    parentTempo.UnbindFrom(parentAdjustment.AggregateTempo);
++                }
++
+                 parentAdjustment = newAdjustments;
+-                if (parentAdjustment != null) adjustments.BindAdjustments(parentAdjustment);
++
++                if (parentAdjustment != null)
++                {
++                    ((IBindable<double>)parentVolume).BindTo(parentAdjustment.AggregateVolume);
++                    ((IBindable<double>)parentBalance).BindTo(parentAdjustment.AggregateBalance);
++                    ((IBindable<double>)parentFrequency).BindTo(parentAdjustment.AggregateFrequency);
++                    ((IBindable<double>)parentTempo).BindTo(parentAdjustment.AggregateTempo);
++                }
++                else
++                {
++                    parentVolume.Value = 1;
++                    parentBalance.Value = 0;
++                    parentFrequency.Value = 1;
++                    parentTempo.Value = 1;
++                }
+             }
+ 
+             if (parentMixer != newMixer)

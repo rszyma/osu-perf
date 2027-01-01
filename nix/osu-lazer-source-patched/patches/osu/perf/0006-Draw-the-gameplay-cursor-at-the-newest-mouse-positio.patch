@@ -1,0 +1,354 @@
+From 76888b740aedb2551b41c541d1c7d1e5c1da143a Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 25 Dec 2026 03:01:12 +0100
+Subject: [PATCH] Draw the gameplay cursor at the newest mouse position
+
+The draw thread draws the cursor where the update thread saw the mouse.
+With OSU_FRAMEWORK_LATE_CURSOR=1, it now reads the position again just
+before it draws the cursor, and moves only the cursor by the difference.
+
+Judgement, replays and the cursor trail keep using the position of the
+update thread. The cursor is drawn as before in replays, with autopilot,
+while paused, and when a tablet or touch controls the position.
+
+The estimate is for the variable turned on. It is off by default.
+
+The idea comes from the lazer fork of @xxrgo.
+
+Estimated latency improvement: 0.50ms
+---
+ .../TestSceneLateCursor.cs                    | 174 ++++++++++++++++++
+ osu.Game.Rulesets.Osu/UI/Cursor/OsuCursor.cs  | 101 ++++++++++
+ .../UI/Cursor/OsuCursorContainer.cs           |   2 +-
+ 3 files changed, 276 insertions(+), 1 deletion(-)
+ create mode 100644 osu.Game.Rulesets.Osu.Tests/TestSceneLateCursor.cs
+
+diff --git a/osu/osu.Game.Rulesets.Osu.Tests/TestSceneLateCursor.cs b/osu/osu.Game.Rulesets.Osu.Tests/TestSceneLateCursor.cs
+new file mode 100644
+index 0000000000..877f9509a5
+--- /dev/null
++++ b/osu/osu.Game.Rulesets.Osu.Tests/TestSceneLateCursor.cs
+@@ -0,0 +1,174 @@
++// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
++// See the LICENCE file in the repository root for full licence text.
++
++using System;
++using System.Linq;
++using System.Reflection;
++using NUnit.Framework;
++using osu.Framework.Allocation;
++using osu.Framework.Graphics;
++using osu.Framework.Graphics.Containers;
++using osu.Framework.Input;
++using osu.Framework.Testing;
++using osu.Game.Rulesets.Mods;
++using osu.Game.Rulesets.Osu.Mods;
++using osu.Game.Rulesets.Osu.UI;
++using osu.Game.Rulesets.Osu.UI.Cursor;
++using osu.Game.Tests.Visual;
++using osuTK;
++using osuTK.Input;
++
++namespace osu.Game.Rulesets.Osu.Tests
++{
++    [TestFixture(true)]
++    [TestFixture(false)]
++    public partial class TestSceneLateCursor : PlayerTestScene
++    {
++        private readonly TestLateMousePosition? late;
++
++        private Vector2 mouseOffset;
++
++        protected override bool HasCustomSteps => true;
++
++        protected override Ruleset CreatePlayerRuleset() => new OsuRuleset();
++
++        private OsuCursor cursor => ((OsuPlayfield)Player.DrawableRuleset.Playfield).ChildrenOfType<OsuCursor>().Single(c => c.FollowsMouse);
++
++        public TestSceneLateCursor()
++            : this(true)
++        {
++        }
++
++        public TestSceneLateCursor(bool enabled)
++        {
++            if (enabled)
++                late = new TestLateMousePosition(() => InputManager.CurrentState.Mouse.Position + mouseOffset);
++        }
++
++        protected override IReadOnlyDependencyContainer CreateChildDependencies(IReadOnlyDependencyContainer parent)
++        {
++            var dependencies = new DependencyContainer(base.CreateChildDependencies(parent));
++
++            if (late != null)
++                dependencies.CacheAs<ILateMousePosition>(late);
++
++            return dependencies;
++        }
++
++        [Test]
++        public void TestPlay()
++        {
++            load();
++            checkLate(true);
++
++            AddStep("move mouse", () => InputManager.MoveMouseTo(Player.ScreenSpaceDrawQuad.Centre + new Vector2(50, 60)));
++            checkLate(true);
++            AddAssert("gameplay is at applied position", () => cursor.ScreenSpaceDrawQuad.Centre,
++                () => Is.EqualTo(InputManager.CurrentState.Mouse.Position).Using<Vector2>((a, b) => Vector2.Distance(a, b) < 0.01f));
++        }
++
++        [Test]
++        public void TestPause()
++        {
++            load();
++            checkLate(true);
++
++            AddStep("pause", () => Player.Pause());
++            AddUntilStep("paused", () => Player.GameplayClockContainer.IsPaused.Value);
++            checkLate(false);
++            AddStep("move mouse", () => InputManager.MoveMouseTo(Player.ScreenSpaceDrawQuad.Centre + new Vector2(100)));
++            checkLate(false);
++
++            AddStep("resume", () => Player.Resume());
++            AddUntilStep("resume overlay visible", () => Player.DrawableRuleset.ResumeOverlay.State.Value, () => Is.EqualTo(Visibility.Visible));
++            checkLate(false);
++
++            AddStep("click resume cursor", () =>
++            {
++                InputManager.MoveMouseTo(Player.ScreenSpaceDrawQuad.Centre);
++                InputManager.Click(MouseButton.Left);
++            });
++            AddUntilStep("resumed", () => !Player.GameplayClockContainer.IsPaused.Value);
++            checkLate(true);
++        }
++
++        [Test]
++        public void TestAutoplay()
++        {
++            load(new OsuModAutoplay());
++            checkLate(false);
++        }
++
++        [Test]
++        public void TestAutopilot()
++        {
++            load(new OsuModAutopilot());
++            checkLate(false);
++        }
++
++        [Test]
++        public void TestPositionNotFromMouse()
++        {
++            load();
++            checkLate(true);
++
++            AddStep("move only the mouse", () => mouseOffset = new Vector2(40));
++            checkLate(false);
++        }
++
++        private void load(params Mod[] mods)
++        {
++            CreateTest(() => AddStep("set up", () =>
++            {
++                playMods = mods;
++                mouseOffset = Vector2.Zero;
++            }));
++            AddUntilStep("wait for gameplay start", () => Player.LocalUserPlaying.Value || Player.DrawableRuleset.HasReplayLoaded.Value);
++            AddStep("move mouse to centre", () => InputManager.MoveMouseTo(Player.ScreenSpaceDrawQuad.Centre));
++        }
++
++        private Mod[] playMods = Array.Empty<Mod>();
++
++        protected override TestPlayer CreatePlayer(Ruleset ruleset)
++        {
++            SelectedMods.Value = SelectedMods.Value.Concat(playMods).ToArray();
++            return new TestPlayer(allowPause: true, showResults: false);
++        }
++
++        private void checkLate(bool expected)
++        {
++            AddUntilStep($"cursor {(late != null && expected ? "is" : "is not")} drawn late", () => drawsLate() == (late != null && expected));
++            AddWaitStep("wait some frames", 3);
++            AddAssert("still the same", () => drawsLate() == (late != null && expected));
++        }
++
++        /// <summary>
++        /// Whether the most recent draw node which the update thread generated follows the mouse. Only these skip the opaque interior.
++        /// </summary>
++        private bool drawsLate()
++        {
++            var nodes = (DrawNode?[])getValue(typeof(Drawable).GetField("drawNodes", flags)!, cursor);
++            var node = nodes.OfType<DrawNode>().MaxBy(n => (long)getValue(typeof(DrawNode).GetProperty("InvalidationID", flags)!, n))!;
++
++            return !(bool)getValue(typeof(DrawNode).GetProperty("CanDrawOpaqueInterior", flags)!, node);
++        }
++
++        private const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
++
++        private static object getValue(MemberInfo member, object source) => member is FieldInfo field ? field.GetValue(source)! : ((PropertyInfo)member).GetValue(source)!;
++
++        private class TestLateMousePosition : ILateMousePosition
++        {
++            private readonly Func<Vector2> getApplied;
++
++            public TestLateMousePosition(Func<Vector2> getApplied)
++            {
++                this.getApplied = getApplied;
++            }
++
++            public Vector2? Applied => getApplied();
++
++            public Vector2? Latest => getApplied();
++        }
++    }
++}
+diff --git a/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursor.cs b/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursor.cs
+index 5e9d1f158d..a9bb5f883b 100644
+--- a/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursor.cs
++++ b/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursor.cs
+@@ -9,7 +9,9 @@
+ using osu.Framework.Graphics;
+ using osu.Framework.Graphics.Containers;
+ using osu.Framework.Graphics.Effects;
++using osu.Framework.Graphics.Rendering;
+ using osu.Framework.Graphics.Shapes;
++using osu.Framework.Input;
+ using osu.Game.Configuration;
+ using osu.Game.Rulesets.Objects.Legacy;
+ using osu.Game.Rulesets.Osu.Skinning;
+@@ -53,6 +55,23 @@ public partial class OsuCursor : SkinReloadableDrawable
+         private Bindable<float> userCursorScale = null!;
+         private Bindable<bool> autoCursorScale = null!;
+ 
++        /// <summary>
++        /// Whether the parent moves this cursor to the mouse position, so that it can be drawn at the position at the time of drawing.
++        /// </summary>
++        public bool FollowsMouse { get; init; }
++
++        [Resolved(canBeNull: true)]
++        private ILateMousePosition lateMousePosition { get; set; }
++
++        [Resolved(canBeNull: true)]
++        private IGameplayClock gameplayClock { get; set; }
++
++        private IBindable<bool> isPaused;
++
++        private OsuInputManager inputManager;
++
++        private Vector2? lastAppliedMousePosition;
++
+         [Resolved(canBeNull: true)]
+         private GameplayState state { get; set; }
+ 
+@@ -86,8 +105,45 @@ protected override void LoadComplete()
+         {
+             base.LoadComplete();
+             cursorScale.Value = CalculateCursorScale();
++
++            if (lateMousePosition != null && FollowsMouse)
++            {
++                inputManager = GetContainingInputManager() as OsuInputManager;
++
++                // this does not update while paused.
++                isPaused = gameplayClock?.IsPaused.GetBoundCopy();
++                isPaused?.BindValueChanged(_ => Invalidate(Invalidation.DrawNode));
++            }
++        }
++
++        protected override void Update()
++        {
++            base.Update();
++
++            if (inputManager != null && AppliedMousePosition != lastAppliedMousePosition)
++            {
++                lastAppliedMousePosition = AppliedMousePosition;
++                Invalidate(Invalidation.DrawNode);
++            }
++        }
++
++        /// <summary>
++        /// The mouse position at which this cursor is, or <c>null</c> if it is not at the position of the user's mouse
++        /// (for instance in replays, while paused, or when a mod moves the cursor).
++        /// </summary>
++        internal Vector2? AppliedMousePosition
++        {
++            get
++            {
++                if (inputManager is not { UseParentInput: true, AllowUserCursorMovement: true, ReplayInputHandler: null } || isPaused?.Value == true)
++                    return null;
++
++                return lateMousePosition.Applied == inputManager.CurrentState.Mouse.Position ? lateMousePosition.Applied : null;
++            }
+         }
+ 
++        protected override DrawNode CreateDrawNode() => inputManager != null ? new LateDrawNode(this) : base.CreateDrawNode();
++
+         protected virtual Drawable CreateCursorContent() => cursorScaleContainer = new Container
+         {
+             RelativeSizeAxes = Axes.Both,
+@@ -132,6 +188,51 @@ public void Expand()
+         /// </summary>
+         public static float GetScaleForCircleSize(float circleSize) => 1.8f * LegacyRulesetExtensions.CalculateScaleFromCircleSize(circleSize);
+ 
++        /// <summary>
++        /// Draws the cursor where the mouse is at the time of drawing.
++        /// </summary>
++        private class LateDrawNode : CompositeDrawableDrawNode
++        {
++            protected new OsuCursor Source => (OsuCursor)base.Source;
++
++            private readonly ILateMousePosition lateMousePosition;
++
++            private Vector2? appliedPosition;
++
++            public LateDrawNode(OsuCursor source)
++                : base(source)
++            {
++                lateMousePosition = source.lateMousePosition;
++            }
++
++            public override void ApplyState()
++            {
++                base.ApplyState();
++                appliedPosition = Source.AppliedMousePosition;
++            }
++
++            // the opaque interior is drawn earlier, so it could end up at a different position than the rest.
++            protected override bool CanDrawOpaqueInterior => appliedPosition == null && base.CanDrawOpaqueInterior;
++
++            protected override void Draw(IRenderer renderer)
++            {
++                if (appliedPosition is not Vector2 applied)
++                {
++                    base.Draw(renderer);
++                    return;
++                }
++
++                // without the pass for opaque interiors, the children do not have a valid depth.
++                renderer.PushDepthInfo(new DepthInfo(depthTest: false, writeDepth: false));
++                renderer.PushScreenSpaceOffset((lateMousePosition.Latest ?? applied) - applied);
++
++                base.Draw(renderer);
++
++                renderer.PopScreenSpaceOffset();
++                renderer.PopDepthInfo();
++            }
++        }
++
+         private partial class DefaultCursor : SkinnableCursor
+         {
+             public DefaultCursor()
+diff --git a/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursorContainer.cs b/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursorContainer.cs
+index e04382d194..a01e489890 100644
+--- a/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursorContainer.cs
++++ b/osu/osu.Game.Rulesets.Osu/UI/Cursor/OsuCursorContainer.cs
+@@ -22,7 +22,7 @@ public partial class OsuCursorContainer : GameplayCursorContainer, IKeyBindingHa
+     {
+         public new OsuCursor ActiveCursor => (OsuCursor)base.ActiveCursor;
+ 
+-        protected override Drawable CreateCursor() => new OsuCursor();
++        protected override Drawable CreateCursor() => new OsuCursor { FollowsMouse = true };
+         protected override Container<Drawable> Content => fadeContainer;
+ 
+         private readonly Container<Drawable> fadeContainer;

@@ -1,0 +1,28 @@
+From 1073d9d9ce169054c8ccbd757ed98fdb46988ad4 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 11:39:46 +0100
+Subject: [PATCH] Ignore repeated key down events of SDL
+
+While a key is held, SDL sends key down events at the repeat rate of the
+system. The key is pressed already, so they change nothing: InputManager
+has its own key repeat, and text input has other events. But each one
+started an update frame and was in the frame log as another press.
+---
+ osu.Framework/Platform/SDL3/SDL3Window.Input.cs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs
+index caf8cd3b9..a6da286b2 100644
+--- a/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs
++++ b/osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs
+@@ -526,7 +526,9 @@ private void handleKeyboardEvent(SDL_KeyboardEvent evtKey)
+             switch (evtKey.type)
+             {
+                 case SDL_EventType.SDL_EVENT_KEY_DOWN:
+-                    KeyDown?.Invoke(key);
++                    // The key is pressed already, and InputManager has its own key repeat.
++                    if (!evtKey.repeat)
++                        KeyDown?.Invoke(key);
+                     break;
+ 
+                 case SDL_EventType.SDL_EVENT_KEY_UP:

@@ -1,0 +1,55 @@
+From 1f9ecc35c6dcd83360ef5d7fe27555743032f8b0 Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Tue, 24 Nov 2026 04:16:31 +0000
+Subject: [PATCH] Find the next hit object for key press samples without LINQ
+
+Most key presses look up the earliest alive hit object which is not
+judged, to play its samples. The LINQ query for it allocated on each
+press.
+
+Estimated latency improvement: 0.00ms. It removes about 170 B of garbage
+(a Where iterator, a boxed enumerator and a delegate) from each lookup.
+The autoplay test shows no change, as its lookups mostly use the cached
+object.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+---
+ .../Rulesets/UI/GameplaySampleTriggerSource.cs | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/osu/osu.Game/Rulesets/UI/GameplaySampleTriggerSource.cs b/osu/osu.Game/Rulesets/UI/GameplaySampleTriggerSource.cs
+index 2c1b39f775..fcc0d49cca 100644
+--- a/osu/osu.Game/Rulesets/UI/GameplaySampleTriggerSource.cs
++++ b/osu/osu.Game/Rulesets/UI/GameplaySampleTriggerSource.cs
+@@ -101,6 +101,22 @@ protected override void Update()
+                 mostValidObject = null;
+         }
+ 
++        // A loop instead of LINQ, as this runs for most key presses.
++        private HitObjectLifetimeEntry? getEarliestNotHitAliveEntry()
++        {
++            HitObjectLifetimeEntry? earliest = null;
++
++            foreach (var kvp in hitObjectContainer.AliveEntries)
++            {
++                var entry = kvp.Key;
++
++                if (!isAlreadyHit(entry) && (earliest == null || entry.HitObject.StartTime < earliest.HitObject.StartTime))
++                    earliest = entry;
++            }
++
++            return earliest;
++        }
++
+         protected HitObject? GetMostValidObject()
+         {
+             if (mostValidObject == null || isAlreadyHit(mostValidObject))
+@@ -109,7 +125,7 @@ protected override void Update()
+                 // If required, we can make this lookup more efficient by adding support to get next-future-entry in LifetimeEntryManager.
+                 var candidate =
+                     // Use alive entries first as an optimisation.
+-                    hitObjectContainer.AliveEntries.Keys.Where(e => !isAlreadyHit(e)).MinBy(e => e.HitObject.StartTime)
++                    getEarliestNotHitAliveEntry()
+                     ?? hitObjectContainer.Entries.Where(e => !isAlreadyHit(e)).MinBy(e => e.HitObject.StartTime);
+ 
+                 // In the case there are no non-judged objects, the last hit object should be used instead.

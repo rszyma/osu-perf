@@ -1,0 +1,74 @@
+From 54508f5759b906feca64422e4791136b7bcde00d Mon Sep 17 00:00:00 2001
+From: rszyma <rszyma.dev@gmail.com>
+Date: Fri, 1 Jan 2027 06:30:47 +0000
+Subject: [PATCH] Build handled input event log messages only when debug
+ logging is on
+
+Each handled button event and key binding press formatted a debug log
+message, which Release builds then dropped.
+
+BenchmarkKeyPressProcessing: 2.90 KB -> 1.44 KB allocated per press and
+release.
+
+At 10 key presses per second: 15 KB/s less garbage.
+---
+ osu.Framework/Input/Bindings/KeyBindingContainer.cs | 2 +-
+ osu.Framework/Input/ButtonEventManager.cs           | 4 ++++
+ osu.Framework/Input/JoystickAxisEventManager.cs     | 2 +-
+ osu.Framework/Input/MouseButtonEventManager.cs      | 2 +-
+ 4 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs b/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
+index fe795cac8..b4a6e7401 100644
+--- a/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
++++ b/osu-framework/osu.Framework/Input/Bindings/KeyBindingContainer.cs
+@@ -341,7 +341,7 @@ protected virtual Drawable PropagatePressed(IEnumerable<Drawable> drawables, Inp
+                 }
+             }
+ 
+-            if (handled != null)
++            if (handled != null && Logger.Level <= LogLevel.Debug)
+                 Logger.Log($"Pressed ({pressed}) handled by {handled}.", LoggingTarget.Runtime, LogLevel.Debug);
+ 
+             return handled;
+diff --git a/osu-framework/osu.Framework/Input/ButtonEventManager.cs b/osu-framework/osu.Framework/Input/ButtonEventManager.cs
+index 6f592e43c..03d6f7feb 100644
+--- a/osu-framework/osu.Framework/Input/ButtonEventManager.cs
++++ b/osu-framework/osu.Framework/Input/ButtonEventManager.cs
+@@ -194,6 +194,10 @@ private void handleButtonUp(InputState state)
+ 
+         private void logHandled(Drawable handledBy, UIEvent e)
+         {
++            // Avoid building the message for each button event when it would be dropped.
++            if (Logger.Level > LogLevel.Debug)
++                return;
++
+             Logger.Log(SuppressLoggingEventInformation(handledBy)
+                 ? $"{e.GetType().Name} handled by {handledBy}."
+                 : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
+diff --git a/osu-framework/osu.Framework/Input/JoystickAxisEventManager.cs b/osu-framework/osu.Framework/Input/JoystickAxisEventManager.cs
+index 9b04750f4..6f6ca41dc 100644
+--- a/osu-framework/osu.Framework/Input/JoystickAxisEventManager.cs
++++ b/osu-framework/osu.Framework/Input/JoystickAxisEventManager.cs
+@@ -55,7 +55,7 @@ protected Drawable PropagateEvent(IEnumerable<Drawable> drawables, UIEvent e)
+         {
+             var handledBy = drawables.FirstOrDefault(target => target.TriggerEvent(e));
+ 
+-            if (handledBy != null)
++            if (handledBy != null && Logger.Level <= LogLevel.Debug)
+                 Logger.Log($"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
+ 
+             return handledBy;
+diff --git a/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs b/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
+index 2a1506924..cd649b077 100644
+--- a/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
++++ b/osu-framework/osu.Framework/Input/MouseButtonEventManager.cs
+@@ -173,7 +173,7 @@ private void handleClick(InputState state, List<Drawable>? targets)
+ 
+             InputManager.FocusedDrawableThisClick = null;
+ 
+-            if (clicked != null)
++            if (clicked != null && Logger.Level <= LogLevel.Debug)
+                 Logger.Log($"MouseClick handled by {clicked}.", LoggingTarget.Runtime, LogLevel.Debug);
+         }
+ 
